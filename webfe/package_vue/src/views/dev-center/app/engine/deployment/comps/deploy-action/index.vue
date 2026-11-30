@@ -2039,7 +2039,7 @@ export default {
           const item = JSON.parse(event.data);
           let content = '';
 
-          if (item.name === this.$t('检测部署结果') && item.status === 'pending') {
+          if (item.name === '检测部署结果' && item.status === 'pending') {
             this.appearDeployState.push('release');
             this.releaseId = item.release_id;
             this.getProcessList(item.release_id, true);
@@ -2052,7 +2052,7 @@ export default {
             content = this.computedDeployTime(item.start_time, item.complete_time);
           }
 
-          if (item.status === 'successful' && item.name === this.$t('检测部署结果')) {
+          if (item.status === 'successful' && item.name === '检测部署结果') {
             this.closeServerPush();
           }
           this.$refs.deployTimelineRef && this.$refs.deployTimelineRef.editNodeStatus(item.name, item.status, content);

@@ -22,13 +22,26 @@ from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
+from paas_wl.infras.cluster.models import ClusterE2BConfig
+from paasng.platform.agent_sandbox.e2b.clusters import count_live_sandboxes
 
-class ClusterE2BConfigRetrieveOutputSLZ(serializers.Serializer):
-    """集群 e2b 沙箱配置详情，api_key 只写不读"""
+
+class ClusterE2BConfigOutputSLZ(serializers.Serializer):
+    """集群 e2b 沙箱配置，api_key 只写不读"""
 
     control_plane_url = serializers.CharField(help_text="e2b-gateway 控制面地址")
     data_plane_address = serializers.CharField(help_text="供 SDK 直连的数据面对外地址")
+    namespace = serializers.CharField(help_text="e2b 沙箱模板下发的命名空间")
     enabled = serializers.BooleanField(help_text="是否参与 e2b 沙箱调度")
+
+
+class ClusterE2BConfigRetrieveOutputSLZ(ClusterE2BConfigOutputSLZ):
+    """集群 e2b 沙箱配置详情"""
+
+    live_sandbox_count = serializers.SerializerMethodField(help_text="集群上存活（运行中、已暂停）的沙箱数量")
+
+    def get_live_sandbox_count(self, obj: ClusterE2BConfig) -> int:
+        return count_live_sandboxes(obj.cluster.name)
 
 
 class ClusterE2BConfigUpsertInputSLZ(serializers.Serializer):
@@ -50,6 +63,14 @@ class ClusterE2BConfigUpsertInputSLZ(serializers.Serializer):
         allow_blank=True,
         trim_whitespace=True,
     )
+    # 模板 CR 与存量沙箱都在原命名空间里，改了底层 E2B 网关就找不到它们，因此只能在新建时填写
+    namespace = serializers.RegexField(
+        help_text="e2b 沙箱模板下发的命名空间，须与底层 E2B 网关绑定的一致。新建时不填则为 default，创建后不能修改",
+        regex=r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+        max_length=63,
+        required=False,
+        error_messages={"invalid": _("命名空间须由小写字母、数字和 - 组成，且以字母或数字开头和结尾")},
+    )
     enabled = serializers.BooleanField(help_text="是否参与 e2b 沙箱调度", default=True)
 
     def validate_control_plane_url(self, url: str) -> str:
@@ -60,10 +81,14 @@ class ClusterE2BConfigUpsertInputSLZ(serializers.Serializer):
         return url
 
     def validate(self, attrs: Dict[str, Any]) -> Dict[str, Any]:
+        cur_config = self.context.get("cur_config")
+        if cur_config is not None and attrs.get("namespace", cur_config.namespace) != cur_config.namespace:
+            raise ValidationError({"namespace": _("命名空间创建后不能修改，如需更换请先删除 e2b 沙箱配置再重新创建")})
+
         if attrs.get("api_key"):
             return attrs
 
-        if self.context.get("cur_config") is None:
+        if cur_config is None:
             raise ValidationError({"api_key": _("新建 e2b 沙箱配置时，api_key 必须提供")})
 
         attrs.pop("api_key", None)

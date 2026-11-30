@@ -40,6 +40,13 @@ class E2BTemplateNotFound(E2BError):
     """
 
 
+class E2BTemplateNotReady(E2BError):
+    """选中集群里的模板还不是当前配置：还没下发完，或者下发失败
+
+    此时底层 E2B 网关能创建出沙箱，但用的是旧配置或者根本没有这个模板，因此在调网关之前拒绝。
+    """
+
+
 class E2BTemplateAlreadyExists(E2BError):
     """模板标识已被占用：同一应用下重名，或与内置模板重名"""
 
@@ -49,7 +56,14 @@ class E2BTemplateQuotaExceeded(E2BError):
 
 
 class E2BTemplateIDTooLong(E2BError):
-    """模板标识加上应用前缀后，资源名超出长度上限"""
+    """模板标识加上应用前缀后，资源名超出长度上限
+
+    :param max_length: 该应用可用的模板标识最大长度
+    """
+
+    def __init__(self, app_code: str, max_length: int):
+        super().__init__(f"template id of app {app_code} must be at most {max_length} characters")
+        self.max_length = max_length
 
 
 class E2BAppCodeTooLong(E2BError):
@@ -60,6 +74,13 @@ class E2BTemplateInUse(E2BError):
     """模板下还有未终止的沙箱
 
     删除池子会连带销毁它名下的全部实例，包括用户正在用的沙箱，所以这种情况下拒绝删除。
+    """
+
+
+class E2BTemplateSyncInProgress(E2BError):
+    """另一次模板下发还没结束
+
+    每次下发都会覆盖、清理集群里的 CR，并发执行时旧状态会盖掉新状态，因此互斥(全局维度互斥)。
     """
 
 

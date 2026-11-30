@@ -36,8 +36,15 @@ import pytest
 
 from app_spark_api.agent.runtime.client import AgentRuntimeClient
 from app_spark_api.agent.runtime.constants import PreviewStartOutcome
-from app_spark_api.agent.runtime.entities import AgentRuntimeHandle
+from app_spark_api.agent.runtime.entities import (
+    AgentRuntimeHandle,
+    AskUserAnswerInput,
+    AskUserResponseInput,
+    AttachmentInput,
+)
 from app_spark_api.agent.runtime.exceptions import (
+    AgentAskUserConflictError,
+    AgentAskUserValidationError,
     AgentBusyError,
     AgentPreviewPortTakenError,
     AgentUnavailableError,
@@ -126,6 +133,36 @@ async def test_a_turn_names_its_model_in_forwarded_props():
 
     body = json.loads(sent[0].content)
     assert body["forwardedProps"] == {"contextVersion": 3, "modelId": "hy3"}
+
+
+async def test_a_turn_on_a_text_only_model_tells_the_runtime_to_send_no_images():
+    sent: list[httpx2.Request] = []
+    client = runtime_answering({"/runs": (200, b"data: {}\n\n")}, recorder=sent)
+
+    run = await client.start_run(content="hello", context_version=3, image_input=False)
+    await run.aclose()
+
+    body = json.loads(sent[0].content)
+    assert body["forwardedProps"] == {"contextVersion": 3, "imageInput": False}
+
+
+async def test_images_are_sent_as_image_parts_and_other_files_as_documents():
+    """Only an image part can reach the model as an image; every other file goes through the workspace."""
+    sent: list[httpx2.Request] = []
+    client = runtime_answering({"/runs": (200, b"data: {}\n\n")}, recorder=sent)
+    attachments = [
+        AttachmentInput(url="app-spark-attachment://a", mime_type="image/png", is_image=True),
+        AttachmentInput(url="app-spark-attachment://b", mime_type="text/csv"),
+    ]
+
+    run = await client.start_run(content="", context_version=3, attachments=attachments)
+    await run.aclose()
+
+    [message] = json.loads(sent[0].content)["messages"]
+    assert message["content"] == [
+        {"type": "image", "source": {"type": "url", "value": "app-spark-attachment://a", "mimeType": "image/png"}},
+        {"type": "document", "source": {"type": "url", "value": "app-spark-attachment://b", "mimeType": "text/csv"}},
+    ]
 
 
 async def test_every_runtime_client_request_uses_the_handle_bearer():
@@ -288,6 +325,78 @@ async def test_a_refusal_that_is_not_json_still_says_something_useful():
 
     with pytest.raises(AgentUnavailableError, match="upstream connect error"):
         await client.start_run(content="hello", context_version=1)
+
+
+async def test_start_run_sends_ask_user_responses_with_empty_messages():
+    sent: list[httpx2.Request] = []
+    client = runtime_answering({"/runs": (200, b"")}, sent)
+
+    run = await client.start_run(
+        context_version=2,
+        ask_user_responses=[
+            AskUserResponseInput(
+                tool_call_id="call-ask-1",
+                answers=(
+                    AskUserAnswerInput(header="Style", selected=("Bold",)),
+                    AskUserAnswerInput(header="Features", custom_answer="Keyboard only"),
+                ),
+            )
+        ],
+    )
+    await run.aclose()
+
+    body = json.loads(sent[0].content)
+    assert body["messages"] == []
+    assert body["forwardedProps"]["askUserResponses"] == [
+        {
+            "toolCallId": "call-ask-1",
+            "answers": [
+                {"header": "Style", "selected": ["Bold"]},
+                {"header": "Features", "selected": [], "customAnswer": "Keyboard only"},
+            ],
+            "cancelled": False,
+        }
+    ]
+
+
+async def test_ask_user_refusals_keep_distinct_conflict_and_validation_errors():
+    conflict_client = runtime_answering(
+        {"/runs": (409, b'{"detail":{"code":"ask_user_conflict","message":"No pending questions."}}')}
+    )
+    with pytest.raises(AgentAskUserConflictError, match=r"No pending questions\."):
+        await conflict_client.start_run(
+            context_version=1,
+            ask_user_responses=[AskUserResponseInput(tool_call_id="call-ask-1", cancelled=True)],
+        )
+
+    invalid_client = runtime_answering(
+        {"/runs": (422, b'{"detail":{"code":"ask_user_response_invalid","message":"Invalid option selected."}}')}
+    )
+    with pytest.raises(AgentAskUserValidationError, match=r"Invalid option selected\."):
+        await invalid_client.start_run(
+            context_version=1,
+            ask_user_responses=[AskUserResponseInput(tool_call_id="call-ask-1", cancelled=True)],
+        )
+
+
+async def test_unrelated_422_on_ask_user_run_is_not_mistaken_for_invalid_answers():
+    """A 422 for protocolVersion or forwardedProps.modelId must stay AgentUnavailableError."""
+    client = runtime_answering(
+        {
+            "/runs": (
+                422,
+                b'{"detail":"forwardedProps.modelId is only accepted when the model is called through the gateway."}',
+            )
+        }
+    )
+
+    with pytest.raises(AgentUnavailableError, match=r"forwardedProps\.modelId") as exc_info:
+        await client.start_run(
+            context_version=1,
+            model_id="hy3",
+            ask_user_responses=[AskUserResponseInput(tool_call_id="call-ask-1", cancelled=True)],
+        )
+    assert not isinstance(exc_info.value, AgentAskUserValidationError)
 
 
 # --- Cold-start restores ---------------------------------------------------------------------

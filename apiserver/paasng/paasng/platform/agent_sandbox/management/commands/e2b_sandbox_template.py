@@ -24,12 +24,18 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from rest_framework import serializers
 
-from paasng.platform.agent_sandbox.e2b import templates
 from paasng.platform.agent_sandbox.e2b.exceptions import (
     E2BTemplateAlreadyExists,
     E2BTemplateInUse,
+    E2BTemplateSyncInProgress,
 )
 from paasng.platform.agent_sandbox.e2b.serializers import E2BBuiltinTemplateCreateInputSLZ
+from paasng.platform.agent_sandbox.e2b.template_sync.sync import sync_templates
+from paasng.platform.agent_sandbox.e2b.templates import (
+    create_builtin_template,
+    delete_template,
+    update_template,
+)
 from paasng.platform.agent_sandbox.models import E2BSandboxTemplate
 
 
@@ -51,10 +57,13 @@ def _format_errors(errors: dict | list) -> str:
 
 
 class Command(BaseCommand):
-    """Apply, enable, disable, delete or list the e2b builtin sandbox templates.
+    """Apply, enable, disable, delete, list or sync the e2b builtin sandbox templates.
 
-    Builtin templates are usable by every application. Only the public templates are shown on
-    the developer center, a non-public one is still usable by whoever knows its ID.
+    Builtin templates are usable by every application. Creating a template, or changing its spec,
+    pushes it, as a SandboxTemplate and a SandboxPool of the same name, to every cluster with e2b
+    enabled, asynchronously. Same-named CRs already in the cluster are overwritten. Only the public
+    templates are shown on the developer center, a non-public one is still usable by whoever
+    knows its ID.
 
     The templates are declared in a YAML file, a list of items with these keys:
     ``template_id``, ``name`` and ``image`` (required), ``description``, ``cpu_count``,
@@ -75,6 +84,7 @@ class Command(BaseCommand):
         python manage.py e2b_sandbox_template disable --template-id e2b-envd
         python manage.py e2b_sandbox_template delete --template-id e2b-envd --yes
         python manage.py e2b_sandbox_template list
+        python manage.py e2b_sandbox_template sync
     """
 
     help = "Manage the e2b builtin sandbox templates"
@@ -92,11 +102,17 @@ class Command(BaseCommand):
             sub = subparsers.add_parser(action, help=f"{action.capitalize()} a template")
             sub.add_argument("--template-id", dest="template_id", required=True)
 
-        delete = subparsers.add_parser("delete", help="Delete a template, refused while it still has active sandboxes")
+        delete = subparsers.add_parser(
+            "delete", help="Delete a template and its CRs, refused while it still has active sandboxes"
+        )
         delete.add_argument("--template-id", dest="template_id", required=True)
         delete.add_argument("--yes", action="store_true", help="Confirm the deletion")
 
         subparsers.add_parser("list", help="List all builtin templates")
+        subparsers.add_parser(
+            "sync",
+            help="Push all templates (custom ones included) to every e2b cluster and prune the CRs of deleted ones",
+        )
 
     def handle(self, *args, **options):
         action = options["action"]
@@ -106,12 +122,14 @@ class Command(BaseCommand):
             self._set_enabled(options["template_id"], enabled=action == "enable")
         elif action == "delete":
             self._delete(options["template_id"], options["yes"])
+        elif action == "sync":
+            self._sync()
         else:
             self._list()
 
     def _apply(self, file: str, prune: bool):
         specs = self._load_specs(file)
-        # 整份文件一起生效：任一项失败全部回滚，结果等提交后再输出
+        # 整份文件一起生效：任一项失败全部回滚，下发任务在提交后才投递，结果也等提交后再输出
         messages: list[str] = []
         with transaction.atomic():
             existing = {t.template_id: t for t in E2BSandboxTemplate.objects.builtins()}
@@ -120,13 +138,13 @@ class Command(BaseCommand):
                 template = existing.get(template_id)
                 if template is None:
                     try:
-                        templates.create_builtin_template(template_id, **spec)
+                        create_builtin_template(template_id, **spec)
                     except E2BTemplateAlreadyExists:
                         raise CommandError(f"template_id '{template_id}' is already used by a custom template")
                     messages.append(self.style.SUCCESS(f"Created template '{template_id}'"))
                     continue
 
-                changed = templates.update_template(template, **spec)
+                changed = update_template(template, **spec)
                 if not changed:
                     messages.append(f"Template '{template_id}' unchanged")
                     continue
@@ -136,7 +154,7 @@ class Command(BaseCommand):
                 for template_id, template in existing.items():
                     if template_id in specs or not template.enabled:
                         continue
-                    templates.update_template(template, enabled=False)
+                    update_template(template, enabled=False)
                     messages.append(self.style.WARNING(f"Disabled template '{template_id}' (not in file)"))
 
         for message in messages:
@@ -171,7 +189,7 @@ class Command(BaseCommand):
 
     def _set_enabled(self, template_id: str, enabled: bool):
         template = self._get_template(template_id)
-        templates.update_template(template, enabled=enabled)
+        update_template(template, enabled=enabled)
         state = "enabled" if enabled else "disabled"
         self.stdout.write(self.style.SUCCESS(f"Template '{template_id}' is {state}"))
 
@@ -180,7 +198,7 @@ class Command(BaseCommand):
         if not confirmed:
             raise CommandError(f"deleting template '{template_id}' needs --yes to confirm")
         try:
-            templates.delete_template(template)
+            delete_template(template)
         except E2BTemplateInUse:
             raise CommandError(f"template '{template_id}' still has active sandboxes, destroy them first")
         self.stdout.write(self.style.SUCCESS(f"Deleted template '{template_id}'"))
@@ -197,6 +215,22 @@ class Command(BaseCommand):
                 f"memory_mb={t.memory_mb}\tdisk_size_mb={t.disk_size_mb}\tprewarm_count={t.prewarm_count}\t"
                 f"enabled={t.enabled}\tis_public={t.is_public}"
             )
+
+    def _sync(self):
+        try:
+            results = sync_templates()
+        except E2BTemplateSyncInProgress:
+            raise CommandError("Another template sync is running, try again later")
+        for result in results:
+            if result.error:
+                self.stdout.write(self.style.ERROR(f"[{result.cluster_name}] failed: {result.error}"))
+                continue
+            self.stdout.write(
+                f"[{result.cluster_name}] synced={len(result.synced)} failed={len(result.failed)} "
+                f"pruned={', '.join(result.pruned) or '-'}"
+            )
+            for resource_name, message in result.failed.items():
+                self.stdout.write(self.style.ERROR(f"  {resource_name}: {message}"))
 
     @staticmethod
     def _get_template(template_id: str) -> E2BSandboxTemplate:

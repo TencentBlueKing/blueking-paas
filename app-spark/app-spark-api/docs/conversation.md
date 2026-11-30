@@ -39,6 +39,7 @@ stateDiagram-v2
 | 这一轮是否还在跑 | 会话状态接口的 `running` |
 | 这一轮是否已经全部落库 | `running` 与 `replication_pending` 都回到 `false`，见[复制是最终一致的](#复制是最终一致的) |
 | 下一轮能否直接复用现有 Runtime | `runtime_ready`，前端据此显示「正在准备运行环境」 |
+| 是否暂停在澄清提问上 | 会话状态接口的 `pending_questions`（非空时等待用户回答或发送新消息旁路） |
 
 会话列表刻意不报运行情况，否则一页 20 条就是 20 次对 Runtime 的健康检查。
 
@@ -52,6 +53,16 @@ stateDiagram-v2
 已做的部分仍然写入上下文，下一轮的模型看得到。
 
 因为一轮的结束和连接无关，e2b 沙箱的空闲计时也不看连接，而是在收到这一轮的最后一个事件时重新计算。
+
+### 澄清提问与暂停续跑
+
+模型调用 `ask_user_question` 时，本轮会正常收尾回到空闲（`running: false`），并把挂起问题暴露在会话状态的
+`pending_questions` 里——沙箱期间仍可随时空闲回收，下一轮按需冷恢复后再续跑。用户有两种方式继续：
+
+- **提交回答或跳过**：向 `/runs/` 发送 `ask_user_responses`（与 `content` / `attachment_ids` 互斥）。本服务不写
+  `ConversationUserMessage`，由 Agent 校验后通过 `TOOL_CALL_RESULT` 续跑；状态不匹配回 409 `ASK_USER_CONFLICT`，
+  回答不合法回 422 `ASK_USER_RESPONSE_INVALID`。
+- **直接发新消息**：按普通 `content` 发起新的一轮，Agent 会先用固定旁路结果关闭旧提问，再响应新消息。
 
 ## 结束会话
 
@@ -79,12 +90,18 @@ Runtime 在后台把状态推过来，会话历史的权威副本在本服务的
 | AG-UI 事件历史 | `ConversationUiEvent` | 查看历史，直接读库、不起 Runtime |
 | 会话上下文 | blob + `ConversationContextVersion`（一版一行） | 冷启动时注入回 Runtime |
 | 检查点 | `ConversationCheckpoint` | 冷启动时据此把文件放回去 |
+| 文件附件 | blob + `ConversationAttachment` | 历史展示，Runtime 在一轮开始前按 ID 下载进工作区 |
 
-上下文可能有好几 MB，所以存 blob 而不是塞进数据库行里。本地和 Chart 默认存本机目录 `host_tmp_path`；多副本 e2b
-要用制品库 `bk_repo`，因为上下文不能只留在单个 Pod 的磁盘上。
+上下文可能有好几 MB，所以存 blob 而不是塞进数据库行里，文件附件同理。本地和 Chart 默认存本机目录 `host_tmp_path`；
+多副本 e2b 要用制品库 `bk_repo`，因为上下文和附件都不能只留在单个 Pod 的磁盘上。
 
-- 可选：`AGENT_CONTEXT_STORAGE`；`DATA_UPLOAD_MAX_MEMORY_SIZE`（Runtime 回写的请求体很大，不要调回 Django 默认值）
-- 按条件必填：`AGENT_CONTEXT_STORAGE.backend` 为 `bk_repo` 时要配 `BLOBSTORE_BKREPO_CONFIG`
+附件不限类型，单个不超过 5MB，类型按内容识别为主、扩展名为辅。前端预览始终经本服务读取。Runtime 从哪下载由存储后端决定：
+`bk_repo` 给它短时效的预签名地址，字节不经过本服务，所以沙箱要能访问制品库；`host_tmp_path` 只能经本服务转出。
+Runtime 把附件放在工作区的 `.app-spark/attachments/` 下，这个目录不进 git，模型按说明里的路径用文件工具去读；
+最近几轮的图片在能看图的模型上另外直接发字节。
+
+- 可选：`AGENT_CONTEXT_STORAGE`；`AGENT_ATTACHMENT_STORAGE`；`DATA_UPLOAD_MAX_MEMORY_SIZE`（Runtime 回写的请求体很大，不要调回 Django 默认值）
+- 按条件必填：`AGENT_CONTEXT_STORAGE` 或 `AGENT_ATTACHMENT_STORAGE` 的 backend 为 `bk_repo` 时要配 `BLOBSTORE_BKREPO_CONFIG`
 
 说明和默认值见 [conf.yaml.tpl](../conf.yaml.tpl)「会话状态」。
 

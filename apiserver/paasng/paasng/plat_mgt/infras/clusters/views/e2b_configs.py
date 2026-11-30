@@ -29,10 +29,12 @@ from paasng.infras.accounts.permissions.plat_mgt import plat_mgt_perm_class
 from paasng.misc.audit.constants import OperationEnum, OperationTarget
 from paasng.misc.audit.service import DataDetail, add_plat_mgt_audit_record
 from paasng.plat_mgt.infras.clusters.serializers import (
+    ClusterE2BConfigOutputSLZ,
     ClusterE2BConfigRetrieveOutputSLZ,
     ClusterE2BConfigUpsertInputSLZ,
 )
 from paasng.platform.agent_sandbox.e2b.clusters import count_live_sandboxes
+from paasng.platform.agent_sandbox.e2b.template_sync.states import delete_cluster_sync_states
 from paasng.utils.error_codes import error_codes
 
 
@@ -114,9 +116,10 @@ class ClusterE2BConfigViewSet(viewsets.GenericViewSet):
             data_before=DataDetail(data=self._to_audit_data(config)),
         )
         config.delete()
+        delete_cluster_sync_states(cluster.name)
 
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @staticmethod
     def _to_audit_data(config: ClusterE2BConfig) -> Dict[str, Any]:
-        return dict(ClusterE2BConfigRetrieveOutputSLZ(config).data)
+        return dict(ClusterE2BConfigOutputSLZ(config).data)

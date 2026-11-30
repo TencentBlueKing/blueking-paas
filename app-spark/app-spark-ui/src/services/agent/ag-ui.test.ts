@@ -3,13 +3,21 @@ import { test } from 'node:test';
 
 import type { ChatMessage } from '../../components/project/interaction/types.ts';
 import {
+  appendUserMessage,
   appendRunError,
   applyAgUiEvent,
+  collectPendingAskUsers,
   createApplyContext,
   currentTurnAssistant,
+  hydratePendingAskUsers,
   markRunStopped,
   messageHasContent,
 } from './ag-ui.ts';
+import {
+  ASK_USER_BYPASSED_RESULT,
+  ASK_USER_DECLINED_RESULT,
+  ASK_USER_TOOL_NAME,
+} from './ask-user.ts';
 
 const user = (id: string): ChatMessage => ({ id, role: 'user', blocks: [{ type: 'text', text: id }] });
 const assistant = (id: string, text = id): ChatMessage => ({
@@ -99,7 +107,166 @@ test('消息有没有看得见的东西', () => {
   });
   assert.equal(messageHasContent(message([{ type: 'text', text: '' }])), false);
   assert.equal(messageHasContent(message([{ type: 'text', text: 'hi' }])), true);
+  // 没有地址时界面仍会显示「图片已不可用」。
+  assert.equal(messageHasContent(message([{ type: 'image' }])), true);
+  assert.equal(messageHasContent(message([{ type: 'file' }])), true);
   // 思考还没有正文，标题也已经在界面上了。
   assert.equal(messageHasContent(message([{ type: 'reasoning', reasoning: { text: '', state: 'running' } }])), true);
   assert.equal(messageHasContent(message([], { stopped: true })), true);
+});
+
+test('历史附件按后端 MIME 区分图片和下载文件，纯附件消息也保留', () => {
+  Object.defineProperty(globalThis, 'window', {
+    value: { SITE_URL: '' },
+    configurable: true,
+  });
+  Object.defineProperty(globalThis, 'location', {
+    value: { origin: 'https://spark.example.com' },
+    configurable: true,
+  });
+  const ctx = createApplyContext([]);
+  const message = appendUserMessage(ctx, {
+    id: 12,
+    run_id: 'run-1',
+    after_seq: 0,
+    created_at: '2026-11-18T10:00:00+08:00',
+    content: '',
+    attachments: [
+      {
+        id: 'image',
+        filename: 'shot.gif',
+        mime_type: 'image/gif',
+        size: 128,
+        url: '/api-svc/image',
+        created_at: '2026-11-18T10:00:00+08:00',
+      },
+      {
+        id: 'svg',
+        filename: 'icon.svg',
+        mime_type: 'image/svg+xml',
+        size: 256,
+        url: '/api-svc/svg',
+        created_at: '2026-11-18T10:00:00+08:00',
+      },
+      {
+        id: 'missing',
+        filename: 'notes.txt',
+        mime_type: 'text/plain',
+        size: 512,
+        url: null,
+        created_at: '2026-11-18T10:00:00+08:00',
+      },
+    ],
+  });
+
+  assert.equal(message?.id, 'user-12');
+  assert.deepEqual(message?.blocks, [
+    {
+      type: 'image',
+      src: 'https://spark.example.com/api-svc/image',
+      filename: 'shot.gif',
+    },
+    {
+      type: 'file',
+      href: 'https://spark.example.com/api-svc/svg',
+      filename: 'icon.svg',
+      size: 256,
+    },
+    {
+      type: 'file',
+      href: undefined,
+      filename: 'notes.txt',
+      size: 512,
+    },
+  ]);
+});
+
+test('ask_user_question 生成结构化提问块，超过 4KB 参数不截断，收到结果原地收敛', () => {
+  const ctx = createApplyContext([user('u1')]);
+  const longDescription = '说明'.repeat(2500);
+  const rawArgs = JSON.stringify({
+    questions: [
+      {
+        header: 'Style',
+        question: '请选择风格',
+        options: [
+          { label: 'Minimal', description: longDescription },
+          { label: 'Bold', description: '高对比配色' },
+        ],
+        multi_select: false,
+      },
+    ],
+  });
+  assert.ok(rawArgs.length > 4096);
+
+  applyAgUiEvent(ctx, {
+    type: 'TOOL_CALL_START',
+    toolCallId: 'call-ask-1',
+    toolCallName: ASK_USER_TOOL_NAME,
+  });
+  const reply = ctx.messages[1];
+  assert.equal(messageHasContent(reply), true);
+  assert.equal(reply.blocks[0].type, 'ask-user');
+  assert.equal(reply.blocks[0].askUser?.state, 'streaming');
+
+  applyAgUiEvent(ctx, { type: 'TOOL_CALL_ARGS', toolCallId: 'call-ask-1', delta: rawArgs.slice(0, 2000) });
+  applyAgUiEvent(ctx, { type: 'TOOL_CALL_ARGS', toolCallId: 'call-ask-1', delta: rawArgs.slice(2000) });
+  applyAgUiEvent(ctx, { type: 'TOOL_CALL_END', toolCallId: 'call-ask-1' });
+
+  assert.equal(reply.blocks[0].askUser?.state, 'pending');
+  assert.equal(reply.blocks[0].askUser?.questions.length, 1);
+  assert.equal(reply.blocks[0].askUser?.questions[0].options[0].description, longDescription);
+  assert.equal(collectPendingAskUsers(reply).length, 1);
+
+  applyAgUiEvent(ctx, {
+    type: 'TOOL_CALL_RESULT',
+    toolCallId: 'call-ask-1',
+    content: JSON.stringify({ Style: ['Bold'] }),
+  });
+  assert.equal(reply.blocks[0].askUser?.state, 'answered');
+  assert.deepEqual(reply.blocks[0].askUser?.answers, { Style: ['Bold'] });
+  assert.deepEqual(collectPendingAskUsers(reply), []);
+});
+
+test('ask_user_question 的跳过与旁路结果都能更新原卡片，且支持用 pending_questions 补全', () => {
+  const ctx = createApplyContext([user('u1')]);
+  applyAgUiEvent(ctx, {
+    type: 'TOOL_CALL_START',
+    toolCallId: 'call-skip',
+    toolCallName: ASK_USER_TOOL_NAME,
+  });
+  hydratePendingAskUsers(ctx.messages, [
+    {
+      tool_call_id: 'call-skip',
+      questions: [
+        {
+          header: 'Scope',
+          question: 'Need auth?',
+          options: [{ label: 'Yes' }, { label: 'No' }],
+          multi_select: false,
+        },
+      ],
+    },
+  ]);
+  assert.equal(ctx.messages[1].blocks[0].askUser?.state, 'pending');
+  assert.equal(ctx.messages[1].blocks[0].askUser?.questions[0].header, 'Scope');
+
+  applyAgUiEvent(ctx, {
+    type: 'TOOL_CALL_RESULT',
+    toolCallId: 'call-skip',
+    content: ASK_USER_DECLINED_RESULT,
+  });
+  assert.equal(ctx.messages[1].blocks[0].askUser?.state, 'declined');
+
+  applyAgUiEvent(ctx, {
+    type: 'TOOL_CALL_START',
+    toolCallId: 'call-bypass',
+    toolCallName: ASK_USER_TOOL_NAME,
+  });
+  applyAgUiEvent(ctx, {
+    type: 'TOOL_CALL_RESULT',
+    toolCallId: 'call-bypass',
+    content: ASK_USER_BYPASSED_RESULT,
+  });
+  assert.equal(ctx.messages[1].blocks[1].askUser?.state, 'bypassed');
 });

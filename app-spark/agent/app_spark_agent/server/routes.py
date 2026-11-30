@@ -16,14 +16,18 @@ from starlette.responses import JSONResponse, Response
 from app_spark_agent import VERSION, settings
 from app_spark_agent.agent import build_run_model
 from app_spark_agent.app_supervisor import AppLaunchConflict, AppLaunchFailed
+from app_spark_agent.attachments import AttachmentResolver
+from app_spark_agent.cap.ask_user import PendingAskUser
 from app_spark_agent.git import GitError
 
 # Imported under a different name: `log` already means "append-only channel" in this module.
 from app_spark_agent.observability import log as logger
-from app_spark_agent.recorder import TranscriptRecorder, record_messages
-from app_spark_agent.server.run_input import PreparedRun, prepare_run, request_with_body
+from app_spark_agent.recorder import TranscriptRecorder
+from app_spark_agent.server.run_input import ALLOWED_FILE_URL_SCHEMES, PreparedRun, prepare_run, request_with_body
+from app_spark_agent.server.run_prepare import prepare_run_opening
 from app_spark_agent.server.run_task import RunStopper, RuntimeClosingError
 from app_spark_agent.server.runtime import ConversationRuntime, RuntimeBusyError
+from app_spark_agent.server.utils import inject_after_run_started
 from app_spark_agent.state import (
     AppendLog,
     AppendLogError,
@@ -105,6 +109,7 @@ async def health(runtime: RuntimeDep) -> dict[str, object]:
         "workspace_persisted": saver is not None,
         "workspace_save_pending": saver is not None and saver.status.outstanding,
         "workspace": saver.status.as_payload() if saver is not None else None,
+        "pending_questions": PendingAskUser(context.messages).as_payloads(),
     }
 
 
@@ -409,31 +414,51 @@ async def _start_run(
         # `prepare_run` already reduces the request to a single trusted user turn, so no
         # client-supplied system prompt can reach the model.
         manage_system_prompt="client",
+        # The adapter drops client file URLs outside this set, and its default (http, https) would
+        # drop every attachment reference. prepare_run accepts exactly these three schemes.
+        allowed_file_url_schemes=ALLOWED_FILE_URL_SCHEMES,
     )
-    # Recorded here rather than inferred from the run's history: the framework merges
-    # this turn into a restored trailing request before any capability sees it, and the
-    # adapter is the only place that still knows the turn on its own.
-    await record_messages(
-        runtime.transcript,
-        prepared.run_id,
-        adapter.sanitize_messages(adapter.messages),
+
+    # 先把本轮和上下文里引用的附件放进工作区，模型从第一次请求起就能按说明里的路径去读；
+    # 换了沙箱时上下文里的附件也在这里补齐。放在写对话记录之前：下载是网络操作，这期间
+    # 被取消时还没有任何东西落盘，同一个 run_id 可以原样重试。
+    await runtime.attachments.ensure([*context.messages, *adapter.messages])
+
+    opening = await prepare_run_opening(
+        prepared=prepared,
+        prior_messages=context.messages,
+        user_turn_messages=adapter.sanitize_messages(adapter.messages),
+        transcript=runtime.transcript,
     )
+
     recorder = TranscriptRecorder(
         log=runtime.transcript,
         context_store=runtime.context_store,
         conversation_id=prepared.conversation_id,
         run_id=prepared.run_id,
+        initial_message_count=opening.initial_message_count,
     )
     stopper = RunStopper()
+
+    # 本轮模型读不了图时一张图也不发：最近几轮的图本来会照发，换了纯文本模型之后发过去只会让
+    # 模型调用失败。说明照样给，模型仍知道文件在哪。
+    attachment_resolver = AttachmentResolver(
+        runtime.attachments, recent_turns=settings.ATTACHMENT_IMAGE_TURNS, send_images=prepared.image_input
+    )
+
     # Set by the agent itself, not inferred from the stop request: a stop that lands as the
     # turn is finishing anyway is a no-op, and that turn did complete.
     cancelled = False
 
     async def commit_context(result: AgentRunResult[Any]) -> None:
+        all_messages = result.all_messages()
+        # 并行工具调用 + ask_user_question 暂停时，其他工具的返回在最后一次响应之后落盘、
+        # 不会触发下一次 before_model_request，在此补齐写入原始 transcript。
+        await recorder.flush_trailing(all_messages)
         # The authoritative end-of-run context: whatever compaction left behind, which
         # is exactly what the next run must be given.
         await runtime.context_store.commit(
-            result.all_messages(),
+            all_messages,
             conversation_id=prepared.conversation_id,
         )
 
@@ -471,15 +496,18 @@ async def _start_run(
             )
 
     events = adapter.run_stream(
-        message_history=context.messages,
+        message_history=opening.message_history,
+        deferred_tool_results=prepared.deferred_tool_results,
         conversation_id=prepared.conversation_id,
         run_id=prepared.run_id,
         # None 时 pydantic-ai 用 agent 构造时的默认模型。
         model=run_model,
-        capabilities=[recorder, stopper],
+        capabilities=[recorder, stopper, attachment_resolver],
         on_complete=commit_context,
         on_cancel=commit_stopped_context,
     )
+    if opening.opening_ui_events:
+        events = inject_after_run_started(events, opening.opening_ui_events)
     encoder = adapter.build_event_stream()
 
     async def end_with_error(message: str) -> str:

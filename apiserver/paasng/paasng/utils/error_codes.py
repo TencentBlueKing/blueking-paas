@@ -118,6 +118,8 @@ class ErrorCodes:
     APP_SPARK_APP_REQUIRED = ErrorCode(_("应用不归 AppSpark 管理"), status_code=403)
     APP_SPARK_MODULE_REQUIRED = ErrorCode(_("AppSpark 只能操作应用的默认模块"), status_code=403)
     SYSAPI_ENV_NOT_ALLOWED = ErrorCode(_("当前调用方不允许操作该环境"))
+    # 应用态以用户身份签发 AccessToken 时, 用户与应用必须属于同一租户
+    USER_APP_TENANT_MISMATCH = ErrorCode(_("用户与目标应用不属于同一租户"), status_code=403)
     # 部署配置
     BIND_RUNTIME_FAILED = ErrorCode(_("绑定运行时失败"), code_num=4313001)
     # 日志
@@ -179,6 +181,8 @@ class ErrorCodes:
     CANNOT_GET_SMART_BUILD_PHASES = ErrorCode(_("无法获取 S-Mart 构建的阶段信息"))
     # 对外接口异常
     CANNOT_GET_BK_USER_CREDENTIAL = ErrorCode(_("无法获取用户凭证"))
+    # 上游登录服务不可用
+    USER_LOGIN_SERVICE_UNAVAILABLE = ErrorCode(_("用户登录服务暂不可用，请稍后重试"), status_code=503)
     # Oauth 相关错误
     OAUTH_UNKNOWN_BACKEND_NAME = ErrorCode(_("Oauth 后端类型无效"))
     # Feature Flag 相关错误
@@ -293,6 +297,18 @@ class ErrorCodes:
     AGENT_SANDBOX_E2B_NO_AVAILABLE_CLUSTER = ErrorCode(_("暂无可用的 e2b 沙箱集群"), status_code=503)
     AGENT_SANDBOX_E2B_SANDBOX_NOT_FOUND = ErrorCode(_("e2b 沙箱不存在"), status_code=404)
     AGENT_SANDBOX_E2B_SERVICE_UNAVAILABLE = ErrorCode(_("e2b 沙箱服务暂不可用，请稍后重试"), status_code=503)
+    AGENT_SANDBOX_E2B_TEMPLATE_NOT_FOUND = ErrorCode(_("e2b 沙箱模板不存在"), status_code=404)
+    AGENT_SANDBOX_E2B_TEMPLATE_ALREADY_EXISTS = ErrorCode(_("模板标识已被占用，请更换"), status_code=409)
+    AGENT_SANDBOX_E2B_TEMPLATE_ID_TOO_LONG = ErrorCode(
+        _("模板标识过长，当前应用最多 {max_length} 个字符"), status_code=400
+    )
+    AGENT_SANDBOX_E2B_APP_CODE_TOO_LONG = ErrorCode(_("应用 ID 过长，无法创建自定义模板"), status_code=400)
+    AGENT_SANDBOX_E2B_TEMPLATE_QUOTA_EXCEEDED = ErrorCode(
+        _("自定义模板数量已达上限，请先删除不再使用的模板"), status_code=400
+    )
+    AGENT_SANDBOX_E2B_TEMPLATE_IN_USE = ErrorCode(
+        _("模板下还有未销毁的沙箱，删除模板会连带销毁它们，请先销毁沙箱"), status_code=409
+    )
 
     CANNOT_CREATE_RESERVED_PREFIX_AUTH_CODE = ErrorCode(_("生成保留前缀授权码失败"))
     CANNOT_DELETE_USED_RESERVED_PREFIX_AUTH_CODE = ErrorCode(_("已使用的保留前缀授权码不能被删除"))

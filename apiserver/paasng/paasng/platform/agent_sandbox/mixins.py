@@ -65,7 +65,7 @@ def _record(operation: SandboxOperation, started: float, result: SandboxRequestR
         labels = {"operation": operation.value, "result": result.value}
         AGENT_SANDBOX_REQUESTS_COUNTER.labels(app_code=_request_app_code(request), **labels).inc()
         AGENT_SANDBOX_REQUEST_DURATION_HISTOGRAM.labels(**labels).observe(time.monotonic() - started)
-    except Exception:
+    except Exception:  # noqa: BLE001
         logger.warning("failed to record sandbox request metric", exc_info=True)
 
 
@@ -82,6 +82,11 @@ class SandboxViewMixin:
     check_object_permissions: Callable
 
     def get_sandbox_with_perm(self, request, sandbox_id: str) -> Sandbox:
+        """获取沙箱并校验权限，同时将本次调用记为沙箱的一次活跃"""
         sandbox = get_object_or_404(Sandbox, uuid=sandbox_id, deleted_at__isnull=True)
         self.check_object_permissions(request, sandbox.application)
+        try:
+            sandbox.touch_active()
+        except Exception:  # noqa: BLE001
+            logger.warning("failed to touch sandbox %s last_active_at", sandbox.uuid, exc_info=True)
         return sandbox

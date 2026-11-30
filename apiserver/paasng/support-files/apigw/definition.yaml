@@ -12,9 +12,9 @@ apigateway:
 
 # 更新了 resource.yaml 后必须修改 title
 release:
-  version: 1.4.16
-  title: "Add a system API to fetch the access token of an AI Agent application."
-  comment: "Add sys_fetch_app_access_token, which lets AIDEV fetch an application access token on behalf of a user with only the user's bk_ticket/bk_token."
+  version: 1.4.17
+  title: "Support idle-timeout recycling when creating agent sandboxes."
+  comment: "Add the optional idle_timeout_seconds parameter to create_agent_sandbox, mutually exclusive with ttl_seconds; the sandbox is recycled once it has not been called for that long."
 
 stages:
   - name: "prod"

@@ -19,7 +19,12 @@ import uuid
 import pytest
 from rest_framework import serializers
 
-from paasng.platform.agent_sandbox.constants import SandboxStatus, SandboxWorkloadType
+from paasng.platform.agent_sandbox.constants import (
+    SANDBOX_MAX_IDLE_TIMEOUT_SECONDS,
+    SANDBOX_MIN_IDLE_TIMEOUT_SECONDS,
+    SandboxStatus,
+    SandboxWorkloadType,
+)
 from paasng.platform.agent_sandbox.serializers import (
     SandboxCreateInputSLZ,
     SandboxEnvVarsField,
@@ -190,6 +195,32 @@ class TestSandboxCreateInputWorkloadType:
         slz = SandboxCreateInputSLZ(data={"workload_type": "invalid_value"})
         assert not slz.is_valid()
         assert "workload_type" in slz.errors
+
+
+class TestSandboxCreateInputLifetime:
+    """Covers ttl_seconds / idle_timeout_seconds validation on SandboxCreateInputSLZ."""
+
+    def test_neither_given(self):
+        slz = SandboxCreateInputSLZ(data={})
+        slz.is_valid(raise_exception=True)
+        assert "ttl_seconds" not in slz.validated_data
+        assert "idle_timeout_seconds" not in slz.validated_data
+
+    def test_idle_timeout_only(self):
+        slz = SandboxCreateInputSLZ(data={"idle_timeout_seconds": SANDBOX_MAX_IDLE_TIMEOUT_SECONDS})
+        slz.is_valid(raise_exception=True)
+        assert slz.validated_data["idle_timeout_seconds"] == SANDBOX_MAX_IDLE_TIMEOUT_SECONDS
+
+    def test_rejects_both(self):
+        slz = SandboxCreateInputSLZ(data={"ttl_seconds": 60, "idle_timeout_seconds": 3600})
+        assert not slz.is_valid()
+        assert "non_field_errors" in slz.errors
+
+    @pytest.mark.parametrize("value", [SANDBOX_MIN_IDLE_TIMEOUT_SECONDS - 1, SANDBOX_MAX_IDLE_TIMEOUT_SECONDS + 1])
+    def test_rejects_idle_timeout_out_of_range(self, value):
+        slz = SandboxCreateInputSLZ(data={"idle_timeout_seconds": value})
+        assert not slz.is_valid()
+        assert "idle_timeout_seconds" in slz.errors
 
 
 class TestSandboxListQuerySLZ:

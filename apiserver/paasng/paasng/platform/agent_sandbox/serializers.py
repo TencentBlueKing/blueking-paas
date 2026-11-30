@@ -27,7 +27,9 @@ from .constants import (
     MIN_SANDBOX_CPU,
     MIN_SANDBOX_MEMORY,
     SANDBOX_DEFAULT_TTL_SECONDS,
+    SANDBOX_MAX_IDLE_TIMEOUT_SECONDS,
     SANDBOX_MAX_TTL_SECONDS,
+    SANDBOX_MIN_IDLE_TIMEOUT_SECONDS,
     SandboxStatus,
     SandboxWorkloadType,
 )
@@ -114,10 +116,19 @@ class SandboxCreateInputSLZ(serializers.Serializer):
     ttl_seconds = serializers.IntegerField(
         label="存活时长（秒）",
         required=False,
-        default=SANDBOX_DEFAULT_TTL_SECONDS,
         min_value=0,
         max_value=SANDBOX_MAX_TTL_SECONDS,
-        help_text="沙箱存活时长（秒）",
+        help_text=(
+            "固定 TTL 模式：沙箱自创建起的存活时长（秒），与 idle_timeout_seconds 互斥；"
+            f"二者均不提供时默认 {SANDBOX_DEFAULT_TTL_SECONDS} 秒"
+        ),
+    )
+    idle_timeout_seconds = serializers.IntegerField(
+        label="闲置回收时长（秒）",
+        required=False,
+        min_value=SANDBOX_MIN_IDLE_TIMEOUT_SECONDS,
+        max_value=SANDBOX_MAX_IDLE_TIMEOUT_SECONDS,
+        help_text="闲置回收模式：最后一次接口调用后超过该时长（秒）未再调用，沙箱即被回收，与 ttl_seconds 互斥",
     )
     volume_mounts = serializers.ListField(
         child=SandboxVolumeMountInputSLZ(),
@@ -175,6 +186,11 @@ class SandboxCreateInputSLZ(serializers.Serializer):
 
         return value
 
+    def validate(self, attrs: dict) -> dict:
+        if "ttl_seconds" in attrs and "idle_timeout_seconds" in attrs:
+            raise serializers.ValidationError("ttl_seconds and idle_timeout_seconds are mutually exclusive")
+        return attrs
+
 
 class SandboxListQuerySLZ(serializers.Serializer):
     """Query parameters for listing sandboxes."""
@@ -217,6 +233,8 @@ class SandboxCreateOutputSLZ(serializers.ModelSerializer):
             "status",
             "created",
             "expired_at",
+            "last_active_at",
+            "idle_timeout_seconds",
         )
         extra_kwargs = {
             "uuid": {"label": "沙箱 UUID"},
@@ -231,6 +249,8 @@ class SandboxCreateOutputSLZ(serializers.ModelSerializer):
             "status": {"label": "状态"},
             "created": {"label": "创建时间"},
             "expired_at": {"label": "过期时间"},
+            "last_active_at": {"label": "最后活跃时间"},
+            "idle_timeout_seconds": {"label": "闲置回收时长（秒）"},
         }
 
 

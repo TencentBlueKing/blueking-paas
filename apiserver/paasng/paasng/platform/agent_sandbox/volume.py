@@ -45,8 +45,8 @@ def resolve_volume_mounts(application: Application, requests: list[dict] | None)
     的应用挂载。Volume 自身的 CRUD / 文件接口仍然只认归属关系，不受此处的授权影响。
 
     :param application: 创建沙箱的应用，用于租户隔离与授权判定。
-    :param requests: 序列化器校验后的挂载请求，每项为 ``{"volume_id": UUID, "mount_path": str}``；
-        为空或未开启共享卷特性时返回空列表。
+    :param requests: 序列化器校验后的挂载请求，每项为 ``{"volume_id": UUID, "mount_path": str, "read_only": bool}``，
+        ``read_only`` 缺省时可读写；为空或未开启共享卷特性时返回空列表。
     :raises VolumeNotFound: 请求的 Volume 不存在、已软删除、正在删除或不属于本租户。
     :raises VolumeNotMountable: Volume 存在，但本应用未获得挂载授权。
     """
@@ -82,7 +82,7 @@ def resolve_volume_mounts(application: Application, requests: list[dict] | None)
                     volume_id=str(volume.uuid),
                     mount_path=item["mount_path"],
                     sub_path=volume.storage_path,
-                    read_only=False,
+                    read_only=item.get("read_only", False),
                 )
             )
         return mounts

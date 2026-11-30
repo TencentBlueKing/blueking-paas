@@ -39,8 +39,9 @@ class SandboxVolumeMountInputSLZ(serializers.Serializer):
 
     - ``volume_id`` references a previously created Volume; the platform resolves
       the CFS subPath from the Volume record.
-    - ``mount_path`` is the target directory inside the container; subPath and
-      readOnly are decided by the platform and not exposed to users.
+    - ``mount_path`` is the target directory inside the container; subPath is decided
+      by the platform and not exposed to users.
+    - ``read_only`` mounts the volume read-only inside the container.
     """
 
     volume_id = serializers.UUIDField(label="共享卷 ID", help_text="已创建的 Volume 的 UUID")
@@ -48,6 +49,9 @@ class SandboxVolumeMountInputSLZ(serializers.Serializer):
         label="容器内挂载路径",
         max_length=256,
         help_text="必须是以 / 开头的合法绝对路径，不可为根目录或落入系统保留目录",
+    )
+    read_only = serializers.BooleanField(
+        label="是否只读", required=False, default=False, help_text="为 true 时沙箱内只能读取该卷，默认可读写"
     )
 
     def validate_volume_id(self, value):

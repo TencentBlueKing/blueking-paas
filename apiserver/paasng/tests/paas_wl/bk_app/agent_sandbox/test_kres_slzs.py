@@ -96,7 +96,8 @@ class TestConstructPodSpecVolumes:
         main_container = spec["containers"][0]
         assert "volumeMounts" not in main_container
 
-    def test_single_volume_mount_is_rw(self, sbx_app, sandbox_entity_cls):
+    @pytest.mark.parametrize("read_only", [False, True])
+    def test_single_volume_mount(self, sbx_app, sandbox_entity_cls, read_only):
         vid = _vol_id()
         sbx = _make_sandbox(
             sbx_app,
@@ -106,7 +107,7 @@ class TestConstructPodSpecVolumes:
                     volume_id=vid,
                     mount_path="/workspace/shared",
                     sub_path=f"app/{vid.replace('-', '')}",
-                    read_only=False,
+                    read_only=read_only,
                 ),
             ],
         )
@@ -124,7 +125,7 @@ class TestConstructPodSpecVolumes:
                 "name": SHARED_VOLUME_NAME_IN_POD,
                 "mountPath": "/workspace/shared",
                 "subPath": f"app/{vid.replace('-', '')}",
-                "readOnly": False,
+                "readOnly": read_only,
             }
         ]
 

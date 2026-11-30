@@ -244,7 +244,7 @@ def create_sandbox(
     :param workspace: The workspace path, optional.
     :param ttl_seconds: The sandbox ttl in seconds, optional.
     :param volume_mounts: The validated list of shared volume mount requests
-        (each item: ``{"volume_id": UUID, "mount_path": str}``). Persisted to
+        (each item: ``{"volume_id": UUID, "mount_path": str, "read_only": bool}``). Persisted to
         the Sandbox DB record and resolved into Pod spec mounts during provision.
     :param workload_type: Sandbox workload type (``default`` / ``sandbox_instance``), optional.
     :param cpu: The CPU limit in cores, optional. Defaults to the application's default.

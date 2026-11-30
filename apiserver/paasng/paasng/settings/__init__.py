@@ -1747,6 +1747,7 @@ APIGW_GRANT_AGENT_SANDBOX_APIS: list[str] = settings.get(
     "APIGW_GRANT_AGENT_SANDBOX_APIS",
     [
         "create_agent_sandbox",
+        "list_agent_sandboxes",
         "destroy_agent_sandbox",
         "exec_in_agent_sandbox",
         "upload_to_agent_sandbox",

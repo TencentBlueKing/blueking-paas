@@ -110,7 +110,8 @@ class TestResolveVolumeMounts:
         mounts = resolve_volume_mounts(
             bk_app,
             [
-                {"volume_id": vol2.uuid, "mount_path": "/opt/data"},
+                {"volume_id": vol2.uuid, "mount_path": "/opt/data", "read_only": True},
+                # 未带 read_only 的存量记录按可读写处理
                 {"volume_id": vol1.uuid, "mount_path": "/workspace/shared"},
             ],
         )
@@ -118,7 +119,7 @@ class TestResolveVolumeMounts:
         assert [m.volume_id for m in mounts] == [str(vol2.uuid), str(vol1.uuid)]
         assert mounts[0].mount_path == "/opt/data"
         assert mounts[0].sub_path == f"app/{vol2.uuid.hex}"
-        assert mounts[0].read_only is False
+        assert [m.read_only for m in mounts] == [True, False]
 
     @pytest.mark.parametrize(
         "make_volume_id",

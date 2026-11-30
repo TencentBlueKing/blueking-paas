@@ -67,6 +67,14 @@ class TestSandboxVolumeMountInputSLZ:
         assert slz.validated_data["volume_id"] == vid
         assert slz.validated_data["mount_path"] == "/workspace/data"
 
+    @pytest.mark.parametrize(("extra", "expected"), [({}, False), ({"read_only": True}, True)])
+    def test_read_only(self, extra, expected):
+        slz = SandboxVolumeMountInputSLZ(
+            data={"volume_id": str(uuid.uuid4()), "mount_path": "/workspace/data", **extra}
+        )
+        slz.is_valid(raise_exception=True)
+        assert slz.validated_data["read_only"] is expected
+
     def test_rejects_invalid_uuid(self):
         slz = SandboxVolumeMountInputSLZ(data={"volume_id": "not-a-uuid", "mount_path": "/workspace/data"})
         assert not slz.is_valid()

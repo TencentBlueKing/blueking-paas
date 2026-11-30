@@ -99,7 +99,11 @@ class ConversationUiEvent(ConversationChannelRecord):
     )
 
     class Meta(ConversationChannelRecord.Meta):
-        indexes = [models.Index(fields=["conversation", "-seq"], name="conv_ui_event_latest_idx")]
+        indexes = [
+            models.Index(fields=["conversation", "-seq"], name="conv_ui_event_latest_idx"),
+            # stop_run 校验已结束的 ask_user 恢复 run 归属时按 (conversation, run_id) 查是否存在。
+            models.Index(fields=["conversation", "run_id"], name="conv_ui_event_run_idx"),
+        ]
 
     def as_record(self) -> dict[str, Any]:
         """Return a stored row in the shape the Runtime's own drain endpoint would have used.

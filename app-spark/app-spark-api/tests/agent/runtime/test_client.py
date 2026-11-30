@@ -369,12 +369,34 @@ async def test_ask_user_refusals_keep_distinct_conflict_and_validation_errors():
             ask_user_responses=[AskUserResponseInput(tool_call_id="call-ask-1", cancelled=True)],
         )
 
-    invalid_client = runtime_answering({"/runs": (422, b'{"detail":"Invalid option selected."}')})
+    invalid_client = runtime_answering(
+        {"/runs": (422, b'{"detail":{"code":"ask_user_response_invalid","message":"Invalid option selected."}}')}
+    )
     with pytest.raises(AgentAskUserValidationError, match=r"Invalid option selected\."):
         await invalid_client.start_run(
             context_version=1,
             ask_user_responses=[AskUserResponseInput(tool_call_id="call-ask-1", cancelled=True)],
         )
+
+
+async def test_unrelated_422_on_ask_user_run_is_not_mistaken_for_invalid_answers():
+    """A 422 for protocolVersion or forwardedProps.modelId must stay AgentUnavailableError."""
+    client = runtime_answering(
+        {
+            "/runs": (
+                422,
+                b'{"detail":"forwardedProps.modelId is only accepted when the model is called through the gateway."}',
+            )
+        }
+    )
+
+    with pytest.raises(AgentUnavailableError, match=r"forwardedProps\.modelId") as exc_info:
+        await client.start_run(
+            context_version=1,
+            model_id="hy3",
+            ask_user_responses=[AskUserResponseInput(tool_call_id="call-ask-1", cancelled=True)],
+        )
+    assert not isinstance(exc_info.value, AgentAskUserValidationError)
 
 
 # --- Cold-start restores ---------------------------------------------------------------------

@@ -368,7 +368,7 @@ def test_answer_validation_and_conflict_status_codes(tmp_path: Path) -> None:
     # Pause with a real question.
     run_turn(client, conversation_id=conversation_id, prompt="build an app")
 
-    # Combining messages + askUserResponses -> 422.
+    # Combining messages + askUserResponses -> 422 (protocol misuse, not ask_user_response_invalid).
     mixed_body = run_body(conversation_id=conversation_id, run_id=str(uuid4()), context_version=1, prompt="hi")
     mixed_body["forwardedProps"] = {
         **cast(dict[str, object], mixed_body["forwardedProps"]),
@@ -376,6 +376,7 @@ def test_answer_validation_and_conflict_status_codes(tmp_path: Path) -> None:
     }
     mixed = client.post("/runs", headers=SSE_HEADERS, json=mixed_body)
     assert mixed.status_code == 422
+    assert isinstance(mixed.json()["detail"], str)
 
     # Unknown toolCallId -> 409.
     wrong_id = answer_request(
@@ -387,7 +388,7 @@ def test_answer_validation_and_conflict_status_codes(tmp_path: Path) -> None:
     assert wrong_id.status_code == 409
     assert wrong_id.json()["detail"]["code"] == "ask_user_conflict"
 
-    # Invalid option -> 422.
+    # Invalid option -> 422 with structured code so the API only maps genuine answer errors.
     bad_option = answer_request(
         client,
         conversation_id=conversation_id,
@@ -403,6 +404,8 @@ def test_answer_validation_and_conflict_status_codes(tmp_path: Path) -> None:
         ],
     )
     assert bad_option.status_code == 422
+    assert bad_option.json()["detail"]["code"] == "ask_user_response_invalid"
+    assert bad_option.json()["detail"]["message"]
 
 
 async def test_stopping_a_resumed_run_keeps_the_answered_question_closed(tmp_path: Path) -> None:

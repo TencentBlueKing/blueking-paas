@@ -179,7 +179,10 @@ def _prepare_ask_user_responses(
             detail={"code": "ask_user_conflict", "message": str(exc)},
         ) from exc
     except AskUserValidationError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"code": "ask_user_response_invalid", "message": str(exc)},
+        ) from exc
 
 
 def _extract_user_message(run_input: RunAgentInput) -> UserMessage:

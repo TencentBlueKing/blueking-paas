@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import logging
 import posixpath
 from collections.abc import Awaitable, Callable
 from pathlib import PurePosixPath
@@ -36,6 +37,8 @@ from app_spark_api.agent.runtime.exceptions import (
 )
 from app_spark_api.utils import structure_config, validate_non_empty_string
 from app_spark_api.utils.attrs import make_strict_structure_hook, register_strict_tuple_hook
+
+logger = logging.getLogger(__name__)
 
 # Agent Runtime 的 HTTP 响应未来会新增字段，不开 forbid_extra_keys；
 # 读到的字段按 JSON 类型严格校验，避免把 "false" 折成 True 或把 {} / "" 折成空元组。
@@ -509,16 +512,38 @@ class RuntimeHealth:
                 ),
                 run_id=None if payload["run_id"] is None else str(payload["run_id"]),
                 model_ready=bool(payload["model_ready"]),
-                pending_questions=_payload_converter.structure(
-                    payload.get("pending_questions", []),
-                    tuple[PendingQuestion, ...],
-                ),
+                pending_questions=_parse_pending_questions(payload.get("pending_questions")),
             )
-        except BaseValidationError as exc:
-            reasons = "; ".join(transform_error(exc, path="$.pending_questions"))
-            raise AgentUnavailableError(f"Unreadable /health response: {reasons}") from exc
         except (KeyError, TypeError, ValueError) as exc:
             raise AgentUnavailableError(f"Unreadable /health response: {exc}") from exc
+
+
+def _parse_pending_questions(raw: object) -> tuple[PendingQuestion, ...]:
+    """Parse ``pending_questions`` from ``/health`` without letting malformed entries break health reads.
+
+    Mirrors the Agent's ``PendingAskUser.requests()`` fallback: malformed entries (or a non-list
+    value from schema drift) are logged and skipped instead of rejecting the entire ``/health``
+    snapshot, so callers can still inspect conversation state or send a new message to bypass.
+    """
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        logger.warning(
+            "Ignoring malformed pending_questions in /health: expected list, got %s",
+            type(raw).__name__,
+        )
+        return ()
+
+    parsed: list[PendingQuestion] = []
+    for index, item in enumerate(raw):
+        try:
+            parsed.append(_payload_converter.structure(item, PendingQuestion))
+        except BaseValidationError as exc:
+            reasons = "; ".join(transform_error(exc, path=f"$.pending_questions[{index}]"))
+            logger.warning("Skipping malformed pending question in /health: %s", reasons)
+        except (TypeError, ValueError) as exc:
+            logger.warning("Skipping malformed pending question in /health at index %d: %s", index, exc)
+    return tuple(parsed)
 
 
 @attrs.frozen

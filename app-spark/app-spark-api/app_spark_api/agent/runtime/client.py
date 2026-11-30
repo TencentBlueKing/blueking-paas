@@ -46,8 +46,9 @@ from app_spark_api.agent.runtime.exceptions import (
 # a constant because it is a wire contract with the agent, not a message.
 WORKSPACE_SAVE_PENDING_CODE = "workspace_save_pending"
 
-# The Runtime's code when submitted askUserResponses no longer match any pending question call.
+# The Runtime's codes when submitted askUserResponses conflict with or fail validation against pending questions.
 ASK_USER_CONFLICT_CODE = "ask_user_conflict"
+ASK_USER_RESPONSE_INVALID_CODE = "ask_user_response_invalid"
 
 # The Runtime's codes for the two ways it turns down starting the preview, same kind of contract.
 PREVIEW_NO_PROJECT_CODE = "no_project"
@@ -375,7 +376,7 @@ class AgentRuntimeClient:
                 if code == ASK_USER_CONFLICT_CODE:
                     raise AgentAskUserConflictError(detail)
                 raise AgentBusyError(detail)
-            if response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY and ask_user_responses:
+            if response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY and code == ASK_USER_RESPONSE_INVALID_CODE:
                 raise AgentAskUserValidationError(detail)
             raise AgentUnavailableError(f"The Agent Runtime refused the run with {response.status_code}: {detail}")
 

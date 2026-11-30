@@ -31,12 +31,19 @@ async def record_messages(
 
 
 class TranscriptRecorder(AbstractCapability[Any]):
-    """Capture raw messages before compaction and commit context on mid-run compaction.
+    """Record raw model messages before compaction and commit context on mid-run compaction.
 
-    Ordered ``outermost`` and reads ``ctx.messages`` (persistent history) rather than
-    ``request_context.messages`` (an ephemeral outgoing view that ``Model.prepare_messages`` or
-    request-only hooks may copy without mutating history). The caller records the opening user
-    turn before the run starts; set ``initial_message_count`` for deferred-resume runs instead.
+    Compaction (e.g. ClearToolResults) mutates ctx.messages mid-run, so copying messages at run
+    end loses raw content. Ordered outermost so hooks wrap every compaction capability::
+
+        before_model_request (here)  -> record untouched suffix of ctx.messages
+          └─ inner capabilities      -> compaction rewrites ctx.messages; wire hooks copy request_context.messages
+                └─ model call        -> produces response
+        after_model_request  (here)  -> commit compacted ctx.messages, record response, snapshot _settled
+
+    Reads ctx.messages (persistent history) rather than request_context.messages (an ephemeral
+    outgoing view). Normal turns pre-record their opening user turn before starting; deferred-
+    resume runs pass initial_message_count instead.
     """
 
     def __init__(
@@ -53,7 +60,7 @@ class TranscriptRecorder(AbstractCapability[Any]):
         self._conversation_id = conversation_id
         self._run_id = run_id
         self._initial_message_count = initial_message_count
-        # Strong refs to recorded messages so id() comparison stays sound (prevents address reuse).
+        # Strong refs to recorded messages prevent GC address reuse, keeping id() matching sound.
         self._settled: list[ModelMessage] | None = None
         self._sent: list[ModelMessage] | None = None
         self._compactions = 0
@@ -72,7 +79,7 @@ class TranscriptRecorder(AbstractCapability[Any]):
         ctx: RunContext[Any],
         request_context: ModelRequestContext,
     ) -> ModelRequestContext:
-        """Record newly appended messages before inner capabilities can compact ``ctx.messages``."""
+        """Record newly appended messages before inner capabilities can compact ctx.messages."""
         messages = ctx.messages
         await self._record(self._unrecorded(messages))
         self._sent = list(messages)
@@ -85,11 +92,12 @@ class TranscriptRecorder(AbstractCapability[Any]):
         request_context: ModelRequestContext,
         response: ModelResponse,
     ) -> ModelResponse:
-        """Record the raw response and commit ``ctx.messages`` if compaction rewrote it."""
+        """Record the raw response and commit ctx.messages when compaction rewrote it."""
         settled = list(ctx.messages)
         if self._was_compacted(settled):
             self._compactions += 1
-            # Commit immediately so a later crash does not re-pay summarizing compaction.
+            # Commit immediately so a crash mid-run does not re-pay summarizing compaction.
+            # If the run later fails, this leaves a valid context ending on an unanswered request.
             await self._context_store.commit(settled, conversation_id=self._conversation_id)
         await self._record([response])
         settled.append(response)
@@ -106,13 +114,20 @@ class TranscriptRecorder(AbstractCapability[Any]):
             self._settled = [*self._settled, *trailing]
 
     def _unrecorded(self, messages: Sequence[ModelMessage]) -> list[ModelMessage]:
-        """Return the trailing suffix appended since the previous request settled.
+        """Return messages appended since the previous request settled.
 
-        Scanning backward skips compaction summaries spliced in at the head.
+        First request (_settled is None):
+          normal turn:     [...prior, merged(tail + user)]  -> pre-recorded; merge breaks id/len diff
+          deferred-resume: [...prior, new_tool_return]      -> messages=[] has no user-turn merge;
+                                                               CallToolsNode strictly appends after prior
+
+        Later requests (only appends occur between settled and next before_model_request):
+          [summary(new), ...known..., last_settled, new_1, new_2]
+                                           ^         └────┬────┘
+                                       stop here       returned
+          Scanning backward skips compaction summaries spliced in at the head.
         """
         if self._settled is None:
-            # First request: deferred-resume runs slice past prior history; normal runs already
-            # recorded their opening user turn before starting.
             if self._initial_message_count is not None:
                 return list(messages[self._initial_message_count :])
             return []
@@ -126,7 +141,7 @@ class TranscriptRecorder(AbstractCapability[Any]):
         return list(messages[len(messages) - appended :]) if appended else []
 
     def _was_compacted(self, settled: Sequence[ModelMessage]) -> bool:
-        """Return whether persistent history was replaced or resized during this request step."""
+        """Return whether compaction replaced or resized ctx.messages (rewritten entries are new objects)."""
         sent = self._sent
         if sent is None:
             return False

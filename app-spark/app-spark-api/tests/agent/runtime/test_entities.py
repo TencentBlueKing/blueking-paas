@@ -336,6 +336,83 @@ def test_pending_questions_are_structured_and_ignore_extra_keys():
 
 
 @pytest.mark.parametrize(
+    "pending_questions",
+    [
+        pytest.param("not-a-list", id="pending-questions-str"),
+        pytest.param({}, id="pending-questions-dict"),
+        pytest.param([{"tool_call_id": "tc-1"}], id="missing-questions"),
+        pytest.param(
+            [
+                {
+                    "tool_call_id": "tc-1",
+                    "questions": [{"header": "H", "question": "Q", "options": {}}],
+                }
+            ],
+            id="options-dict",
+        ),
+        pytest.param(
+            [
+                {
+                    "tool_call_id": "tc-1",
+                    "questions": [
+                        {
+                            "header": "H",
+                            "question": "Q",
+                            "options": [{"label": "A"}],
+                            "multi_select": "false",
+                        }
+                    ],
+                }
+            ],
+            id="multi-select-str",
+        ),
+    ],
+)
+def test_malformed_pending_questions_degrade_to_empty_with_warning(pending_questions, caplog):
+    """Schema drift in pending_questions must not break /health and lock the user out."""
+    with caplog.at_level("WARNING"):
+        health = RuntimeHealth.from_payload({**HEALTHY_PAYLOAD, "pending_questions": pending_questions})
+
+    assert health.pending_questions == ()
+    assert health.context_version == HEALTHY_PAYLOAD["context_version"]
+    assert any(record.levelname == "WARNING" for record in caplog.records)
+
+
+def test_malformed_pending_question_entry_is_skipped_without_dropping_valid_ones(caplog):
+    valid_entry = {
+        "tool_call_id": "tc-valid",
+        "questions": [
+            {
+                "header": "Style",
+                "question": "Which style?",
+                "options": [{"label": "Clean", "description": "Minimal"}],
+            }
+        ],
+    }
+    with caplog.at_level("WARNING"):
+        health = RuntimeHealth.from_payload(
+            {
+                **HEALTHY_PAYLOAD,
+                "pending_questions": [{"tool_call_id": "tc-broken"}, valid_entry],
+            }
+        )
+
+    assert health.pending_questions == (
+        PendingQuestion(
+            tool_call_id="tc-valid",
+            questions=(
+                AskUserQuestion(
+                    header="Style",
+                    question="Which style?",
+                    options=(AskUserOption(label="Clean", description="Minimal"),),
+                ),
+            ),
+        ),
+    )
+    assert any(record.levelname == "WARNING" for record in caplog.records)
+
+
+@pytest.mark.parametrize(
     "payload",
     [
         pytest.param({k: v for k, v in HEALTHY_PAYLOAD.items() if k != "log_seq"}, id="truncated"),
@@ -344,40 +421,6 @@ def test_pending_questions_are_structured_and_ignore_extra_keys():
         ),
         pytest.param({**HEALTHY_PAYLOAD, "context_version": "two"}, id="wrongly-typed"),
         pytest.param(["not", "an", "object"], id="not-an-object"),
-        pytest.param({**HEALTHY_PAYLOAD, "pending_questions": "not-a-list"}, id="pending-questions-str"),
-        pytest.param({**HEALTHY_PAYLOAD, "pending_questions": {}}, id="pending-questions-dict"),
-        pytest.param({**HEALTHY_PAYLOAD, "pending_questions": [{"tool_call_id": "tc-1"}]}, id="missing-questions"),
-        pytest.param(
-            {
-                **HEALTHY_PAYLOAD,
-                "pending_questions": [
-                    {
-                        "tool_call_id": "tc-1",
-                        "questions": [{"header": "H", "question": "Q", "options": {}}],
-                    }
-                ],
-            },
-            id="options-dict",
-        ),
-        pytest.param(
-            {
-                **HEALTHY_PAYLOAD,
-                "pending_questions": [
-                    {
-                        "tool_call_id": "tc-1",
-                        "questions": [
-                            {
-                                "header": "H",
-                                "question": "Q",
-                                "options": [{"label": "A"}],
-                                "multi_select": "false",
-                            }
-                        ],
-                    }
-                ],
-            },
-            id="multi-select-str",
-        ),
     ],
 )
 def test_an_unreadable_health_response_is_not_passed_on(payload):

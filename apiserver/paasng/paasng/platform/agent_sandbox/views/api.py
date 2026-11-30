@@ -58,13 +58,14 @@ from paasng.platform.agent_sandbox.exceptions import (
     VolumeShareLimitExceeded,
 )
 from paasng.platform.agent_sandbox.mixins import SandboxViewMixin, record_sandbox_request
-from paasng.platform.agent_sandbox.models import Sandbox, Volume
+from paasng.platform.agent_sandbox.models import Volume
 from paasng.platform.agent_sandbox.permissions import IsAPIGWVerifiedApp
 from paasng.platform.agent_sandbox.resident_daemon_client import get_resident_daemon_client
 from paasng.platform.agent_sandbox.sandbox import (
     create_sandbox,
     delete_sandbox,
     get_sandbox_client,
+    list_sandboxes,
 )
 from paasng.platform.agent_sandbox.serializers import (
     SandboxCodeRunInputSLZ,
@@ -446,20 +447,9 @@ class AgentSandboxViewSet(viewsets.GenericViewSet, ApplicationCodeInPathMixin, S
         application = self.get_application()
         slz = SandboxListQuerySLZ(data=request.query_params)
         slz.is_valid(raise_exception=True)
-        data = slz.validated_data
 
-        queryset = Sandbox.objects.filter(application=application)
-        if status_val := data.get("status"):
-            queryset = queryset.filter(status=status_val)
-        else:
-            queryset = queryset.filter(deleted_at__isnull=True)
-        if workload_type := data.get("workload_type"):
-            queryset = queryset.filter(workload_type=workload_type)
-        if name := data.get("name"):
-            queryset = queryset.filter(name=name)
-
-        queryset = queryset.order_by("-created")
-        return Response(SandboxCreateOutputSLZ(queryset, many=True).data)
+        sandboxes = list_sandboxes(application, **slz.validated_data)
+        return Response(SandboxCreateOutputSLZ(sandboxes, many=True).data)
 
     @swagger_auto_schema(tags=["agent_sandbox"], responses={status.HTTP_204_NO_CONTENT: ""})
     @record_sandbox_request(SandboxOperation.DESTROY)

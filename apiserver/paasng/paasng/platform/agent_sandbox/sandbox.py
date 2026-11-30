@@ -23,6 +23,7 @@ import time
 from decimal import Decimal
 
 from django.conf import settings
+from django.db.models import QuerySet
 from django.utils import timezone
 from kubernetes.client.exceptions import ApiException
 from kubernetes.dynamic.exceptions import ResourceNotFoundError
@@ -216,6 +217,29 @@ def classify_create_failure(exc: BaseException) -> SandboxCreateFailureReason:
         if isinstance(exc, exc_type):
             return reason
     return SandboxCreateFailureReason.UNKNOWN
+
+
+def list_sandboxes(
+    application: Application,
+    *,
+    status: str | None = None,
+    workload_type: str | None = None,
+    name: str | None = None,
+) -> QuerySet[Sandbox]:
+    """查询应用下的沙箱, 按创建时间倒序.
+
+    未指定 status 时排除已软删除的沙箱; 显式传入 status=deleted 时可查询已删除记录.
+    """
+    queryset = Sandbox.objects.filter(application=application)
+    if status:
+        queryset = queryset.filter(status=status)
+    else:
+        queryset = queryset.filter(deleted_at__isnull=True)
+    if workload_type:
+        queryset = queryset.filter(workload_type=workload_type)
+    if name:
+        queryset = queryset.filter(name=name)
+    return queryset.order_by("-created")
 
 
 def create_sandbox(

@@ -22,6 +22,7 @@ from .views import (
     AgentSandboxProcessViewSet,
     AgentSandboxViewSet,
     SysAgentSandboxAPIPermissionViewSet,
+    SysAgentSandboxViewSet,
     VolumeFileViewSet,
     VolumeViewSet,
 )
@@ -128,6 +129,12 @@ urlpatterns += [
         "sys/api/agent_sandbox/permissions/grant/",
         SysAgentSandboxAPIPermissionViewSet.as_view({"post": "grant_permissions"}),
         name="sys.api.agent_sandbox.permissions.grant",
+    ),
+    # 查询应用下的沙箱列表
+    path(
+        "sys/api/agent_sandbox/applications/<slug:code>/sandboxes/",
+        SysAgentSandboxViewSet.as_view({"get": "list"}),
+        name="sys.api.agent_sandbox.sandboxes",
     ),
     # 镜像构建 API
     path("sys/api/agent_sandbox/image_build/", include("paasng.platform.agent_sandbox.image_build.urls")),

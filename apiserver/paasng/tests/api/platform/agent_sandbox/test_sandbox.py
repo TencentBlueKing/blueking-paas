@@ -21,6 +21,7 @@ from unittest import mock
 
 import pytest
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -80,6 +81,33 @@ class TestAgentSandboxViewSetList:
         assert len(data) == 1
         assert data[0]["uuid"] == str(sandbox_obj.uuid)
         assert data[0]["workload_type"] == SandboxWorkloadType.SANDBOX_INSTANCE.value
+
+    def test_list_default_excludes_deleted(self, api_client: APIClient, bk_app: Any, sandbox_obj: Sandbox) -> None:
+        """Without filters, all non-deleted sandboxes of the app are returned, newest first, with status."""
+        newer = Sandbox.objects.new(
+            application=bk_app, name="newer", snapshot="python:3.11-alpine", creator="test-user"
+        )
+        newer.status = SandboxStatus.RUNNING.value
+        newer.save(update_fields=["status"])
+        deleted = Sandbox.objects.new(
+            application=bk_app, name="deleted", snapshot="python:3.11-alpine", creator="test-user"
+        )
+        deleted.status = SandboxStatus.DELETED.value
+        deleted.deleted_at = timezone.now()
+        deleted.save(update_fields=["status", "deleted_at"])
+
+        list_url = reverse("agent_sandbox.create", kwargs={"code": bk_app.code})
+        resp = api_client.get(list_url)
+
+        assert resp.status_code == status.HTTP_200_OK
+        data = resp.json()
+        assert [(item["uuid"], item["status"]) for item in data] == [
+            (str(newer.uuid), SandboxStatus.RUNNING.value),
+            (str(sandbox_obj.uuid), sandbox_obj.status),
+        ]
+
+        resp = api_client.get(list_url, data={"status": SandboxStatus.DELETED.value})
+        assert [item["uuid"] for item in resp.json()] == [str(deleted.uuid)]
 
 
 @pytest.mark.usefixtures("_mock_verified_app_permission")

@@ -103,6 +103,11 @@ DEFAULT_SANDBOX_MEMORY = Decimal(2)
 # 创建沙箱时可申请资源的平台上限，单位同上。应用配置了 cpu / memory 时，以配置值为上限
 MAX_SANDBOX_CPU = Decimal(4)
 MAX_SANDBOX_MEMORY = Decimal(4)
+
+# 沙箱资源的下限，避免太小无法正常拉起沙箱
+MIN_SANDBOX_CPU = Decimal("0.05")
+MIN_SANDBOX_MEMORY = Decimal("0.2")
+
 # 单个应用可同时存活的沙箱数量上限的平台默认值
 # 该值可由 app 级配置 SandboxAppSettings.max_active_sandbox_count 覆盖
 DEFAULT_MAX_ACTIVE_SANDBOX_COUNT = 100

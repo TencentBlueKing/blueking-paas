@@ -16,7 +16,6 @@
 # to the current version of the project delivered to anyone in the future.
 
 import re
-from decimal import Decimal
 
 from django.conf import settings
 from rest_framework import serializers
@@ -25,6 +24,8 @@ from paasng.platform.applications.models import Application
 from paasng.utils.serializers import SafePathField
 
 from .constants import (
+    MIN_SANDBOX_CPU,
+    MIN_SANDBOX_MEMORY,
     SANDBOX_DEFAULT_TTL_SECONDS,
     SANDBOX_MAX_TTL_SECONDS,
     SandboxStatus,
@@ -132,7 +133,7 @@ class SandboxCreateInputSLZ(serializers.Serializer):
         label="CPU 上限（核）",
         max_digits=10,
         decimal_places=2,
-        min_value=Decimal("0.01"),
+        min_value=MIN_SANDBOX_CPU,
         required=False,
         allow_null=True,
         default=None,
@@ -142,7 +143,7 @@ class SandboxCreateInputSLZ(serializers.Serializer):
         label="内存上限（GB）",
         max_digits=10,
         decimal_places=2,
-        min_value=Decimal("0.01"),
+        min_value=MIN_SANDBOX_MEMORY,
         required=False,
         allow_null=True,
         default=None,

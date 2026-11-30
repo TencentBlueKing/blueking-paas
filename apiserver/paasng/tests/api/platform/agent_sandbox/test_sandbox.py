@@ -183,9 +183,9 @@ class TestAgentSandboxViewSetCreate:
         kwargs = mock_create.call_args.kwargs
         assert (kwargs["cpu"], kwargs["memory"]) == (Decimal("1.5"), Decimal("0.5"))
 
-    @pytest.mark.parametrize("data", [{"cpu": "0"}, {"memory": "-1"}, {"cpu": "abc"}])
+    @pytest.mark.parametrize("data", [{"cpu": "0.04"}, {"memory": "0.19"}, {"cpu": "abc"}])
     def test_create_sandbox_invalid_resources(self, api_client: APIClient, bk_app: Any, data: dict) -> None:
-        """Verify non-positive or malformed cpu/memory are rejected."""
+        """Verify cpu/memory below the sandbox Pod requests or malformed are rejected."""
         create_url = reverse("agent_sandbox.create", kwargs={"code": bk_app.code})
 
         with mock.patch("paasng.platform.agent_sandbox.views.api.create_sandbox") as mock_create:

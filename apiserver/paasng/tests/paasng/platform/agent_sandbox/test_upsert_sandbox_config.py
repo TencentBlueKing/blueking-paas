@@ -103,3 +103,17 @@ class TestUpsertSandboxConfigCommand:
     def test_invalid_cpu_value(self, bk_app):
         with pytest.raises(CommandError, match="Invalid cpu"):
             call_command("upsert_sandbox_config", app_code=bk_app.code, cpu="abc", memory="1")
+
+    @pytest.mark.parametrize(
+        ("kwargs", "match"),
+        [
+            ({"cpu": "0.04"}, "Invalid cpu.*must not be less than"),
+            ({"memory": "0.19"}, "Invalid memory.*must not be less than"),
+            ({"memory": "NaN"}, "Invalid memory.*must be a number"),
+        ],
+    )
+    def test_reject_invalid_resources(self, bk_app, kwargs, match):
+        """低于沙箱 Pod 固定 requests 或非有限数值的配置会被拒绝"""
+        with pytest.raises(CommandError, match=match):
+            call_command("upsert_sandbox_config", app_code=bk_app.code, **kwargs)
+        assert not SandboxAppSettings.objects.filter(application=bk_app).exists()

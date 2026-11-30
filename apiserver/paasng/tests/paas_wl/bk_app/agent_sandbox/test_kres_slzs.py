@@ -43,6 +43,7 @@ from paas_wl.bk_app.agent_sandbox.kres_entities import (
 from paas_wl.bk_app.agent_sandbox.kres_slzs import AgentSandboxInstanceSerializer, AgentSandboxPodSerializer
 from paas_wl.infras.resources.kube_res.base import GVKConfig
 from paasng.core.tenant.user import DEFAULT_TENANT_ID
+from paasng.platform.agent_sandbox.constants import MIN_SANDBOX_CPU, MIN_SANDBOX_MEMORY
 from tests.utils.cluster import CLUSTER_NAME_FOR_TESTING
 
 pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
@@ -221,6 +222,14 @@ class TestConstructPodSpecResources:
 
         resources = spec["containers"][0]["resources"]
         assert resources["limits"] == {"cpu": "50m", "memory": "128Mi"}
+
+    def test_min_requestable_resources_not_raised(self, sbx_app, sandbox_entity_cls):
+        # 用户可申请的最小规格渲染时不会被 requests 抬高，与申请值一致
+        sbx = _make_sandbox(sbx_app, sandbox_entity_cls, cpu=MIN_SANDBOX_CPU, memory=MIN_SANDBOX_MEMORY)
+        spec = AgentSandboxPodSerializer._construct_pod_spec(sbx)
+
+        resources = spec["containers"][0]["resources"]
+        assert resources["limits"] == {"cpu": "50m", "memory": "205Mi"}
 
 
 class TestAgentSandboxInstanceSerializer:

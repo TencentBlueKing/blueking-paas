@@ -57,7 +57,6 @@ from paasng.platform.agent_sandbox.constants import (
     DEFAULT_SANDBOX_MEMORY,
     MAX_SANDBOX_CPU,
     MAX_SANDBOX_MEMORY,
-    SANDBOX_DEFAULT_TTL_SECONDS,
     SandboxCreateFailureReason,
     SandboxDeleteSource,
     SandboxRequestResult,
@@ -251,7 +250,8 @@ def create_sandbox(
     snapshot: str | None = None,
     snapshot_entrypoint: list | None = None,
     workspace: str | None = None,
-    ttl_seconds: int = SANDBOX_DEFAULT_TTL_SECONDS,
+    ttl_seconds: int | None = None,
+    idle_timeout_seconds: int | None = None,
     volume_mounts: list[dict] | None = None,
     workload_type: str | None = None,
     cpu: Decimal | None = None,
@@ -266,7 +266,10 @@ def create_sandbox(
     :param snapshot: The snapshot name, optional.
     :param snapshot_entrypoint: The snapshot entrypoint command list, optional.
     :param workspace: The workspace path, optional.
-    :param ttl_seconds: The sandbox ttl in seconds, optional.
+    :param ttl_seconds: The sandbox ttl in seconds, optional. Defaults to the platform default TTL
+        when neither ``ttl_seconds`` nor ``idle_timeout_seconds`` is given.
+    :param idle_timeout_seconds: Recycle the sandbox once it has not been called for this many seconds,
+        mutually exclusive with ``ttl_seconds``, optional.
     :param volume_mounts: The validated list of shared volume mount requests
         (each item: ``{"volume_id": UUID, "mount_path": str, "read_only": bool}``). Persisted to
         the Sandbox DB record and resolved into Pod spec mounts during provision.
@@ -301,6 +304,7 @@ def create_sandbox(
             creator=creator,
             workspace=workspace,
             ttl_seconds=ttl_seconds,
+            idle_timeout_seconds=idle_timeout_seconds,
             volume_mounts=volume_mounts,
             cpu=cpu,
             memory=memory,
@@ -313,7 +317,12 @@ def create_sandbox(
             mgr.provision(sandbox_obj)
         except SandboxError:
             sandbox_obj.status = SandboxStatus.ERR_CREATING.value
-            sandbox_obj.save(update_fields=["status"])
+            update_fields = ["status"]
+            if sandbox_obj.idle_timeout_seconds is not None:
+                # 创建失败时需要提前回收资源
+                sandbox_obj.expired_at = timezone.now()
+                update_fields.append("expired_at")
+            sandbox_obj.save(update_fields=update_fields)
             raise
 
         # Daemon 已通过就绪探针，且 Router 能把请求转到沙箱 Service。

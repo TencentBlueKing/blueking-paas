@@ -147,6 +147,41 @@ class TestAgentSandboxViewSetCreate:
         assert "status" in data
         assert data["workload_type"] == "default"
 
+    def test_create_sandbox_idle_mode(self, api_client: APIClient, bk_app: Any, sandbox_obj: Sandbox) -> None:
+        """Verify idle_timeout_seconds is passed through and lifetime fields are returned.
+
+        :param api_client: The API client fixture.
+        :param bk_app: The application fixture.
+        :param sandbox_obj: The sandbox record fixture (used as mock return value).
+        """
+        create_url = reverse("agent_sandbox.create", kwargs={"code": bk_app.code})
+
+        with mock.patch(
+            "paasng.platform.agent_sandbox.views.api.create_sandbox",
+            return_value=sandbox_obj,
+        ) as mock_create:
+            resp = api_client.post(create_url, data={"idle_timeout_seconds": 86400}, format="json")
+
+        assert resp.status_code == status.HTTP_201_CREATED
+        assert mock_create.call_args.kwargs["idle_timeout_seconds"] == 86400
+        assert mock_create.call_args.kwargs["ttl_seconds"] is None
+        assert "last_active_at" in resp.json()
+        assert "idle_timeout_seconds" in resp.json()
+
+    def test_create_sandbox_rejects_ttl_and_idle(self, api_client: APIClient, bk_app: Any) -> None:
+        """Verify passing both ttl_seconds and idle_timeout_seconds is rejected.
+
+        :param api_client: The API client fixture.
+        :param bk_app: The application fixture.
+        """
+        create_url = reverse("agent_sandbox.create", kwargs={"code": bk_app.code})
+
+        with mock.patch("paasng.platform.agent_sandbox.views.api.create_sandbox") as mock_create:
+            resp = api_client.post(create_url, data={"ttl_seconds": 600, "idle_timeout_seconds": 86400}, format="json")
+
+        assert resp.status_code == status.HTTP_400_BAD_REQUEST
+        mock_create.assert_not_called()
+
     def test_create_sandbox_already_exists(self, api_client: APIClient, bk_app: Any) -> None:
         """Verify sandbox creation returns proper error when sandbox already exists.
 

@@ -3261,6 +3261,9 @@ paths:
                 ttl_seconds:
                   type: number
                   default: ''
+                idle_timeout_seconds:
+                  type: number
+                  default: ''
                 volume_mounts:
                   type: array
                   items:

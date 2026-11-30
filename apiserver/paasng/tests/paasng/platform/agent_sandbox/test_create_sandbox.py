@@ -16,6 +16,7 @@
 # to the current version of the project delivered to anyone in the future.
 
 from contextlib import contextmanager, suppress
+from datetime import timedelta
 from decimal import Decimal
 from typing import Iterator
 from unittest import mock
@@ -210,6 +211,27 @@ class TestCreateSandbox:
         sandbox = Sandbox.objects.get(application=bk_app, name="failed")
         assert sandbox.status == SandboxStatus.ERR_CREATING.value
         assert sandbox.started_at is None
+
+    def test_create_failed_in_idle_mode_expires_immediately(self, bk_app, bk_user, mock_image_validator):
+        """闲置回收模式创建失败时立即过期，残留的工作负载不必等到闲置时长后才回收"""
+        with (
+            suppress(SandboxError),
+            mock.patch.object(AgentSandboxResManager, "provision", side_effect=SandboxError("boom")),
+        ):
+            create_sandbox(application=bk_app, name="failed-idle", creator=bk_user.pk, idle_timeout_seconds=86400)
+
+        sandbox = Sandbox.objects.get(application=bk_app, name="failed-idle")
+        assert sandbox.status == SandboxStatus.ERR_CREATING.value
+        assert sandbox.expired_at <= timezone.now()
+
+    @pytest.mark.usefixtures("mock_sandbox_provision", "mock_image_validator")
+    def test_create_in_idle_mode(self, bk_app, bk_user):
+        sandbox = create_sandbox(application=bk_app, creator=bk_user.pk, name="idle", idle_timeout_seconds=86400)
+
+        sandbox.refresh_from_db()
+        assert sandbox.status == SandboxStatus.RUNNING.value
+        assert sandbox.idle_timeout_seconds == 86400
+        assert sandbox.expired_at == sandbox.last_active_at + timedelta(seconds=86400)
 
     @pytest.mark.usefixtures("mock_sandbox_provision", "mock_image_validator")
     def test_create_with_snapshot(self, bk_app, bk_user):

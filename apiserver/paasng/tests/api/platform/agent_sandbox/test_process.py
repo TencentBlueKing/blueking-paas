@@ -15,10 +15,15 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
+from datetime import timedelta
+
 import pytest
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
+
+from paasng.platform.agent_sandbox.models import Sandbox
 
 pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
 
@@ -40,6 +45,26 @@ class TestAgentSandboxProcessViewSet:
         assert exec_resp.status_code == status.HTTP_200_OK
         assert exec_resp.json()["exit_code"] == 0
         assert "hello-agent" in exec_resp.json()["stdout"]
+
+    def test_exec_extends_idle_sandbox(self, api_client: APIClient, sandbox_obj: Sandbox, sandbox_id: str) -> None:
+        """Verify a call against an idle-mode sandbox refreshes last_active_at and pushes back expired_at.
+
+        :param api_client: The API client fixture.
+        :param sandbox_obj: The sandbox record fixture.
+        :param sandbox_id: The sandbox UUID with mocked client backend.
+        """
+        stale = timezone.now() - timedelta(days=30)
+        Sandbox.objects.filter(pk=sandbox_obj.pk).update(
+            idle_timeout_seconds=90 * 24 * 3600, last_active_at=stale, expired_at=stale + timedelta(days=90)
+        )
+
+        exec_url = reverse("agent_sandbox.process.exec", kwargs={"sandbox_id": sandbox_id})
+        resp = api_client.post(exec_url, data={"cmd": ["echo", "hi"]}, format="json")
+
+        assert resp.status_code == status.HTTP_200_OK
+        sandbox_obj.refresh_from_db()
+        assert abs(sandbox_obj.last_active_at - timezone.now()) < timedelta(seconds=5)
+        assert sandbox_obj.expired_at == sandbox_obj.last_active_at + timedelta(days=90)
 
     def test_get_logs(self, api_client: APIClient, sandbox_id: str) -> None:
         """Verify logs API is reachable and returns string payload with mocked sandbox.

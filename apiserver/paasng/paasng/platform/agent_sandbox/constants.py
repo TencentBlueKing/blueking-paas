@@ -95,6 +95,13 @@ SANDBOX_DEFAULT_TTL_SECONDS = 30 * 60
 # 沙箱 TTL 最大值
 SANDBOX_MAX_TTL_SECONDS = 24 * 60 * 60
 
+# 闲置回收模式下闲置时长的取值范围，需要大于 SANDBOX_ACTIVE_TOUCH_INTERVAL_SECONDS
+SANDBOX_MIN_IDLE_TIMEOUT_SECONDS = 5 * 60
+SANDBOX_MAX_IDLE_TIMEOUT_SECONDS = 90 * 24 * 60 * 60
+
+# 同一沙箱 last_active_at 的最小写入间隔，避免高频调用造成写放大
+SANDBOX_ACTIVE_TOUCH_INTERVAL_SECONDS = 60
+
 # 沙箱资源限制的平台默认值（Sandbox.cpu / Sandbox.memory 字段默认值直接引用本常量，保持唯一来源）
 # 单位: cpu 为核, memory 为 GB
 DEFAULT_SANDBOX_CPU = Decimal(4)

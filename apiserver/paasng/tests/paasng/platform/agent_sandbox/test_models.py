@@ -19,11 +19,18 @@ from datetime import timedelta
 from unittest import mock
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from paas_wl.infras.cluster.constants import ClusterUsage
 from paas_wl.infras.cluster.entities import AllocationContext
-from paasng.platform.agent_sandbox.constants import SandboxStatus, SandboxWorkloadType
+from paasng.platform.agent_sandbox.constants import (
+    SANDBOX_ACTIVE_TOUCH_INTERVAL_SECONDS,
+    SANDBOX_DEFAULT_TTL_SECONDS,
+    SandboxStatus,
+    SandboxWorkloadType,
+)
 from paasng.platform.agent_sandbox.exceptions import SandboxAlreadyExists, SandboxNoClusterError
 from paasng.platform.agent_sandbox.models import Sandbox
 
@@ -97,6 +104,95 @@ class TestSandboxModel:
                 snapshot="python:3.11-alpine",
                 name="duplicate-name",
             )
+
+
+class TestSandboxLifetime:
+    """固定 TTL 与闲置回收两种生命周期模式"""
+
+    def test_default_ttl(self, bk_app, bk_user):
+        sandbox = Sandbox.objects.new(application=bk_app, creator=bk_user.pk, snapshot="python:3.11-alpine")
+
+        assert sandbox.idle_timeout_seconds is None
+        assert sandbox.last_active_at is not None
+        assert sandbox.expired_at == sandbox.last_active_at + timedelta(seconds=SANDBOX_DEFAULT_TTL_SECONDS)
+
+    def test_idle_mode(self, bk_app, bk_user):
+        sandbox = Sandbox.objects.new(
+            application=bk_app, creator=bk_user.pk, snapshot="python:3.11-alpine", idle_timeout_seconds=3600
+        )
+
+        assert sandbox.idle_timeout_seconds == 3600
+        assert sandbox.expired_at == sandbox.last_active_at + timedelta(seconds=3600)
+
+    def test_ttl_and_idle_are_mutually_exclusive(self, bk_app, bk_user):
+        with pytest.raises(ValueError, match="mutually exclusive"):
+            Sandbox.objects.new(
+                application=bk_app,
+                creator=bk_user.pk,
+                snapshot="python:3.11-alpine",
+                ttl_seconds=60,
+                idle_timeout_seconds=3600,
+            )
+
+
+class TestSandboxTouchActive:
+    """last_active_at 的记录与节流"""
+
+    @staticmethod
+    def _make_stale(sandbox: Sandbox, seconds: int) -> None:
+        """把沙箱的最后活跃时间拨回到 seconds 秒前，模拟时间流逝"""
+        sandbox.last_active_at = timezone.now() - timedelta(seconds=seconds)
+        sandbox.save(update_fields=["last_active_at"])
+
+    def test_throttled_within_interval(self, bk_app, bk_user):
+        """节流窗口内的重复调用不写库"""
+        sandbox = Sandbox.objects.new(application=bk_app, creator=bk_user.pk, snapshot="python:3.11-alpine")
+        self._make_stale(sandbox, SANDBOX_ACTIVE_TOUCH_INTERVAL_SECONDS + 1)
+
+        with CaptureQueriesContext(connection) as ctx:
+            for _ in range(100):
+                Sandbox.objects.get(pk=sandbox.pk).touch_active()
+
+        updates = [q for q in ctx.captured_queries if q["sql"].lstrip().upper().startswith("UPDATE")]
+        assert len(updates) == 1
+
+    def test_concurrent_touch_writes_once(self, bk_app, bk_user):
+        """多个请求同时拿到过期的旧值时，只有一个能写入"""
+        sandbox = Sandbox.objects.new(application=bk_app, creator=bk_user.pk, snapshot="python:3.11-alpine")
+        self._make_stale(sandbox, SANDBOX_ACTIVE_TOUCH_INTERVAL_SECONDS + 1)
+        first, second = Sandbox.objects.get(pk=sandbox.pk), Sandbox.objects.get(pk=sandbox.pk)
+
+        first.touch_active()
+        written = first.last_active_at
+        second.touch_active()
+
+        sandbox.refresh_from_db()
+        assert sandbox.last_active_at == written
+
+    def test_ttl_mode_keeps_expired_at(self, bk_app, bk_user):
+        sandbox = Sandbox.objects.new(application=bk_app, creator=bk_user.pk, snapshot="python:3.11-alpine")
+        expired_at = sandbox.expired_at
+        self._make_stale(sandbox, SANDBOX_ACTIVE_TOUCH_INTERVAL_SECONDS + 1)
+
+        sandbox.touch_active()
+
+        sandbox.refresh_from_db()
+        assert abs(sandbox.last_active_at - timezone.now()) < timedelta(seconds=5)
+        assert sandbox.expired_at == expired_at
+
+    def test_idle_mode_extends_expired_at(self, bk_app, bk_user):
+        idle_timeout = 90 * 24 * 3600
+        sandbox = Sandbox.objects.new(
+            application=bk_app, creator=bk_user.pk, snapshot="python:3.11-alpine", idle_timeout_seconds=idle_timeout
+        )
+        # 闲置 30 天后发起一次调用
+        self._make_stale(sandbox, 30 * 24 * 3600)
+
+        sandbox.touch_active()
+
+        sandbox.refresh_from_db()
+        assert abs(sandbox.last_active_at - timezone.now()) < timedelta(seconds=5)
+        assert sandbox.expired_at == sandbox.last_active_at + timedelta(seconds=idle_timeout)
 
 
 def test_create_for_agent_sandbox_default_usage():

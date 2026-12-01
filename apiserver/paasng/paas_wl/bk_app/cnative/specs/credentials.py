@@ -30,7 +30,7 @@ from paas_wl.workloads.images.models import AppUserCredential
 from paasng.accessories.servicehub.services import EngineAppInstanceRel
 from paasng.accessories.servicehub.tls import list_provisioned_tls_enabled_rels
 from paasng.accessories.services.models import PreCreatedInstance
-from paasng.accessories.services.utils import gen_addons_cert_secret_name
+from paasng.accessories.services.tls import TLSConfig, resolve_tls_config
 from paasng.platform.applications.models import Application, ModuleEnvironment
 
 logger = logging.getLogger(__name__)
@@ -66,8 +66,15 @@ class ImageCredentialsManager(_ImageCredentialsManager):
     kres = contextmanager(_kres)
 
 
+def get_addons_tls_config(rel: EngineAppInstanceRel) -> TLSConfig:
+    """获取实例生效的 TLS 挂载配置, 已开通实例优先使用开通时的布局快照"""
+    cfg = rel.get_instance().config
+    service = rel.get_service()
+    return resolve_tls_config(cfg, service.config, service.name, cfg.get("provider_name"))
+
+
 def get_tls_certs_from_addons_rel(rel: EngineAppInstanceRel) -> Dict[str, str] | None:
-    """获取增强服务 TLS 证书内容"""
+    """获取增强服务 TLS 证书内容, key 为证书文件名"""
     cfg = rel.get_instance().config
 
     tls = None
@@ -83,15 +90,7 @@ def get_tls_certs_from_addons_rel(rel: EngineAppInstanceRel) -> Dict[str, str] |
     if not tls:
         return None
 
-    tls_certs = {}
-    if ca := tls.get("ca"):
-        tls_certs["ca.crt"] = ca
-
-    cert, cert_key = tls.get("cert"), tls.get("key")
-    if cert and cert_key:
-        tls_certs.update({"tls.crt": cert, "tls.key": cert_key})
-
-    return tls_certs
+    return get_addons_tls_config(rel).build_secret_data(tls) or None
 
 
 def deploy_addons_tls_certs(env: ModuleEnvironment):
@@ -101,14 +100,13 @@ def deploy_addons_tls_certs(env: ModuleEnvironment):
 
     for rel in list_provisioned_tls_enabled_rels(env):
         svc_inst = rel.get_instance()
-        cfg = svc_inst.config
 
         tls_certs = get_tls_certs_from_addons_rel(rel)
         if not tls_certs:
             logger.warning("%s, service instance %s cannot generate tls certs, skip...", env_info, svc_inst.uuid)
             continue
 
-        secret_name = gen_addons_cert_secret_name(cfg["provider_name"])
+        secret_name = get_addons_tls_config(rel).secret_name
         # Q: 为什么不使用 SecretType.TLS 类型？
         # A: 因为 TLS 类型的 Secret 会强制检查 tls.crt, tls.key 是否存在，但是我们如果只使用单向认证，
         # 则只需要也只会提供 ca.crt，此时如果使用 TLS 类型的 Secret 会出错，因此还是使用 Opaque 类型的 Secret 即可

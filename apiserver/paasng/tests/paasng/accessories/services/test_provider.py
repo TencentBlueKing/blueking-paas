@@ -23,6 +23,7 @@ from django_dynamic_fixture import G
 from paasng.accessories.services.constants import PreCreatedInstanceAllocationType
 from paasng.accessories.services.exceptions import InsufficientResourceError
 from paasng.accessories.services.models import Plan, PreCreatedInstance
+from paasng.accessories.services.tls import resolve_tls_config
 
 pytestmark = pytest.mark.django_db
 
@@ -45,6 +46,8 @@ class TestResourcePoolProvider:
         assert json.loads(instance.credentials)["REDIS_IDX"] == json.loads(pools[0].credentials)["idx"]
         expect = PreCreatedInstance.objects.get(pk=pools[0].pk)
         assert instance.config.pop("__pk__") == str(expect.pk)
+        # 开通时固化的 TLS 挂载布局, 由 test_snapshot_layout_on_provision 覆盖
+        assert instance.config.pop("tls_layout")
         assert instance.config == {
             "enable_tls": False,
             "is_pre_created": True,
@@ -61,6 +64,8 @@ class TestResourcePoolProvider:
         instance = bk_service.create_service_instance_by_plan(bk_plan, {})
         assert json.loads(instance.credentials)["REDIS_IDX"] == 0
         assert instance.config.pop("__pk__") == str(ins.pk)
+        # 开通时固化的 TLS 挂载布局, 由 test_snapshot_layout_on_provision 覆盖
+        assert instance.config.pop("tls_layout")
         assert instance.config == {
             "enable_tls": False,
             "is_pre_created": True,
@@ -182,3 +187,70 @@ class TestResourcePoolProvider:
 
         with pytest.raises(InsufficientResourceError, match="资源不足"):
             bk_service.create_service_instance_by_plan(bk_plan, {})
+
+
+class TestResourcePoolProviderTLSCredentials:
+    """资源池 TLS 证书路径与环境变量名"""
+
+    @pytest.fixture()
+    def plan(self, bk_plan) -> Plan:
+        return bk_plan
+
+    def _provision(self, bk_service, plan: Plan, tls: dict):
+        G(PreCreatedInstance, plan=plan, credentials=json.dumps({"host": "127.0.0.1"}), config={"tls": tls})
+        return bk_service.create_service_instance_by_plan(plan, {})
+
+    def test_custom_layout_uses_configured_names(self, bk_service, plan):
+        """配置了 tls_config 时, 证书路径按自定义目录与文件名生成"""
+        bk_service.config = {
+            "provider_name": "pool",
+            "tls": True,
+            "tls_config": {
+                "mount_dir": "/opt/dm-ssl",
+                "file_names": {"ca": "ca-cert.pem", "cert": "client-cert.pem", "key": "client-key.pem"},
+            },
+        }
+        bk_service.save(update_fields=["config"])
+
+        instance = self._provision(bk_service, plan, {"ca": "ca", "cert": "cert", "key": "key"})
+        creds = json.loads(instance.credentials)
+
+        # 凭证 key 仍按服务名加前缀, 只有路径使用自定义布局
+        assert creds["REDIS_CA"] == "/opt/dm-ssl/ca-cert.pem"
+        assert creds["REDIS_CERT"] == "/opt/dm-ssl/client-cert.pem"
+        assert creds["REDIS_CERT_KEY"] == "/opt/dm-ssl/client-key.pem"
+
+    def test_ca_only(self, bk_service, plan):
+        """只提供 ca 时, 只下发 ca 路径, 不注入客户端证书与私钥"""
+        instance = self._provision(bk_service, plan, {"ca": "ca"})
+        creds = json.loads(instance.credentials)
+
+        assert creds["REDIS_CA"].endswith("/ca.crt")
+        assert "REDIS_CERT" not in creds
+        assert "REDIS_CERT_KEY" not in creds
+        assert instance.config["enable_tls"] is True
+
+    def test_snapshot_layout_on_provision(self, bk_service, plan):
+        """开通时把实际生效的布局固化到实例 config"""
+        instance = self._provision(bk_service, plan, {"ca": "ca"})
+
+        assert instance.config["tls_layout"]["mount_dir"] == "/opt/blueking/bkapp-addons-certs/redis"
+        assert instance.config["tls_layout"]["secret_name"] == "bkapp-addons-certs-redis"
+        assert instance.config["tls_layout"]["file_names"]["ca"] == "ca.crt"
+
+    def test_layout_snapshot_survives_service_change(self, bk_service, plan):
+        """开通后服务修改 tls_config, 已分配实例的部署布局不受影响"""
+        instance = self._provision(bk_service, plan, {"ca": "ca"})
+
+        bk_service.config = {
+            "provider_name": "pool",
+            "tls": True,
+            "tls_config": {"mount_dir": "/opt/dm-ssl", "file_names": {"ca": "ca-cert.pem"}},
+        }
+        bk_service.save(update_fields=["config"])
+
+        # 部署侧读快照, 与已持久化的凭证路径保持一致
+        layout = resolve_tls_config(instance.config, bk_service.config, bk_service.name, bk_service.provider_name)
+
+        assert layout.cert_path("ca") == "/opt/blueking/bkapp-addons-certs/redis/ca.crt"
+        assert json.loads(instance.credentials)["REDIS_CA"] == layout.cert_path("ca")

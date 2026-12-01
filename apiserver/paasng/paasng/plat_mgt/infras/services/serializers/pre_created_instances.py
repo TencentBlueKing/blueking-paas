@@ -55,6 +55,11 @@ class PreCreatedInstanceUpsertSLZ(serializers.Serializer):
         return data
 
     def validate(self, attrs):
+        # 三项证书内容均为选填, 但客户端证书与私钥必须成对出现
+        tls_info = attrs["config"].get("tls") or {}
+        if bool(tls_info.get("cert")) != bool(tls_info.get("key")):
+            raise ValidationError(_("客户端证书和私钥需要同时填写"))
+
         allocation_type = attrs["allocation_type"]
         policy = attrs.get("binding_policy", {})
         is_policy_valid = not all(policy.get(k, "") == "" for k in ("app_code", "module_name", "env_name"))

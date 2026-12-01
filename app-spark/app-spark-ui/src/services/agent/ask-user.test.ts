@@ -5,11 +5,18 @@ import type { AskUserQuestion } from '../../http/types.ts';
 import {
   ASK_USER_BYPASSED_RESULT,
   ASK_USER_DECLINED_RESULT,
+  arePendingAskUserDraftsComplete,
+  buildDeclinedAskUserResponses,
+  buildPendingAskUserResponses,
   buildAskUserResponse,
+  createPendingAskUserDrafts,
   createEmptyAskUserDraft,
+  flattenPendingAskUserQuestions,
   isAskUserDraftComplete,
   parseAskUserQuestions,
   parseAskUserResult,
+  shouldAutoAdvanceAskUserQuestion,
+  toggleAskUserCustomDraft,
 } from './ask-user.ts';
 
 const sampleQuestions: AskUserQuestion[] = [
@@ -108,4 +115,88 @@ test('草稿校验与构建请求体遵守预设选项和自定义输入互斥�
     ],
     cancelled: false,
   });
+});
+
+test('单选题仅在首次选择预设项且不是末题时自动前进', () => {
+  const single = sampleQuestions[0];
+  const multiple = sampleQuestions[1];
+
+  assert.equal(shouldAutoAdvanceAskUserQuestion(single, false, false), true);
+  assert.equal(shouldAutoAdvanceAskUserQuestion(single, true, false), false);
+  assert.equal(shouldAutoAdvanceAskUserQuestion(single, false, true), false);
+  assert.equal(shouldAutoAdvanceAskUserQuestion(multiple, false, false), false);
+});
+
+test('自定义回答与预设项互斥，且多选题的自定义项可以再次点击取消', () => {
+  const multiDraft = {
+    selected: ['Dark mode', 'Export CSV'],
+    useCustom: false,
+    customAnswer: 'Keyboard shortcuts',
+  };
+  assert.equal(toggleAskUserCustomDraft(sampleQuestions[1], multiDraft), true);
+  assert.deepEqual(multiDraft, {
+    selected: [],
+    useCustom: true,
+    customAnswer: 'Keyboard shortcuts',
+  });
+  assert.equal(toggleAskUserCustomDraft(sampleQuestions[1], multiDraft), false);
+  assert.equal(multiDraft.useCustom, false);
+  assert.equal(multiDraft.customAnswer, 'Keyboard shortcuts');
+
+  const singleDraft = { selected: [], useCustom: true, customAnswer: 'Retro' };
+  assert.equal(toggleAskUserCustomDraft(sampleQuestions[0], singleDraft), true);
+  assert.equal(singleDraft.useCustom, true);
+});
+
+test('悬浮答题卡按问题分页，并一次提交全部挂起调用', () => {
+  const pending = [
+    { tool_call_id: 'call-1', questions: sampleQuestions },
+    {
+      tool_call_id: 'call-2',
+      questions: [{
+        header: 'Audience',
+        question: 'Choose audience',
+        options: [{ label: 'Internal' }, { label: 'Public' }],
+        multi_select: false,
+      }],
+    },
+  ];
+  const drafts = createPendingAskUserDrafts(pending);
+
+  assert.deepEqual(
+    flattenPendingAskUserQuestions(pending).map(item => [
+      item.toolCallId,
+      item.question.header,
+    ]),
+    [
+      ['call-1', 'Style'],
+      ['call-1', 'Features'],
+      ['call-2', 'Audience'],
+    ],
+  );
+  assert.equal(arePendingAskUserDraftsComplete(pending, drafts), false);
+
+  drafts['call-1'].Style.selected = ['Bold'];
+  drafts['call-1'].Features.selected = ['Export CSV'];
+  drafts['call-2'].Audience.selected = ['Internal'];
+  assert.equal(arePendingAskUserDraftsComplete(pending, drafts), true);
+  assert.deepEqual(buildPendingAskUserResponses(pending, drafts), [
+    {
+      tool_call_id: 'call-1',
+      answers: [
+        { header: 'Style', selected: ['Bold'] },
+        { header: 'Features', selected: ['Export CSV'] },
+      ],
+      cancelled: false,
+    },
+    {
+      tool_call_id: 'call-2',
+      answers: [{ header: 'Audience', selected: ['Internal'] }],
+      cancelled: false,
+    },
+  ]);
+  assert.deepEqual(buildDeclinedAskUserResponses(pending), [
+    { tool_call_id: 'call-1', answers: [], cancelled: true },
+    { tool_call_id: 'call-2', answers: [], cancelled: true },
+  ]);
 });

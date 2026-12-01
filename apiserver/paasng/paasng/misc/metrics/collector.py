@@ -24,7 +24,6 @@ from paasng.misc.metrics.basic_services.blob_store import BlobStoreAvailableMetr
 from paasng.misc.metrics.basic_services.mysql import MySQLAvailableMetric
 from paasng.misc.metrics.basic_services.redis import RedisAvailableMetric
 from paasng.misc.metrics.sandbox import E2BSandboxCountMetric, SandboxCountMetric
-from paasng.misc.metrics.workloads.deployment import UnavailableDeploymentTotalMetric
 
 
 class CallbackMetric(Protocol):
@@ -72,8 +71,6 @@ cb_metric_collector = CallbackMetricCollector()
 cb_metric_collector.add(BlobStoreAvailableMetric)
 cb_metric_collector.add(MySQLAvailableMetric)
 cb_metric_collector.add(RedisAvailableMetric)
-# 添加原 workloads metric 指标
-cb_metric_collector.add(UnavailableDeploymentTotalMetric)
 # 添加沙箱数量 metric 指标
 cb_metric_collector.add(SandboxCountMetric)
 cb_metric_collector.add(E2BSandboxCountMetric)

@@ -82,6 +82,8 @@ class TxtFileSLZ(serializers.ModelSerializer):
 
 
 class TxtFileListSLZ(serializers.Serializer):
-    supported = serializers.BooleanField(help_text="当前环境是否可能有可用的域名（子域名或根路径的独立域名）")
+    supported = serializers.BooleanField(
+        help_text="是否开启 txt 校验文件，且环境可能有可用的域名（子域名或根路径的独立域名）"
+    )
     hosts = serializers.ListField(child=serializers.CharField(), help_text="当前可配置的域名，环境未部署时为空")
     files = TxtFileSLZ(many=True)

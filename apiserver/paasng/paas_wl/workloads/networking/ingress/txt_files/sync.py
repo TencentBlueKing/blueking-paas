@@ -22,9 +22,11 @@ For every txt file, an extra Ingress is created on its host, which returns the c
 won't remove the extra Ingresses either because they don't have the "domain-group-mapping-name" label.
 """
 
+import logging
 import re
 
 from attrs import define
+from django.conf import settings
 
 from paas_wl.bk_app.cnative.specs.constants import BKAPP_NAME_ANNO_KEY
 from paas_wl.core.resource import generate_bkapp_name
@@ -36,6 +38,8 @@ from paas_wl.workloads.networking.ingress.constants import ANNOT_CONFIGURATION_S
 from paas_wl.workloads.networking.ingress.models import Domain as CustomDomain
 from paas_wl.workloads.networking.ingress.models import TxtFile
 from paasng.platform.applications.models import ModuleEnvironment
+
+logger = logging.getLogger(__name__)
 
 LABEL_TXT_FILE = "bkapp.paas.bk.tencent.com/txt-file"
 # The label which the operator puts on the Ingresses generated from DomainGroupMapping
@@ -65,8 +69,13 @@ class HostRoute:
 def sync_txt_file_ingresses(env: ModuleEnvironment):
     """Make the txt file Ingresses in the cluster match the txt files of the environment.
 
-    The files whose host isn't served by the operator's Ingresses any more are skipped.
+    The files whose host isn't served by the operator's Ingresses any more are skipped, all
+    Ingresses are removed if the environment doesn't support txt files.
     """
+    if not is_txt_files_supported(env):
+        delete_txt_file_ingresses(env)
+        return
+
     wl_app = env.wl_app
     bkapp_name = generate_bkapp_name(env)
 
@@ -103,10 +112,18 @@ def delete_txt_file_ingresses(env: ModuleEnvironment):
 
 
 def is_txt_files_supported(env: ModuleEnvironment) -> bool:
-    """Whether the environment can have any host owned from the root path"""
-    if EnvClusterService(env).get_cluster().ingress_config.app_root_domains:
+    """Whether domain txt verification is enabled and the environment can have any host owned from the root path"""
+    if not settings.ENABLE_DOMAIN_TXT_VERIFICATION:
+        logger.info("txt files are unsupported for env %s: ENABLE_DOMAIN_TXT_VERIFICATION is disabled", env)
+        return False
+    cluster = EnvClusterService(env).get_cluster()
+    if cluster.ingress_config.app_root_domains:
         return True
-    return CustomDomain.objects.filter(environment_id=env.id, path_prefix="/").exists()
+    if CustomDomain.objects.filter(environment_id=env.id, path_prefix="/").exists():
+        return True
+
+    logger.info("txt files are unsupported for env %s: no host is owned from the root path", env)
+    return False
 
 
 def build_txt_file_ingress(bkapp_name: str, txt_file: TxtFile, route: HostRoute) -> dict:

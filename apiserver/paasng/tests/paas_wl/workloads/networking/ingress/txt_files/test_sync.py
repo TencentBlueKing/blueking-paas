@@ -16,6 +16,7 @@
 # to the current version of the project delivered to anyone in the future.
 
 import pytest
+from pytest_django.fixtures import SettingsWrapper
 
 from paas_wl.bk_app.cnative.specs.addresses import gen_domain_group_mapping_name
 from paas_wl.infras.resources.base.kres import KIngress
@@ -27,6 +28,7 @@ from paas_wl.workloads.networking.ingress.txt_files.sync import (
     LABEL_TXT_FILE,
     delete_txt_file_ingresses,
     get_served_hosts,
+    is_txt_files_supported,
     make_configuration_snippet,
     sync_txt_file_ingresses,
 )
@@ -44,12 +46,21 @@ def test_make_configuration_snippet():
     assert 'default_type "text/plain; charset=utf-8";' in snippet
 
 
+def test_is_txt_files_supported_when_disabled(settings: SettingsWrapper, bk_stag_env):
+    settings.ENABLE_DOMAIN_TXT_VERIFICATION = False
+    assert is_txt_files_supported(bk_stag_env) is False
+
+
 @pytest.mark.auto_create_ns
 @pytest.mark.usefixtures("skip_if_old_k8s_version")
 class TestSyncTxtFileIngresses:
     @pytest.fixture()
     def kres(self, k8s_client):
         return KIngress(k8s_client, api_version="networking.k8s.io/v1")
+
+    @pytest.fixture(autouse=True)
+    def _enable_txt_files(self, settings: SettingsWrapper):
+        settings.ENABLE_DOMAIN_TXT_VERIFICATION = True
 
     @pytest.fixture(autouse=True)
     def _operator_ingresses(self, kres, bk_stag_wl_app):
@@ -127,3 +138,12 @@ class TestSyncTxtFileIngresses:
         subdomain_file.delete()
         sync_txt_file_ingresses(bk_stag_env)
         assert [r[0] for r in self.list_txt_routes(kres, bk_stag_wl_app)] == [CUSTOM_DOMAIN]
+
+    def test_sync_when_feature_disabled(self, settings: SettingsWrapper, kres, bk_stag_env, bk_stag_wl_app):
+        TxtFile.objects.create(environment_id=bk_stag_env.id, host=SUBDOMAINS[0], path="/a.txt", content="v1")
+        sync_txt_file_ingresses(bk_stag_env)
+        assert len(self.list_txt_routes(kres, bk_stag_wl_app)) == 1
+
+        settings.ENABLE_DOMAIN_TXT_VERIFICATION = False
+        sync_txt_file_ingresses(bk_stag_env)
+        assert self.list_txt_routes(kres, bk_stag_wl_app) == []

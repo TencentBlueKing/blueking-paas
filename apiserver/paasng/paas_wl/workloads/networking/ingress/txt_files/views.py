@@ -53,11 +53,12 @@ class TxtFilesViewSet(GenericViewSet, ApplicationCodeInPathMixin):
 
     @swagger_auto_schema(response_serializer=TxtFileListSLZ, tags=["访问入口"])
     def list(self, request, code, module_name, environment):
-        """查看环境的 txt 校验文件，supported 为 false 时表示环境只有子路径域名，配置不会生效"""
+        """查看环境的 txt 校验文件，supported 为 false 时表示未开启该功能或环境只有子路径域名，配置不会生效"""
         env = self._get_env()
+        supported = is_txt_files_supported(env)
         data = {
-            "supported": is_txt_files_supported(env),
-            "hosts": self._call_cluster(get_served_hosts, env),
+            "supported": supported,
+            "hosts": self._call_cluster(get_served_hosts, env) if supported else [],
             "files": TxtFile.objects.filter(environment_id=env.id).order_by("id"),
         }
         return Response(TxtFileListSLZ(data).data)
@@ -66,6 +67,7 @@ class TxtFilesViewSet(GenericViewSet, ApplicationCodeInPathMixin):
     def create(self, request, code, module_name, environment):
         """新建 txt 校验文件，保存后立即生效"""
         env = self._get_env()
+        self._ensure_supported(env)
         slz = TxtFileSLZ(
             data=request.data, context={"env": env, "served_hosts": self._call_cluster(get_served_hosts, env)}
         )
@@ -83,6 +85,7 @@ class TxtFilesViewSet(GenericViewSet, ApplicationCodeInPathMixin):
     def update(self, request, code, module_name, environment, id):
         """修改 txt 校验文件"""
         env = self._get_env()
+        self._ensure_supported(env)
         txt_file = get_object_or_404(TxtFile, environment_id=env.id, pk=id)
         data_before = TxtFileSLZ(txt_file).data
         slz = TxtFileSLZ(
@@ -118,6 +121,11 @@ class TxtFilesViewSet(GenericViewSet, ApplicationCodeInPathMixin):
         if self.get_application().type != ApplicationType.CLOUD_NATIVE:
             raise error_codes.TXT_FILE_UNSUPPORTED
         return self.get_env_via_path()
+
+    @staticmethod
+    def _ensure_supported(env: ModuleEnvironment):
+        if not is_txt_files_supported(env):
+            raise error_codes.TXT_FILE_UNSUPPORTED_IN_ENV
 
     @staticmethod
     def _call_cluster(func: Callable, env: ModuleEnvironment):

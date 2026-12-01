@@ -5463,6 +5463,10 @@ msgstr "txt Verification File"
 msgid "仅云原生应用支持配置 txt 校验文件"
 msgstr "Only cloud-native applications support txt verification files"
 
+#: paasng/utils/error_codes.py:236
+msgid "当前环境不支持配置 txt 校验文件"
+msgstr "txt verification files are not supported in the current environment"
+
 #: paasng/utils/error_codes.py:229
 msgid "txt 校验文件访问集群失败，请稍候重试"
 msgstr "Failed to access the cluster for txt verification files, please try again later"

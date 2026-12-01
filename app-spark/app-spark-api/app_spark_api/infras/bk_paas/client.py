@@ -29,6 +29,8 @@ from django.conf import settings
 
 from app_spark_api.infras.bk_paas.entities import (
     AppBasicInfoValidation,
+    ArchiveOperation,
+    ArchiveResult,
     CreatedApp,
     Deployment,
     DeploymentResult,
@@ -189,6 +191,35 @@ class BkPaaSClient:
             f"{self._build_module_path(code, module)}/deployments/{deployment_id}/result/"
         )
         return structure_payload(read_gateway_json(response), DeploymentResult)
+
+    async def interrupt_deployment(self, code: str, module: str, deployment_id: str, operator: str) -> None:
+        """Ask the developer center to interrupt a deployment.
+
+        成功只代表受理，中断通常 1-5 秒后才生效，要继续看部署结果，以 interrupted 为准。
+        """
+        response = await self._client.post(
+            f"{self._build_module_path(code, module)}/deployments/{deployment_id}/interruptions/",
+            json={"operator": operator},
+        )
+        read_gateway_json(response)
+
+    async def archive(self, code: str, module: str, operator: str) -> ArchiveOperation:
+        """Archive the module from the production environment.
+
+        环境已经归档时，开发者中心不新建归档操作，直接返回上一次成功的那个。
+        """
+        # 开发者中心网关路径沿用历史名称 /offlines/，客户端对外统一暴露为 archive。
+        response = await self._client.post(
+            f"{self._build_module_path(code, module)}/envs/prod/offlines/", json={"operator": operator}
+        )
+        return ArchiveOperation.from_payload(read_gateway_json(response))
+
+    async def get_archive_result(self, code: str, module: str, archive_operation_id: str) -> ArchiveResult:
+        """Return where an archive operation has got to."""
+        response = await self._client.get(
+            f"{self._build_module_path(code, module)}/offlines/{archive_operation_id}/result/"
+        )
+        return ArchiveResult.from_payload(read_gateway_json(response))
 
     @staticmethod
     def _build_module_path(code: str, module: str) -> str:

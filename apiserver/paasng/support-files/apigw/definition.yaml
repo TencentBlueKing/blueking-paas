@@ -12,9 +12,9 @@ apigateway:
 
 # 更新了 resource.yaml 后必须修改 title
 release:
-  version: 1.4.17
-  title: "Support idle-timeout recycling when creating agent sandboxes."
-  comment: "Add the optional idle_timeout_seconds parameter to create_agent_sandbox, mutually exclusive with ttl_seconds; the sandbox is recycled once it has not been called for that long."
+  version: 1.4.18
+  title: "Grant AppSpark the APIs to interrupt deployments and take apps offline."
+  comment: "Grant bk-app-spark sys_interrupt_deployment, sys_module_offline and sys_get_offline_result; document the error codes of sys_module_offline."
 
 stages:
   - name: "prod"
@@ -169,6 +169,9 @@ grant_permissions:
       - "upload_ai_agent_source_package_via_link"
       - "sys_deploy_with_module"
       - "sys_get_deployment_result"
+      - "sys_interrupt_deployment"
+      - "sys_module_offline"
+      - "sys_get_offline_result"
   - bk_app_code: bk_dbm
     grant_dimension: "resource"
     resource_names:

@@ -101,18 +101,32 @@ async def test_interrupting_posts_the_operator_to_the_deployment():
     assert json.loads(requests[0].content) == {"operator": "alice"}
 
 
-async def test_offline_targets_prod_and_reads_the_operation_id():
+async def test_archive_targets_prod_and_converts_the_operation_id():
     requests: list[httpx2.Request] = []
     answer = httpx2.Response(201, json={"offline_operation_id": "o-1"})
 
     async with make_client(answer, requests) as client:
-        operation = await client.offline("demo", "default", "alice")
+        operation = await client.archive("demo", "default", "alice")
 
     assert (
         requests[0].url.path == "/api/bkpaas3/prod/system/bkapps/applications/demo/modules/default/envs/prod/offlines/"
     )
     assert json.loads(requests[0].content) == {"operator": "alice"}
-    assert operation.offline_operation_id == "o-1"
+    assert operation.archive_operation_id == "o-1"
+
+
+async def test_get_archive_result_converts_err_detail_to_error_detail():
+    requests: list[httpx2.Request] = []
+    answer = httpx2.Response(200, json={"status": "failed", "err_detail": "boom"})
+
+    async with make_client(answer, requests) as client:
+        result = await client.get_archive_result("demo", "default", "o-1")
+
+    assert (
+        requests[0].url.path
+        == "/api/bkpaas3/prod/system/bkapps/applications/demo/modules/default/offlines/o-1/result/"
+    )
+    assert (result.status, result.error_detail, result.is_finished) == ("failed", "boom", True)
 
 
 @pytest.mark.parametrize(

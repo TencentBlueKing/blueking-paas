@@ -66,16 +66,16 @@ class PublicationTaskQuerySet(models.QuerySet["PublicationTask"]):
         """
         return self.filter(status=PublicationTaskStatus.SUCCESSFUL).order_by("-finished_at", "-pk")
 
-    def successful_deployments(self) -> "PublicationTaskQuerySet":
-        """Successful deployments, latest first."""
-        return self.succeeded().filter(kind=PublicationTaskKind.DEPLOYMENT)
+    def successful_publishes(self) -> "PublicationTaskQuerySet":
+        """Successful publishes, latest first."""
+        return self.succeeded().filter(kind=PublicationTaskKind.PUBLISH)
 
 
 class PublicationTask(TimestampedModel):
-    """One deployment, or one unpublish, of a Project.
+    """One publish, or one unpublish, of a Project.
 
     发布：请求里同步创建应用；打包、上传、提交部署由 Celery 准备任务做，之后由 poll_task 轮询结果直到结束，stage 跟着前进。
-    下架：请求里同步向开发者中心发起下架，之后由 poll_task 轮询下架结果直到结束。
+    下架：请求里同步向开发者中心发起归档，之后由 poll_task 轮询归档结果直到结束。
     同一项目同时最多一个进行中的任务，发起时锁住项目行来保证。
     可选值见 constants：kind 取 PublicationTaskKind，stage 取 PublicationStage，status 取 PublicationTaskStatus。
     """
@@ -107,8 +107,8 @@ class PublicationTask(TimestampedModel):
     # 和上面一起写入，但调用失败也不清：开发者中心拒绝（如构建还在预备）或超时时，中断可能已经记下、稍后照样生效。
     # 轮询拿到 interrupted 时据它区分是 AppSpark 自己中断的，还是有人在开发者中心里中断的。
     interrupt_sent = models.BooleanField(verbose_name="是否向开发者中心发过中断请求", default=False)
-    offline_operation_id = models.CharField(
-        verbose_name="开发者中心下架操作 ID", max_length=64, blank=True, default=""
+    archive_operation_id = models.CharField(
+        verbose_name="开发者中心归档操作 ID", max_length=64, blank=True, default=""
     )
 
     access_url = models.CharField(verbose_name="部署成功后的访问地址", max_length=512, blank=True, default="")

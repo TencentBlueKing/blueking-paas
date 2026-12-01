@@ -21,11 +21,11 @@ from typing import Any, Self
 
 from app_spark_api.infras.bk_paas import (
     AppBasicInfoValidation,
+    ArchiveOperation,
+    ArchiveResult,
     CreatedApp,
     Deployment,
     DeploymentResult,
-    OfflineOperation,
-    OfflineResult,
 )
 
 
@@ -69,11 +69,11 @@ class FakeBkPaaSClient:
     async def interrupt_deployment(self, **kwargs: Any) -> None:
         return self._answer("interrupt_deployment", kwargs, None)
 
-    async def offline(self, **kwargs: Any) -> OfflineOperation:
-        return self._answer("offline", kwargs, OfflineOperation("o-1"))
+    async def archive(self, **kwargs: Any) -> ArchiveOperation:
+        return self._answer("archive", kwargs, ArchiveOperation("o-1"))
 
-    async def get_offline_result(self, **kwargs: Any) -> OfflineResult:
-        return self._answer("get_offline_result", kwargs, OfflineResult("successful"))
+    async def get_archive_result(self, **kwargs: Any) -> ArchiveResult:
+        return self._answer("get_archive_result", kwargs, ArchiveResult("successful"))
 
     def _answer(self, method: str, kwargs: dict[str, Any], default: Any) -> Any:
         self.calls.append((method, kwargs))

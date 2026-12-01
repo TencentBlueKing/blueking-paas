@@ -681,7 +681,7 @@ async def test_deleting_a_project_ends_its_running_publication(aapi_client, bk_u
         project_id="spark-demo", name="Spark Demo", owner=bk_user, tenant_id=get_tenant(bk_user).id
     )
     task = await PublicationTask.objects.acreate(
-        project=project, kind="deployment", version_id="v1", operator="alice", stage="packaging"
+        project=project, kind="publish", version_id="v1", operator="alice", stage="packaging"
     )
 
     response = await delete_via_api(aapi_client, "spark-demo")

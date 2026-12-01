@@ -50,3 +50,9 @@ def authenticated_user(request: HttpRequest) -> User:
     :return: The authenticated user.
     """
     return cast("User", request.auth)  # type: ignore[attr-defined]
+
+
+def authenticated_username(request: HttpRequest) -> str:
+    """Return the authenticated caller's username."""
+    # bkpaas_auth 的 User.__init__ 把 username 注解为 str | None，但登录态初始化后总有用户名，收口在这里。
+    return authenticated_user(request).username or ""

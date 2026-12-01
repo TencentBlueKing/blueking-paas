@@ -106,31 +106,31 @@ class DeploymentPollHandler(CallbackHandler):
 
 
 def schedule_unpublish_poll(task_id: int) -> None:
-    """开始轮询下架任务的下架结果。
+    """开始轮询下架任务的归档结果。
 
     :raises Exception: 投递失败（如 RabbitMQ 不可用），由调用方决定怎么收场。
     """
-    OfflinePoller.start({"task_id": task_id}, OfflinePollHandler)
+    ArchivePoller.start({"task_id": task_id}, ArchivePollHandler)
 
 
-class OfflinePoller(TaskPoller):
-    """Look at a submitted offline operation every few seconds until it ends."""
+class ArchivePoller(TaskPoller):
+    """Look at a submitted archive operation every few seconds until it ends."""
 
-    # 间隔和总超时与部署相同：下架通常几十秒结束，15 分钟只是轮询停掉时的兜底。
+    # 间隔和总超时与部署相同：归档通常几十秒结束，15 分钟只是轮询停掉时的兜底。
     overall_timeout_seconds = int(DEPLOY_TIMEOUT.total_seconds())
     default_retry_delay_seconds = DEPLOY_POLL_INTERVAL_SECONDS
     max_retries_on_error = POLL_MAX_RETRIES
 
     def query(self) -> PollingResult:
-        """Look at the offline operation once."""
+        """Look at the archive operation once."""
         if async_to_sync(apoll_unpublish_once)(self.params["task_id"]):
             return PollingResult.done()
 
         return PollingResult.doing()
 
 
-class OfflinePollHandler(CallbackHandler):
-    """Record why polling gave up; an offline operation that ended was already recorded by the poll itself."""
+class ArchivePollHandler(CallbackHandler):
+    """Record why polling gave up; an archive operation that ended was already recorded by the poll itself."""
 
     def handle(self, result: CallbackResult, poller: TaskPoller) -> None:
         """Fail the task when polling timed out or kept erroring."""
@@ -166,13 +166,13 @@ async def apoll_once(task_id: int, access_url_polls: int = 0) -> steps.PollOutco
 
 
 async def apoll_unpublish_once(task_id: int) -> bool:
-    """查看一次下架，返回任务是否已经结束。"""
+    """查看一次归档，返回任务是否已经结束。"""
     client = await abuild_client_or_fail_task(task_id)
     if client is None:
         return True
 
     async with client:
-        return await steps.poll_offline(task_id, client)
+        return await steps.poll_archive(task_id, client)
 
 
 async def abuild_client_or_fail_task(task_id: int) -> BkPaaSClient | None:

@@ -46,7 +46,7 @@ def make_poller(task_id: int, last_polling_data: dict | None = None) -> tasks.De
 
 
 async def make_submitted_task(project, bkpaas):
-    task = await services.start_deployment(project, "v2", operator="alice", client_factory=lambda: bkpaas)
+    task = await services.start_publish(project, "v2", operator="alice", client_factory=lambda: bkpaas)
     assert await steps.prepare_deployment(task.pk, bkpaas)
     return task
 
@@ -134,7 +134,7 @@ def test_a_deployment_that_ended_is_left_as_recorded(project, bkpaas):
 
 
 async def test_a_missing_configuration_fails_the_task_instead_of_retrying(project, bkpaas, monkeypatch):
-    task = await services.start_deployment(project, "v2", operator="alice", client_factory=lambda: bkpaas)
+    task = await services.start_publish(project, "v2", operator="alice", client_factory=lambda: bkpaas)
 
     def refuse():
         raise BkPaaSConfigurationError("BKPAAS_APIGW_NAME is required to call the developer center")
@@ -145,10 +145,10 @@ async def test_a_missing_configuration_fails_the_task_instead_of_retrying(projec
     assert (await services.get_publication_state(project)).last_failure.error == steps.MSG_NOT_CONFIGURED
 
 
-def test_unpublish_polling_starts_the_offline_poller(monkeypatch):
+def test_unpublish_polling_starts_the_archive_poller(monkeypatch):
     sent = []
     monkeypatch.setattr(check_status_until_finished, "delay", lambda *args: sent.append(args))
 
     real_schedule_unpublish_poll(1)
 
-    assert sent == [("OfflinePoller", "OfflinePollHandler", {"task_id": 1})]
+    assert sent == [("ArchivePoller", "ArchivePollHandler", {"task_id": 1})]

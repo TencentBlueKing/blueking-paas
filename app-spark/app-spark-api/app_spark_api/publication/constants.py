@@ -24,20 +24,20 @@ from enum import StrEnum
 
 
 class PublicationTaskKind(StrEnum):
-    """What a task does to the application in the developer center."""
+    """What a task does to the project's publication state."""
 
-    DEPLOYMENT = "deployment"
+    PUBLISH = "publish"
     UNPUBLISH = "unpublish"
 
 
 class PublicationStage(StrEnum):
-    """The step a task is on: a deployment runs BINDING to DEPLOYING in order, an unpublish only UNPUBLISHING."""
+    """The step a task is on: a publish runs BINDING to DEPLOYING in order, an unpublish only ARCHIVING."""
 
     BINDING = "binding"
     PACKAGING = "packaging"
     UPLOADING = "uploading"
     DEPLOYING = "deploying"
-    UNPUBLISHING = "unpublishing"
+    ARCHIVING = "archiving"
 
 
 class PublicationTaskStatus(StrEnum):

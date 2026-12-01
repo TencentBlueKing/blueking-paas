@@ -3,26 +3,38 @@
 from django.db import migrations, models
 
 
-class Migration(migrations.Migration):
+def _migrate_deployment_kind_to_publish(apps, schema_editor):
+    """Rename historical deployment task kind values to publish."""
+    PublicationTask = apps.get_model("publication", "PublicationTask")
+    PublicationTask.objects.filter(kind="deployment").update(kind="publish")
 
+
+def _migrate_publish_kind_to_deployment(apps, schema_editor):
+    """Revert publish task kind values back to deployment."""
+    PublicationTask = apps.get_model("publication", "PublicationTask")
+    PublicationTask.objects.filter(kind="publish").update(kind="deployment")
+
+
+class Migration(migrations.Migration):
     dependencies = [
-        ('publication', '0001_initial'),
+        ("publication", "0001_initial"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='publicationtask',
-            name='interrupt_requested_at',
-            field=models.DateTimeField(blank=True, null=True, verbose_name='请求中断的时间'),
+            model_name="publicationtask",
+            name="interrupt_requested_at",
+            field=models.DateTimeField(blank=True, null=True, verbose_name="请求中断的时间"),
         ),
         migrations.AddField(
-            model_name='publicationtask',
-            name='interrupt_sent',
-            field=models.BooleanField(default=False, verbose_name='是否向开发者中心发过中断请求'),
+            model_name="publicationtask",
+            name="interrupt_sent",
+            field=models.BooleanField(default=False, verbose_name="是否向开发者中心发过中断请求"),
         ),
         migrations.AddField(
-            model_name='publicationtask',
-            name='offline_operation_id',
-            field=models.CharField(blank=True, default='', max_length=64, verbose_name='开发者中心下架操作 ID'),
+            model_name="publicationtask",
+            name="archive_operation_id",
+            field=models.CharField(blank=True, default="", max_length=64, verbose_name="开发者中心归档操作 ID"),
         ),
+        migrations.RunPython(_migrate_deployment_kind_to_publish, _migrate_publish_kind_to_deployment),
     ]

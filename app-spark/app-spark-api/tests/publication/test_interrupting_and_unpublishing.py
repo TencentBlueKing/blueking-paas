@@ -20,8 +20,8 @@ import pytest
 from django.utils import timezone
 
 from app_spark_api.infras.bk_paas import (
-    OFFLINE_ALREADY_IN_PROGRESS_CODE,
-    OFFLINE_ENV_NOT_DEPLOYED_CODE,
+    ARCHIVE_ALREADY_IN_PROGRESS_CODE,
+    ARCHIVE_ENV_NOT_DEPLOYED_CODE,
     BkPaaSApiError,
     DeploymentResult,
 )
@@ -34,11 +34,11 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 
 async def start(project, bkpaas, version_id: str = "v2") -> PublicationTask:
-    return await services.start_deployment(project, version_id, operator="alice", client_factory=lambda: bkpaas)
+    return await services.start_publish(project, version_id, operator="alice", client_factory=lambda: bkpaas)
 
 
 async def start_deploying(project, bkpaas, version_id: str = "v2") -> PublicationTask:
-    """Start a deployment and submit it to the developer center, leaving it pending there."""
+    """Start a publish and submit its deployment to the developer center, leaving it pending there."""
     task = await start(project, bkpaas, version_id)
     assert await steps.prepare_deployment(task.pk, bkpaas)
     await task.arefresh_from_db()
@@ -59,7 +59,7 @@ async def publish(project, bkpaas, version_id: str = "v1") -> PublicationTask:
 
 
 async def interrupt(project) -> None:
-    await services.interrupt_deployment(project, "bob")
+    await services.interrupt_publish(project, "bob")
 
 
 async def unpublish(project) -> PublicationTask:
@@ -114,7 +114,7 @@ async def test_unpublish(project, bkpaas, queued):
 
     task = await unpublish(project)
     assert queued == [("unpublish_poll", task.pk)]
-    assert await steps.poll_offline(task.pk, bkpaas)
+    assert await steps.poll_archive(task.pk, bkpaas)
     assert (await services.get_publication_state(project)).online is None
 
     # 绑定还在，再发布不创建应用。
@@ -122,15 +122,15 @@ async def test_unpublish(project, bkpaas, queued):
     await publish(project, bkpaas, "v2")
     assert bkpaas.called("create_app") == []
 
-    # 环境从没部署过，按已下架；已有下架在进行则记失败，线上不动。
+    # 环境从没部署过，按已下架；已有归档在进行则记失败，线上不动。
     queued.clear()
-    bkpaas.queue("offline", BkPaaSApiError(400, "x", code=OFFLINE_ENV_NOT_DEPLOYED_CODE))
+    bkpaas.queue("archive", BkPaaSApiError(400, "x", code=ARCHIVE_ENV_NOT_DEPLOYED_CODE))
     task = await unpublish(project)
     assert task.status == PublicationTaskStatus.SUCCESSFUL
     assert queued == []
 
     await publish(project, bkpaas, "v2")
-    bkpaas.queue("offline", BkPaaSApiError(400, "x", code=OFFLINE_ALREADY_IN_PROGRESS_CODE))
+    bkpaas.queue("archive", BkPaaSApiError(400, "x", code=ARCHIVE_ALREADY_IN_PROGRESS_CODE))
     task = await unpublish(project)
     assert task.error == steps.MSG_UNPUBLISH_ALREADY_RUNNING
     assert (await services.get_publication_state(project)).online.version_id == "v2"

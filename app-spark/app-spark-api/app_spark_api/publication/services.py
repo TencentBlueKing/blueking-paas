@@ -129,7 +129,7 @@ class PublicationState:
     latest_version_id: str | None
 
 
-async def start_deployment(
+async def start_publish(
     project: Project,
     version_id: str | None,
     operator: str,
@@ -137,7 +137,7 @@ async def start_deployment(
     app_name: str | None = None,
     client_factory: Callable[[], BkPaaSClient] | None = None,
 ) -> PublicationTask:
-    """Start deploying a version to the developer center: create the application if needed, and queue the rest.
+    """Start publishing a version to the developer center: create the application if needed, and queue the rest.
 
     :param version_id: 要发布的版本，None 表示发最新版本。
     :param operator: 发起人用户名，作为开发者中心应用管理员和各操作的记录人。
@@ -172,7 +172,7 @@ async def start_deployment(
 
         await ensure_app_creatable(project, factory, name)
 
-    task = await sync_to_async(_create_deployment_task)(project, version_id, operator)
+    task = await sync_to_async(_create_publish_task)(project, version_id, operator)
 
     # 浏览器断开时 Django 会取消正在处理的请求。创建应用一旦开始就要做完，否则开发者中心里建好了应用，
     # 这边却没记下绑定。应用 ID 就是项目 ID，规则由开发者中心校验。
@@ -198,12 +198,12 @@ def _lock_for_new_task(project: Project) -> None:
         raise PublicationTaskInProgressError(f"Project {project.pk} already has a running publication task")
 
 
-def _create_deployment_task(project: Project, version_id: str, operator: str) -> PublicationTask:
+def _create_publish_task(project: Project, version_id: str, operator: str) -> PublicationTask:
     with transaction.atomic():
         _lock_for_new_task(project)
         return PublicationTask.objects.create(
             project=project,
-            kind=PublicationTaskKind.DEPLOYMENT,
+            kind=PublicationTaskKind.PUBLISH,
             version_id=version_id,
             # 发起时就定下来：失败记录要据此说「更新版本失败」还是「发布失败」。下架之后再发布算首次发布。
             is_update=_find_online_task(project) is not None,
@@ -214,9 +214,9 @@ def _create_deployment_task(project: Project, version_id: str, operator: str) ->
 
 
 def _find_online_task(project: Project) -> PublicationTask | None:
-    """Return the deployment serving now, or None when the Project was never published or has been unpublished."""
+    """Return the publish serving now, or None when the Project was never published or has been unpublished."""
     latest = PublicationTask.objects.filter(project=project).succeeded().first()
-    if latest is None or latest.kind != PublicationTaskKind.DEPLOYMENT:
+    if latest is None or latest.kind != PublicationTaskKind.PUBLISH:
         return None
 
     return latest
@@ -253,9 +253,9 @@ async def _fail_submission(task: PublicationTask, error: steps.PublicationStepEr
     return PublicationSubmitError(error.message, error.cause)
 
 
-async def interrupt_deployment(project: Project, operator: str) -> None:
-    """Interrupt the Project's running deployment, or refuse when there is nothing to interrupt."""
-    task = await _get_running_deployment(project)
+async def interrupt_publish(project: Project, operator: str) -> None:
+    """Interrupt the Project's running publish, or refuse when there is nothing to interrupt."""
+    task = await _get_running_publish(project)
 
     # 创建应用在发布请求里同步进行，一两秒就过去；这时结束任务会提前放开项目，和接着的重新发布抢着建应用。
     if task.stage == PublicationStage.BINDING:
@@ -269,7 +269,7 @@ async def interrupt_deployment(project: Project, operator: str) -> None:
         ):
             return
 
-        task = await _get_running_deployment(project)
+        task = await _get_running_publish(project)
 
     # 同一任务只向开发者中心发一次中断，结果出来之前再点只提示稍候。
     if task.interrupt_requested_at is not None:
@@ -291,17 +291,17 @@ async def interrupt_deployment(project: Project, operator: str) -> None:
     )
     if not claimed:
         # 没写成也可能是任务这一刻刚结束，那就没什么可中断的了。
-        await _get_running_deployment(project)
+        await _get_running_publish(project)
         raise PublicationInterruptConflictError(steps.MSG_INTERRUPT_REQUESTED)
 
     # 浏览器断开时也要做完：调用失败要把中断标记清掉，否则用户在部署结束前都没法再中断。
     await _complete_even_if_cancelled(_request_interruption(task, binding, operator, requested_at))
 
 
-async def _get_running_deployment(project: Project) -> PublicationTask:
+async def _get_running_publish(project: Project) -> PublicationTask:
     task = await PublicationTask.objects.pending().filter(project=project).afirst()
-    if task is None or task.kind != PublicationTaskKind.DEPLOYMENT:
-        raise PublicationNotInterruptibleError(f"Project {project.pk} has no running deployment")
+    if task is None or task.kind != PublicationTaskKind.PUBLISH:
+        raise PublicationNotInterruptibleError(f"Project {project.pk} has no running publish")
 
     return task
 
@@ -332,11 +332,11 @@ async def _request_interruption(
 
 
 async def start_unpublish(project: Project, operator: str) -> PublicationTask:
-    """Take the Project offline in the developer center and queue polling the result."""
+    """Archive the Project in the developer center and queue polling the result."""
     task = await sync_to_async(_create_unpublish_task)(project, operator)
 
-    # 浏览器断开时也要做完：下架一旦发出，就要记下下架操作 ID 并开始轮询，否则只能等兜底超时。
-    await _complete_even_if_cancelled(_submit_and_poll_offline(task))
+    # 浏览器断开时也要做完：归档一旦发出，就要记下归档操作 ID 并开始轮询，否则只能等兜底超时。
+    await _complete_even_if_cancelled(_submit_and_poll_archive(task))
     return task
 
 
@@ -355,12 +355,12 @@ def _create_unpublish_task(project: Project, operator: str) -> PublicationTask:
             version_id=online.version_id,
             is_update=True,
             operator=operator,
-            stage=PublicationStage.UNPUBLISHING,
+            stage=PublicationStage.ARCHIVING,
             tenant_id=project.tenant_id,
         )
 
 
-async def _submit_and_poll_offline(task: PublicationTask) -> None:
+async def _submit_and_poll_archive(task: PublicationTask) -> None:
     try:
         client = BkPaaSClient.from_settings()
     except BkPaaSConfigurationError as exc:
@@ -368,12 +368,12 @@ async def _submit_and_poll_offline(task: PublicationTask) -> None:
         return
 
     async with client:
-        submitted = await steps.submit_offline(task, client)
+        submitted = await steps.submit_archive(task, client)
 
     if not submitted:
         return
 
-    # 下架已经发出，投递失败也不能撤回；轮询没起来时，查询发布状态的兜底会在下架超时后判失败。
+    # 归档已经发出，投递失败也不能撤回；轮询没起来时，查询发布状态的兜底会在下架超时后判失败。
     try:
         await asyncio.to_thread(tasks.schedule_unpublish_poll, task.pk)
     except Exception:
@@ -431,19 +431,19 @@ async def _handle_stalled_task(task: PublicationTask) -> None:
 
 async def _handle_stalled_unpublish(task: PublicationTask, now: datetime) -> None:
     # 下架超时一般由轮询判。轮询停掉了（投递失败、worker 崩溃丢了消息）就没人再判，这里兜住。
-    if task.offline_operation_id:
+    if task.archive_operation_id:
         if task.started_at <= now - DEPLOY_TIMEOUT:
             await steps.afinish_task(task, PublicationTaskStatus.FAILED, error=steps.make_unpublish_timeout_message())
         return
 
-    # 发起下架的请求中途没了（如 Pod 重启），没记下下架操作 ID。下架可以重复发起，判失败让用户再点一次即可。
+    # 发起归档的请求中途没了（如 Pod 重启），没记下归档操作 ID。归档可以重复发起，判失败让用户再点一次即可。
     # 等过一次请求超时再判，免得判掉还在等开发者中心响应的请求；读到的状态可能已经过时，所以只在仍没有 ID 时判。
     if task.started_at <= now - DEPLOY_REQUEST_TIMEOUT:
         await steps.afinish_task(
             task,
             PublicationTaskStatus.FAILED,
             error=steps.MSG_UNPUBLISH_INTERRUPTED,
-            guard=steps.FinishGuard.BEFORE_OFFLINE_SUBMITTED,
+            guard=steps.FinishGuard.BEFORE_ARCHIVE_SUBMITTED,
         )
 
 
@@ -495,7 +495,7 @@ async def _get_online_version(project: Project) -> OnlineVersion | None:
     # 开发者中心偶尔拿不到访问地址：更新版本、下架后重新发布都不会改变访问地址，沿用之前记下的。
     url = latest.access_url
     if not url:
-        successful = PublicationTask.objects.filter(project=project).successful_deployments()
+        successful = PublicationTask.objects.filter(project=project).successful_publishes()
         url = await successful.exclude(access_url="").values_list("access_url", flat=True).afirst() or ""
 
     return OnlineVersion(version_id=latest.version_id, url=url, published_at=latest.finished_at)

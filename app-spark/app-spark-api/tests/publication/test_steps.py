@@ -48,7 +48,7 @@ APP_URL = f"{CONSOLE_URL}/developer-center/apps/test-project"
 
 
 async def start(project, bkpaas, version_id: str = "v2") -> PublicationTask:
-    return await services.start_deployment(project, version_id, operator="alice", client_factory=lambda: bkpaas)
+    return await services.start_publish(project, version_id, operator="alice", client_factory=lambda: bkpaas)
 
 
 async def prepare(task: PublicationTask, bkpaas) -> PublicationTask:
@@ -173,14 +173,14 @@ async def test_the_default_app_name_comes_from_the_project_name(project, bkpaas,
 
 
 async def test_a_given_app_name_is_sent_after_filtering(project, bkpaas):
-    await services.start_deployment(project, "v2", operator="alice", app_name="Spa rk", client_factory=lambda: bkpaas)
+    await services.start_publish(project, "v2", operator="alice", app_name="Spa rk", client_factory=lambda: bkpaas)
 
     assert bkpaas.called("create_app")[0]["name"] == "Spark"
 
 
 async def test_an_app_name_without_usable_characters_is_refused_up_front(project, bkpaas):
     with pytest.raises(PublicationAppNameInvalidError):
-        await services.start_deployment(project, "v2", operator="alice", app_name="!!!", client_factory=lambda: bkpaas)
+        await services.start_publish(project, "v2", operator="alice", app_name="!!!", client_factory=lambda: bkpaas)
 
     assert bkpaas.calls == []
     assert not await PublicationTask.objects.filter(project=project).aexists()

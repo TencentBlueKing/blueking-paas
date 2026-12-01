@@ -27,8 +27,8 @@ if TYPE_CHECKING:
     from app_spark_api.publication.services import PublicationState
 
 
-class DeploymentCreateRequest(Schema):
-    """把一个版本部署到开发者中心；已发布时即为更新版本。"""
+class PublishRequest(Schema):
+    """把一个版本发布到开发者中心；已发布时即为更新版本。"""
 
     version_id: str | None = Field(
         default=None,
@@ -61,17 +61,17 @@ class OnlineVersionResponse(Schema):
 class PublicationTaskResponse(Schema):
     """进行中的任务。"""
 
-    kind: str = Field(description="任务类型：deployment（发布、更新版本）或 unpublish（下架）")
+    kind: str = Field(description="任务类型：publish（发布、更新版本）或 unpublish（下架）")
     version_id: str = Field(description="发布的版本号；下架时为发起时的线上版本")
     is_update: bool = Field(description="发起时是否已有线上版本，即是否为更新版本；下架时恒为 true")
-    stage: str = Field(description="当前步骤：发布为 binding、packaging、uploading、deploying，下架为 unpublishing")
+    stage: str = Field(description="当前步骤：发布为 binding、packaging、uploading、deploying，下架为 archiving")
     started_at: datetime = Field(description="发起时间")
 
 
 class PublicationFailureResponse(Schema):
     """最近结束的任务失败了时的信息。"""
 
-    kind: str = Field(description="失败的任务类型：deployment 或 unpublish")
+    kind: str = Field(description="失败的任务类型：publish 或 unpublish")
     version_id: str = Field(description="失败时发布的版本号；下架失败时为当时的线上版本")
     is_update: bool = Field(description="失败的是否为更新版本；下架失败时恒为 true")
     error: str = Field(description="失败原因，可直接展示；更多信息到 detail_url 指向的开发者中心页面查看")
@@ -82,7 +82,7 @@ class PublicationFailureResponse(Schema):
 class UnseenResultResponse(Schema):
     """发布面板打开时要主动展开的最近一次任务结果，用户点开看过后不再出现。"""
 
-    kind: str = Field(description="任务类型：deployment 或 unpublish")
+    kind: str = Field(description="任务类型：publish 或 unpublish")
     status: str = Field(description="任务结果：successful 或 failed；中断的发布不会出现在这里")
 
 

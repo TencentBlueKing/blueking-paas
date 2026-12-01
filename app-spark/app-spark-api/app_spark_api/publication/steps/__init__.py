@@ -16,14 +16,14 @@
 
 """发布的各个步骤，按执行顺序各占一个模块，以及驱动它们的地方。
 
-1. binding：发布请求里由 services.start_deployment 调 bind_app，首次发布时创建应用，阶段推进到 packaging。
+1. binding：发布请求里由 services.start_publish 调 bind_app，首次发布时创建应用，阶段推进到 packaging。
    创建应用很快，放在请求里，失败原因当场告诉用户。
 2. preparing：Celery 准备任务（tasks.prepare_publication_deployment）调 prepare_deployment，打包、上传并提交部署。
    这几步可能要几分钟，所以交给 Celery。
 3. polling：提交成功后由 tasks.DeploymentPoller 反复调 poll_deployment，部署结束时写下结果。
 
-下架只有一个模块 unpublishing：下架请求里由 services.start_unpublish 调 submit_offline 发起下架，
-之后由 tasks.OfflinePoller 反复调 poll_offline，下架结束时写下结果。
+下架只有一个模块 archiving：下架请求里由 services.start_unpublish 调 submit_archive 向开发者中心发起归档，
+之后由 tasks.ArchivePoller 反复调 poll_archive，归档结束时写下结果。
 
 重做是否安全决定了各步怎么防重复：创建应用之前先查绑定；打包和上传重做也安全，只有提交部署不能发两次，
 所以准备任务只做一次；轮询只读，只有写下结果要保证只生效一次。
@@ -31,6 +31,7 @@
 progress 是各步共用的状态写入（推进阶段、写下结果），errors 是给用户看的失败原因。
 """
 
+from app_spark_api.publication.steps.archiving import poll_archive, submit_archive
 from app_spark_api.publication.steps.binding import bind_app, build_app_tenant_kwargs
 from app_spark_api.publication.steps.errors import (
     MSG_APP_NAME_TAKEN,
@@ -61,7 +62,6 @@ from app_spark_api.publication.steps.errors import (
 from app_spark_api.publication.steps.polling import PollOutcome, poll_deployment
 from app_spark_api.publication.steps.preparing import prepare_deployment
 from app_spark_api.publication.steps.progress import FinishGuard, afail_task_by_id, afinish_task
-from app_spark_api.publication.steps.unpublishing import poll_offline, submit_offline
 
 __all__ = [
     "MSG_APP_NAME_TAKEN",
@@ -93,9 +93,9 @@ __all__ = [
     "build_app_tenant_kwargs",
     "make_deploy_timeout_message",
     "make_unpublish_timeout_message",
+    "poll_archive",
     "poll_deployment",
-    "poll_offline",
     "prepare_deployment",
-    "submit_offline",
+    "submit_archive",
     "to_step_error",
 ]

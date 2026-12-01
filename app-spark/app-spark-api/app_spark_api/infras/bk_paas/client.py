@@ -29,11 +29,11 @@ from django.conf import settings
 
 from app_spark_api.infras.bk_paas.entities import (
     AppBasicInfoValidation,
+    ArchiveOperation,
+    ArchiveResult,
     CreatedApp,
     Deployment,
     DeploymentResult,
-    OfflineOperation,
-    OfflineResult,
     structure_payload,
 )
 from app_spark_api.infras.bk_paas.exceptions import (
@@ -203,22 +203,23 @@ class BkPaaSClient:
         )
         read_gateway_json(response)
 
-    async def offline(self, code: str, module: str, operator: str) -> OfflineOperation:
-        """Take the module offline from the production environment.
+    async def archive(self, code: str, module: str, operator: str) -> ArchiveOperation:
+        """Archive the module from the production environment.
 
-        环境已经下架时，开发者中心不新建下架操作，直接返回上一次成功的那个。
+        环境已经归档时，开发者中心不新建归档操作，直接返回上一次成功的那个。
         """
+        # 开发者中心网关路径沿用历史名称 /offlines/，客户端对外统一暴露为 archive。
         response = await self._client.post(
             f"{self._build_module_path(code, module)}/envs/prod/offlines/", json={"operator": operator}
         )
-        return structure_payload(read_gateway_json(response), OfflineOperation)
+        return ArchiveOperation.from_payload(read_gateway_json(response))
 
-    async def get_offline_result(self, code: str, module: str, offline_operation_id: str) -> OfflineResult:
-        """Return where an offline operation has got to."""
+    async def get_archive_result(self, code: str, module: str, archive_operation_id: str) -> ArchiveResult:
+        """Return where an archive operation has got to."""
         response = await self._client.get(
-            f"{self._build_module_path(code, module)}/offlines/{offline_operation_id}/result/"
+            f"{self._build_module_path(code, module)}/offlines/{archive_operation_id}/result/"
         )
-        return structure_payload(read_gateway_json(response), OfflineResult)
+        return ArchiveResult.from_payload(read_gateway_json(response))
 
     @staticmethod
     def _build_module_path(code: str, module: str) -> str:

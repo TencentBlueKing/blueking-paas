@@ -39,7 +39,7 @@ async def login_required(request: HttpRequest) -> Any | None:
     return user if user.is_authenticated else None
 
 
-def authenticated_user(request: HttpRequest) -> User:
+def get_authenticated_user(request: HttpRequest) -> User:
     """Return the user :func:`login_required` attached to the request.
 
     django-ninja stores whatever the auth callable returned on ``request.auth``, which Django's
@@ -52,7 +52,7 @@ def authenticated_user(request: HttpRequest) -> User:
     return cast("User", request.auth)  # type: ignore[attr-defined]
 
 
-def authenticated_username(request: HttpRequest) -> str:
+def get_authenticated_username(request: HttpRequest) -> str:
     """Return the authenticated caller's username."""
     # bkpaas_auth 的 User.__init__ 把 username 注解为 str | None，但登录态初始化后总有用户名，收口在这里。
-    return authenticated_user(request).username or ""
+    return get_authenticated_user(request).username or ""

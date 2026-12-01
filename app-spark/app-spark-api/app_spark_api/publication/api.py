@@ -26,7 +26,7 @@ from ninja import Path, Query, Router, Status
 
 from app_spark_api.core.shortcuts import aget_project_or_404
 from app_spark_api.entities import ERROR_RESPONSES
-from app_spark_api.infras.accounts.auth import authenticated_username, login_required
+from app_spark_api.infras.accounts.auth import get_authenticated_username, login_required
 from app_spark_api.publication import app_name, services
 from app_spark_api.publication.entities import (
     AppNameValidationRetResponse,
@@ -87,7 +87,7 @@ async def publish(request: HttpRequest, payload: PublishRequest, project_id: str
     project = await aget_project_or_404(request, project_id)
 
     # 发起人会成为开发者中心应用的管理员和各操作的记录人。
-    operator = authenticated_username(request)
+    operator = get_authenticated_username(request)
 
     try:
         await services.start_publish(project, payload.version_id, operator=operator, app_name=payload.app_name)
@@ -124,7 +124,7 @@ async def interrupt_publish(request: HttpRequest, project_id: str = PROJECT_ID):
     部署正在提交、已请求过中断），detail 说明原因。
     """
     project = await aget_project_or_404(request, project_id)
-    operator = authenticated_username(request)
+    operator = get_authenticated_username(request)
 
     try:
         await services.interrupt_publish(project, operator=operator)
@@ -151,7 +151,7 @@ async def unpublish(request: HttpRequest, project_id: str = PROJECT_ID):
     接口仍返回 202，原因见 last_failure。
     """
     project = await aget_project_or_404(request, project_id)
-    operator = authenticated_username(request)
+    operator = get_authenticated_username(request)
 
     try:
         await services.start_unpublish(project, operator=operator)

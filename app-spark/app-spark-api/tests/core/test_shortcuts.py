@@ -32,7 +32,7 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 def make_request(user):
     request = RequestFactory().get("/")
-    # `login_required` 通过后 django-ninja 把用户挂在这里，`authenticated_user` 从这里取。
+    # `login_required` 通过后 django-ninja 把用户挂在这里，`get_authenticated_user` 从这里取。
     request.auth = user  # type: ignore[attr-defined]
     return request
 

@@ -3301,7 +3301,7 @@ paths:
           method: post
           path: /backend/api/agent_sandbox/applications/{app_code}/sandboxes/
           matchSubpath: false
-          timeout: 30
+          timeout: 60
         pluginConfigs: []
         authConfig:
           userVerifiedRequired: true

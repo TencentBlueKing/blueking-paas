@@ -16,6 +16,8 @@ import {
   parseAskUserQuestions,
   parseAskUserResult,
   shouldAutoAdvanceAskUserQuestion,
+  shouldHandleAskUserEnter,
+  shouldShowUnresolvedAskUserDetails,
   toggleAskUserCustomDraft,
 } from './ask-user.ts';
 
@@ -125,6 +127,21 @@ test('单选题仅在首次选择预设项且不是末题时自动前进', () =>
   assert.equal(shouldAutoAdvanceAskUserQuestion(single, true, false), false);
   assert.equal(shouldAutoAdvanceAskUserQuestion(single, false, true), false);
   assert.equal(shouldAutoAdvanceAskUserQuestion(multiple, false, false), false);
+  assert.equal(shouldAutoAdvanceAskUserQuestion(single, false, false, false), false);
+});
+
+test('输入法组合输入不会触发自定义回答继续操作', () => {
+  assert.equal(shouldHandleAskUserEnter({ isComposing: true }), false);
+  assert.equal(shouldHandleAskUserEnter({ isComposing: false, keyCode: 229 }), false);
+  assert.equal(shouldHandleAskUserEnter({ isComposing: false, keyCode: 13 }), true);
+});
+
+test('仅为失去活动入口的未完成问题展示只读上下文', () => {
+  assert.equal(shouldShowUnresolvedAskUserDetails(false, false, false, 2), true);
+  assert.equal(shouldShowUnresolvedAskUserDetails(true, false, false, 2), false);
+  assert.equal(shouldShowUnresolvedAskUserDetails(false, true, false, 2), false);
+  assert.equal(shouldShowUnresolvedAskUserDetails(false, false, true, 2), false);
+  assert.equal(shouldShowUnresolvedAskUserDetails(false, false, false, 0), false);
 });
 
 test('自定义回答与预设项互斥，且多选题的自定义项可以再次点击取消', () => {

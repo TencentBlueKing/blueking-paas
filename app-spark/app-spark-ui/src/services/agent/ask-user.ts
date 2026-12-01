@@ -33,9 +33,23 @@ export const shouldAutoAdvanceAskUserQuestion = (
   question: AskUserQuestion,
   wasComplete: boolean,
   isLastPage: boolean,
+  explicitSelection = true,
 ): boolean => (
-  !question.multi_select && !wasComplete && !isLastPage
+  explicitSelection && !question.multi_select && !wasComplete && !isLastPage
 );
+
+/** 输入法确认候选词的 Enter 不属于用户提交自定义回答。 */
+export const shouldHandleAskUserEnter = (
+  event: { isComposing: boolean; keyCode?: number },
+): boolean => !event.isComposing && event.keyCode !== 229;
+
+/** 只有失去活动入口且不在处理中时，历史块才需要补回只读问题上下文。 */
+export const shouldShowUnresolvedAskUserDetails = (
+  active: boolean,
+  live: boolean,
+  processing: boolean,
+  questionCount: number,
+): boolean => !active && !live && !processing && questionCount > 0;
 
 /** 自定义回答与预设项互斥；多选题再次点击自定义项时可取消，单选题保持选中。 */
 export const toggleAskUserCustomDraft = (

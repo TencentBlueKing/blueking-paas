@@ -32,6 +32,28 @@
   </div>
 
   <div
+    v-else-if="showUnresolvedDetails"
+    class="ask-user ask-user--summary ask-user--unresolved"
+  >
+    <div class="ask-user__summary-head">
+      <LiveDot />
+      <span>需求确认未完成</span>
+    </div>
+    <ul class="ask-user__question-list">
+      <li
+        v-for="question in askUser.questions"
+        :key="`${question.header}:${question.question}`"
+      >
+        <strong>{{ question.header }}</strong>
+        <span>{{ question.question }}</span>
+        <small>
+          可选：{{ question.options.map(option => option.label).join('、') }}
+        </small>
+      </li>
+    </ul>
+  </div>
+
+  <div
     v-else
     class="ask-user ask-user--pending"
   >
@@ -48,6 +70,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { Done } from 'bkui-vue/lib/icon';
+import { shouldShowUnresolvedAskUserDetails } from '@/services/agent/ask-user';
 import LiveDot from './LiveDot.vue';
 import type { ChatAskUser } from './types';
 
@@ -66,6 +89,15 @@ const pendingLabel = computed(() => {
   if (props.processing) return '正在处理确认结果…';
   return '需求确认未完成';
 });
+
+const showUnresolvedDetails = computed(() => (
+  shouldShowUnresolvedAskUserDetails(
+    Boolean(props.active),
+    Boolean(props.live),
+    Boolean(props.processing),
+    props.askUser.questions.length,
+  )
+));
 
 const answeredEntries = computed(() => {
   const answers = props.askUser.answers || {};
@@ -144,6 +176,44 @@ const answeredEntries = computed(() => {
 .ask-user__summary-list {
   margin: 6px 0 0;
   padding: 0;
+}
+
+.ask-user__question-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ask-user__question-list li,
+.ask-user__question-list li > span,
+.ask-user__question-list li > small {
+  display: block;
+}
+
+.ask-user__question-list li {
+  color: #424a57;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.ask-user__question-list li > strong {
+  margin-right: 6px;
+  color: #244fc4;
+  font-weight: 600;
+}
+
+.ask-user__question-list li > span {
+  margin-top: 2px;
+}
+
+.ask-user__question-list li > small {
+  margin-top: 2px;
+  color: #7a8494;
+  font-size: 11px;
+  line-height: 17px;
 }
 
 .ask-user__summary-row {

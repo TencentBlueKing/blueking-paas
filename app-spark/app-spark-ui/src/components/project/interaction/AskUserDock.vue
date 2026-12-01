@@ -40,6 +40,7 @@
             :role="currentPage.question.multi_select ? 'checkbox' : 'radio'"
             :aria-checked="isOptionSelected(option.label)"
             :tabindex="getOptionTabIndex(option.label)"
+            :data-option-label="option.label"
             :disabled="busy"
             @click="toggleOption(option.label)"
             @keydown="handleOptionKeydown"
@@ -68,8 +69,9 @@
               :role="currentPage.question.multi_select ? 'checkbox' : 'radio'"
               :aria-checked="isCustomSelected"
               :tabindex="getCustomOptionTabIndex()"
+              data-custom-option
               :disabled="busy"
-              @click="selectCustom"
+              @click="selectCustom()"
               @keydown="handleOptionKeydown"
             >
               <span
@@ -89,7 +91,7 @@
               :aria-label="`${currentPage.question.question}的自定义回答`"
               :maxlength="ASK_USER_CUSTOM_ANSWER_MAX_LENGTH"
               :disabled="busy"
-              @keydown.enter.prevent="handleCustomEnter"
+              @keydown.enter="handleCustomEnter"
             >
           </div>
         </div>
@@ -106,9 +108,10 @@
         </button>
         <div class="ask-user-dock__navigation">
           <button
+            v-if="currentIndex > 0"
             type="button"
             class="ask-user-dock__button is-secondary"
-            :disabled="busy || currentIndex === 0"
+            :disabled="busy"
             @click="goPrevious"
           >
             <AppIcon name="chevron-left" />
@@ -147,6 +150,7 @@ import {
   flattenPendingAskUserQuestions,
   isAskUserDraftComplete,
   shouldAutoAdvanceAskUserQuestion,
+  shouldHandleAskUserEnter,
   toggleAskUserCustomDraft,
 } from '@/services/agent/ask-user';
 import type {
@@ -174,22 +178,12 @@ const pages = computed(() => flattenPendingAskUserQuestions(props.pendingQuestio
 const currentPage = computed(() => pages.value[currentIndex.value] ?? null);
 const isLastPage = computed(() => currentIndex.value === pages.value.length - 1);
 
-const ensureCurrentDraft = (): AskUserDraftEntry => {
+const currentDraft = computed<AskUserDraftEntry | null>(() => {
   const page = currentPage.value;
-  if (!page) return { selected: [], useCustom: false, customAnswer: '' };
-  if (!drafts.value[page.toolCallId]) drafts.value[page.toolCallId] = {};
-  if (!drafts.value[page.toolCallId][page.question.header]) {
-    drafts.value[page.toolCallId][page.question.header] = {
-      selected: [],
-      useCustom: false,
-      customAnswer: '',
-    };
-  }
-  return drafts.value[page.toolCallId][page.question.header];
-};
-
-const currentDraft = computed(ensureCurrentDraft);
-const isCustomSelected = computed(() => currentDraft.value.useCustom);
+  if (!page) return null;
+  return drafts.value[page.toolCallId]?.[page.question.header] ?? null;
+});
+const isCustomSelected = computed(() => Boolean(currentDraft.value?.useCustom));
 const currentComplete = computed(() => {
   const page = currentPage.value;
   if (!page) return false;
@@ -213,9 +207,9 @@ const pendingSignature = computed(() => JSON.stringify(
 ));
 
 watch(() => props.contextKey, () => {
-  drafts.value = {};
+  drafts.value = createPendingAskUserDrafts(props.pendingQuestions);
   currentIndex.value = 0;
-  lastPendingSignature = '';
+  lastPendingSignature = pendingSignature.value === '[]' ? '' : pendingSignature.value;
 }, { immediate: true });
 
 watch(pendingSignature, (signature) => {
@@ -245,14 +239,14 @@ watch(currentIndex, () => {
 });
 
 const isOptionSelected = (label: string) => (
-  !currentDraft.value.useCustom && currentDraft.value.selected.includes(label)
+  !currentDraft.value?.useCustom && Boolean(currentDraft.value?.selected.includes(label))
 );
 
 const getOptionTabIndex = (label: string) => {
   const page = currentPage.value;
   if (!page || page.question.multi_select) return 0;
-  if (currentDraft.value.useCustom) return -1;
-  const selected = currentDraft.value.selected[0];
+  if (currentDraft.value?.useCustom) return -1;
+  const selected = currentDraft.value?.selected[0];
   if (selected) return selected === label ? 0 : -1;
   return page.question.options[0]?.label === label ? 0 : -1;
 };
@@ -260,11 +254,11 @@ const getOptionTabIndex = (label: string) => {
 const getCustomOptionTabIndex = () => {
   const page = currentPage.value;
   if (!page || page.question.multi_select) return 0;
-  return currentDraft.value.useCustom ? 0 : -1;
+  return currentDraft.value?.useCustom ? 0 : -1;
 };
 
-const toggleOption = (label: string) => {
-  if (props.busy || !currentPage.value) return;
+const toggleOption = (label: string, allowAutoAdvance = true) => {
+  if (props.busy || !currentPage.value || !currentDraft.value) return;
   const page = currentPage.value;
   const wasComplete = currentComplete.value;
   const entry = currentDraft.value;
@@ -276,16 +270,21 @@ const toggleOption = (label: string) => {
   } else {
     entry.selected = [label];
   }
-  if (shouldAutoAdvanceAskUserQuestion(page.question, wasComplete, isLastPage.value)) {
+  if (shouldAutoAdvanceAskUserQuestion(
+    page.question,
+    wasComplete,
+    isLastPage.value,
+    allowAutoAdvance,
+  )) {
     currentIndex.value += 1;
   }
 };
 
-const selectCustom = () => {
-  if (props.busy || !currentPage.value) return;
+const selectCustom = (focusInput = true) => {
+  if (props.busy || !currentPage.value || !currentDraft.value) return;
   const entry = currentDraft.value;
   const selected = toggleAskUserCustomDraft(currentPage.value.question, entry);
-  if (selected) void nextTick(() => customInputRef.value?.focus());
+  if (selected && focusInput) void nextTick(() => customInputRef.value?.focus());
 };
 
 const handleOptionKeydown = (event: KeyboardEvent) => {
@@ -308,7 +307,12 @@ const handleOptionKeydown = (event: KeyboardEvent) => {
     next = (current - 1 + buttons.length) % buttons.length;
   }
   buttons[next].focus();
-  buttons[next].click();
+  if (buttons[next].hasAttribute('data-custom-option')) {
+    selectCustom(false);
+    return;
+  }
+  const label = buttons[next].dataset.optionLabel;
+  if (label) toggleOption(label, false);
 };
 
 const goPrevious = () => {
@@ -325,7 +329,9 @@ const handleContinue = () => {
   emit('submit', buildPendingAskUserResponses(props.pendingQuestions, drafts.value));
 };
 
-const handleCustomEnter = () => {
+const handleCustomEnter = (event: KeyboardEvent) => {
+  if (!shouldHandleAskUserEnter(event)) return;
+  event.preventDefault();
   if (!currentComplete.value) return;
   handleContinue();
 };
@@ -486,6 +492,10 @@ const handleSkip = () => {
 .ask-user-dock__skip:focus-visible {
   outline: 2px solid #3d6dff;
   outline-offset: 2px;
+}
+
+.ask-user-dock__option.is-selected:focus-visible {
+  outline: 0;
 }
 
 .ask-user-dock__option:disabled,

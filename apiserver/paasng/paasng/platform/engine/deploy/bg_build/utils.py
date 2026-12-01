@@ -18,12 +18,15 @@
 import json
 import logging
 import os
+import re
 import urllib.parse
+from datetime import datetime
 from typing import TYPE_CHECKING, Dict
 from urllib.parse import unquote
 
 from blue_krill.storages.blobstore.base import SignatureType
 from django.conf import settings
+from django.utils import timezone as dj_timezone
 
 from paas_wl.bk_app.applications.entities import BuildMetadata
 from paas_wl.bk_app.applications.models.build import BuildProcess
@@ -48,6 +51,7 @@ from paasng.utils.blobstore import make_blob_store
 
 if TYPE_CHECKING:
     from paas_wl.bk_app.applications.models import WlApp
+    from paasng.platform.sourcectl.models import VersionInfo
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +68,50 @@ def generate_slug_path(bp: BuildProcess) -> str:
     app: "WlApp" = bp.app
     slug_name = f"{app.name}:{bp.branch}:{bp.revision}"
     return f"{app.region}/home/{slug_name}/push"
+
+
+def generate_build_version_env_vars(
+    version_info: "VersionInfo", created: datetime, module_path: str | None
+) -> Dict[str, str]:
+    """把本次构建的版本信息固化进 Go 二进制
+
+    符号路径为 `<module>/pkg/version.<变量名>`，由 buildpack 原生支持的
+    GO_LINKER_SYMBOL / GO_LINKER_VALUE 传给 `go install -ldflags -X`，在编译期写入。
+    只有 `-X` 能把值烧进二进制——运行时读环境变量做不到，因为构建容器结束即销毁。
+
+    `-X` 指向不存在的包时链接器会静默忽略，因此不使用该框架的 Go 应用不受影响。
+    值不能含空白字符：`-ldflags` 按空格分词且无转义手段，含空格的值（如 SVN
+    目录名）会导致构建失败，此处直接跳过该条注入。
+
+    :param version_info: 本次构建的代码版本
+    :param created: 构建创建时间
+    :param module_path: go.mod 中声明的 module 名，为空（非 Go 应用）时不注入
+    """
+    if not module_path:
+        return {}
+
+    # 构建时间用不含空格的 RFC3339：该值会拼进 -ldflags，而它按空格分词；
+    build_time = dj_timezone.localtime(created).strftime("%Y-%m-%dT%H:%M:%S%z") if created else ""
+    # 框架约定：这三个变量位于 <module>/pkg/version 包
+    pkg = f"{module_path}/pkg/version"
+    pairs = [
+        (f"{pkg}.{name}", str(value))
+        for name, value in [
+            ("AppVersion", version_info.version_name),
+            ("GitCommit", version_info.revision),
+            ("BuildTime", build_time),
+        ]
+        # 空白字符会被 -ldflags 拆词, 导致构建失败; 跳过该条, 应用照常构建
+        if value and not re.search(r"\s", str(value))
+    ]
+    if not pairs:
+        return {}
+
+    # GO_LINKER_SYMBOL 只能承载一个符号，第一个直接放入，其余以 ` -X sym=val` 追加，
+    # 由 go 按空格拆成多个注入项
+    first_symbol, first_value = pairs[0]
+    linker_value = " ".join([first_value] + [f"-X {symbol}={value}" for symbol, value in pairs[1:]])
+    return {"GO_LINKER_SYMBOL": first_symbol, "GO_LINKER_VALUE": linker_value}
 
 
 def generate_builder_env_vars(bp: BuildProcess, metadata: BuildMetadata) -> Dict[str, str]:

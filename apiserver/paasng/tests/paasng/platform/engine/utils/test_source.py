@@ -36,6 +36,7 @@ from paasng.platform.engine.utils.source import (
     download_source_to_dir,
     get_source_dir,
     get_source_package_path,
+    read_go_module_path,
 )
 from paasng.platform.modules.constants import SourceOrigin
 from paasng.platform.sourcectl.exceptions import GetAppYamlError
@@ -210,3 +211,27 @@ class Test__get_source_dir:
             source_dir = get_source_dir(bk_module, "admin", self.version_info)
 
         assert source_dir == ""
+
+
+class TestReadGoModulePath:
+    """从 go.mod 读取 module 名"""
+
+    def test_normal(self, tmp_path: pathlib.Path):
+        (tmp_path / "go.mod").write_text("module example.com/app\n\ngo 1.21\n")
+        assert read_go_module_path(tmp_path) == "example.com/app"
+
+    def test_quoted(self, tmp_path: pathlib.Path):
+        (tmp_path / "go.mod").write_text('module "example.com/app"\n')
+        assert read_go_module_path(tmp_path) == "example.com/app"
+
+    def test_directive_before_module(self, tmp_path: pathlib.Path):
+        """module 行不在第一行时也能读到"""
+        (tmp_path / "go.mod").write_text("// +heroku install ./cmd/...\nmodule example.com/app\n")
+        assert read_go_module_path(tmp_path) == "example.com/app"
+
+    def test_missing_file(self, tmp_path: pathlib.Path):
+        assert read_go_module_path(tmp_path) is None
+
+    def test_no_module_line(self, tmp_path: pathlib.Path):
+        (tmp_path / "go.mod").write_text("go 1.21\n")
+        assert read_go_module_path(tmp_path) is None

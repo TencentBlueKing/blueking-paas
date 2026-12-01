@@ -333,3 +333,25 @@ def tag_module_from_source_files(module, source_files_path):
         tag_module(module, tags, source="source_analyze")
     except Exception:
         logger.exception("Unable to tagging module")
+
+
+def read_go_module_path(source_dir: Path | str) -> str | None:
+    """读取 Go 应用的 module 名 (go.mod 中的 module 声明)
+
+    构建期注入版本信息需要完整的符号路径 `<module>/pkg/version.AppVersion`.
+
+    :param source_dir: 应用的源码 (构建) 目录
+    :return: module 名; 不是 Go 应用或无法解析时返回 None
+    """
+    gomod = Path(source_dir) / "go.mod"
+    try:
+        content = gomod.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+
+    for line in content.splitlines():
+        # 形如 `module example.com/app` 或 `module "example.com/app"`
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == "module":
+            return parts[1].strip('"')
+    return None

@@ -17,6 +17,8 @@
 
 import base64
 import json
+import re
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Dict
 from unittest import mock
@@ -32,12 +34,14 @@ from paas_wl.utils.text import b64encode
 from paas_wl.workloads.images.kres_entities import ImageCredentials
 from paas_wl.workloads.images.models import AppImageCredential
 from paasng.platform.engine.deploy.bg_build.utils import (
+    generate_build_version_env_vars,
     generate_builder_env_vars,
     generate_slug_path,
     get_envs_from_pypi_url,
     prepare_slugbuilder_template,
     update_env_vars_with_metadata,
 )
+from paasng.platform.sourcectl.models import VersionInfo
 from tests.paasng.platform.engine.deploy.bg_build.conftest import (
     PLATFORM_PASSWORD,
     PROXY,
@@ -95,6 +99,72 @@ class TestEnvVars:
 
         assert metadata.extra_envs["a"] == env["a"]
         assert env["REQUIRED_BUILDPACKS"] == "git x https://github.com/x.git 1.1;tar x https://rgw.com/x.tar 1.2"
+
+
+class TestBuildVersionEnvVars:
+    """版本信息在编译期固化进二进制：按 module 名拼出符号，交给 GO_LINKER_*"""
+
+    MODULE = "example.com/myapp"
+    CREATED = datetime(2026, 11, 24, 17, 50, 29, tzinfo=timezone(timedelta(hours=8)))
+
+    def _gen(self, module: str | None = MODULE, version_info: VersionInfo | None = None):
+        vi = version_info or VersionInfo(revision="baa6370f", version_name="old_version", version_type="branch")
+        return generate_build_version_env_vars(vi, self.CREATED, module)
+
+    def test_not_injected_without_module(self):
+        """读不到 go.mod（如非 Go 应用）时不注入，其他应用行为不变"""
+        assert self._gen(module=None) == {}
+
+    def test_symbols_derived_from_module(self):
+        """符号路径 = <module>/pkg/version.<变量名>，第一个由 GO_LINKER_SYMBOL 承载"""
+        env_vars = self._gen()
+
+        assert env_vars["GO_LINKER_SYMBOL"] == f"{self.MODULE}/pkg/version.AppVersion"
+        value = env_vars["GO_LINKER_VALUE"]
+        assert value.startswith("old_version")
+        assert f"-X {self.MODULE}/pkg/version.GitCommit=baa6370f" in value
+
+    def test_module_name_is_arbitrary(self):
+        """module 名完全由应用决定，平台不写死任何路径"""
+        custom = "anycompany.anyteam.anything"
+
+        assert self._gen(module=custom)["GO_LINKER_SYMBOL"] == f"{custom}/pkg/version.AppVersion"
+
+    def test_build_time_has_no_space(self):
+        """BuildTime 不能含空格：-ldflags 按空格分词，含空格会让 go 编译失败"""
+        value = self._gen()["GO_LINKER_VALUE"]
+
+        build_time = value.split("/pkg/version.BuildTime=")[1].split(" ")[0]
+        assert " " not in build_time
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4}", build_time), build_time
+
+    def test_whitespace_value_skipped(self):
+        """值含空白字符时跳过该条注入：-ldflags 按空格分词且无转义手段，含空格会导致构建失败"""
+        vi = VersionInfo(revision="baa 6370f", version_name="release 1.0", version_type="branch")
+        env_vars = self._gen(version_info=vi)
+
+        assert env_vars["GO_LINKER_SYMBOL"].endswith("pkg/version.BuildTime")
+        assert "AppVersion" not in env_vars["GO_LINKER_VALUE"]
+        assert "GitCommit" not in env_vars["GO_LINKER_VALUE"]
+
+    def test_partial_values(self):
+        """某个值缺失时，只注入有值的那几条"""
+        vi = VersionInfo(revision="baa6370f", version_name="", version_type="branch")
+        env_vars = self._gen(version_info=vi)
+
+        assert env_vars["GO_LINKER_SYMBOL"] == f"{self.MODULE}/pkg/version.GitCommit"
+        assert "/pkg/version.AppVersion" not in env_vars["GO_LINKER_VALUE"]
+
+    def test_not_given_to_runtime(self, build_proc):
+        """不得出现在内置环境变量里，否则会被注入应用运行时"""
+        from paasng.platform.applications.models import ModuleEnvironment
+        from paasng.platform.engine.configurations.config_var import get_builtin_env_variables
+
+        env = ModuleEnvironment.objects.get(engine_app_id=build_proc.app.uuid)
+        builtin = get_builtin_env_variables(env.get_engine_app()).kv_map
+
+        for key in ["GO_LINKER_SYMBOL", "GO_LINKER_VALUE"]:
+            assert key not in builtin
 
 
 @pytest.mark.usefixtures("_platform_registry", "user_credential", "signing_key")

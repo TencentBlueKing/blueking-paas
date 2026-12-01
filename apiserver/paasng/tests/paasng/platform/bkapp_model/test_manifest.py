@@ -525,18 +525,33 @@ class TestMountsManifestConstructor:
             config: Dict[str, str]
 
         @define
+        class FakeService:
+            name: str
+            config: Dict
+
+        @define
         class FakeSvcRelation:
             instance: FakeSvcInstance
+            service: FakeService
 
             def get_instance(self):
                 return self.instance
+
+            def get_service(self):
+                return self.service
 
         with mock.patch(
             "paasng.platform.bkapp_model.manifest.list_provisioned_tls_enabled_rels",
             new=lambda env: (
                 [
-                    FakeSvcRelation(instance=FakeSvcInstance(config={"provider_name": "redis"})),
-                    FakeSvcRelation(instance=FakeSvcInstance(config={"provider_name": "mysql"})),
+                    FakeSvcRelation(
+                        instance=FakeSvcInstance(config={"provider_name": "redis"}),
+                        service=FakeService(name="redis", config={"provider_name": "pool"}),
+                    ),
+                    FakeSvcRelation(
+                        instance=FakeSvcInstance(config={"provider_name": "mysql"}),
+                        service=FakeService(name="mysql", config={"provider_name": "pool"}),
+                    ),
                 ]
                 if env.environment == "stag"
                 else []
@@ -555,6 +570,55 @@ class TestMountsManifestConstructor:
                     mountPath="/opt/blueking/bkapp-addons-certs/mysql",
                     name="bkapp-addons-certs-mysql",
                     source=crd.VolumeSource(secret=crd.SecretSource(name="bkapp-addons-certs-mysql")),
+                ),
+            ]
+
+    def test_tls_credentials_with_custom_layout(self, bk_module, blank_resource):
+        """增强服务配置了 tls_config 时，挂载目录取配置值，Secret 名按服务名生成"""
+
+        @define
+        class FakeSvcInstance:
+            config: Dict[str, str]
+
+        @define
+        class FakeService:
+            name: str
+            config: Dict
+
+        @define
+        class FakeSvcRelation:
+            instance: FakeSvcInstance
+            service: FakeService
+
+            def get_instance(self):
+                return self.instance
+
+            def get_service(self):
+                return self.service
+
+        with mock.patch(
+            "paasng.platform.bkapp_model.manifest.list_provisioned_tls_enabled_rels",
+            new=lambda env: (
+                [
+                    FakeSvcRelation(
+                        instance=FakeSvcInstance(config={"provider_name": "pool"}),
+                        service=FakeService(
+                            name="dm",
+                            config={"provider_name": "pool", "tls": True, "tls_config": {"mount_dir": "/opt/dm-ssl"}},
+                        ),
+                    ),
+                ]
+                if env.environment == "stag"
+                else []
+            ),
+        ):
+            MountsManifestConstructor().apply_to(blank_resource, bk_module)
+            assert blank_resource.spec.envOverlay.mounts == [
+                crd.MountOverlay(
+                    envName="stag",
+                    mountPath="/opt/dm-ssl",
+                    name="bkapp-addons-certs-dm",
+                    source=crd.VolumeSource(secret=crd.SecretSource(name="bkapp-addons-certs-dm")),
                 ),
             ]
 

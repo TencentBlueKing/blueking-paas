@@ -19,8 +19,10 @@ from rest_framework import serializers
 
 from paasng.accessories.servicehub.services import PlanObj
 from paasng.accessories.services.models import PreCreatedInstance
+from paasng.accessories.services.tls import TLSConfig
 
 from .pre_created_instances import PreCreatedInstanceOutputSLZ
+from .tls import TLSLayoutOutputSLZ
 
 
 class BasePlanObjSLZ(serializers.Serializer):
@@ -39,31 +41,33 @@ class PlanUpsertInputSLZ(BasePlanObjSLZ):
     properties = serializers.JSONField(required=False, default=dict)
 
 
-class PlanWithSvcSLZ(BasePlanObjSLZ):
+class PlanWithAddonsTLSConfigSLZ(BasePlanObjSLZ):
+    """带资源池实例与 TLS 挂载配置的方案输出"""
+
+    pre_created_instances = serializers.SerializerMethodField()
+    tls_config = serializers.SerializerMethodField(help_text="已补齐默认值的 TLS 挂载配置")
+
+    def get_pre_created_instances(self, plan: PlanObj) -> list:
+        # 若非资源池类型的服务, 不返回预创建实例
+        if plan.service and plan.service.config.get("provider_name") == "pool":
+            pre_created_instances = PreCreatedInstance.objects.filter(plan__uuid=plan.uuid)
+            return PreCreatedInstanceOutputSLZ(pre_created_instances, many=True).data
+        return []
+
+    def get_tls_config(self, plan: PlanObj) -> dict:
+        if not (service := plan.service) or not service.config.get("tls"):
+            return {}
+        tls_config = TLSConfig.build(service.config, service.name, service.config.get("provider_name"))
+        return TLSLayoutOutputSLZ(tls_config.as_dict()).data
+
+
+class PlanWithSvcSLZ(PlanWithAddonsTLSConfigSLZ):
     tenant_id = serializers.CharField(help_text="所属租户")
 
     service_name = serializers.CharField(source="service.name", read_only=True)
     service_id = serializers.CharField(source="service.uuid", read_only=True)
     service_config = serializers.JSONField(source="service.config", default={}, read_only=True)
 
-    pre_created_instances = serializers.SerializerMethodField()
 
-    def get_pre_created_instances(self, plan: PlanObj) -> list:
-        # 若非资源池类型的服务, 不返回预创建实例
-        if plan.service and plan.service.config.get("provider_name") == "pool":
-            pre_created_instances = PreCreatedInstance.objects.filter(plan__uuid=plan.uuid)
-            return PreCreatedInstanceOutputSLZ(pre_created_instances, many=True).data
-        return []
-
-
-class PlanWithPreCreatedInstanceSLZ(BasePlanObjSLZ):
+class PlanWithPreCreatedInstanceSLZ(PlanWithAddonsTLSConfigSLZ):
     tenant_id = serializers.CharField(help_text="所属租户")
-
-    pre_created_instances = serializers.SerializerMethodField()
-
-    def get_pre_created_instances(self, plan: PlanObj) -> list:
-        # 若非资源池类型的服务, 不返回预创建实例
-        if plan.service and plan.service.config.get("provider_name") == "pool":
-            pre_created_instances = PreCreatedInstance.objects.filter(plan__uuid=plan.uuid)
-            return PreCreatedInstanceOutputSLZ(pre_created_instances, many=True).data
-        return []

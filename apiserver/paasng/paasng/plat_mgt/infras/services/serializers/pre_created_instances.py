@@ -14,8 +14,7 @@
 #
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
-import base64
-import binascii
+
 import json
 from typing import Dict
 
@@ -24,7 +23,26 @@ from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
 from paasng.accessories.services.constants import PreCreatedInstanceAllocationType
-from paasng.plat_mgt.infras.services.constants import TLS_STRING_FIELDS
+from paasng.accessories.services.tls import decode_cert_contents, encode_cert_contents
+
+
+class TLSCertContentsSLZ(serializers.Serializer):
+    """预创建实例的证书配置
+
+    ca / cert / key 三项均为选填, 之外还可关闭服务端证书校验.
+    """
+
+    ca = serializers.CharField(required=False, allow_blank=True, help_text="CA 证书内容")
+    cert = serializers.CharField(required=False, allow_blank=True, help_text="客户端证书内容")
+    key = serializers.CharField(required=False, allow_blank=True, help_text="客户端私钥内容")
+    # 不设默认值: 未传时不落库
+    insecure_skip_verify = serializers.BooleanField(required=False, help_text="是否跳过服务端证书校验")
+
+    def validate(self, attrs: dict) -> dict:
+        # 客户端证书与私钥必须成对出现, 单向认证可以只提供 ca
+        if bool(attrs.get("cert")) != bool(attrs.get("key")):
+            raise serializers.ValidationError(_("客户端证书和私钥需要同时填写"))
+        return attrs
 
 
 class PreCreatedInstanceUpsertSLZ(serializers.Serializer):
@@ -37,22 +55,14 @@ class PreCreatedInstanceUpsertSLZ(serializers.Serializer):
         help_text="预创建实例的分配类型",
     )
 
-    # 对 config.tls base64 编码后入库, 后续可以直接用于创建 k8s Secret
-    def to_internal_value(self, data):
-        data = super().to_internal_value(data)
+    def validate_config(self, config: dict) -> dict:
+        if not isinstance(tls := config.get("tls"), dict):
+            return config
 
-        # tls 和前端约定放在 config.tls 下
-        tls_info = data.get("config", {}).get("tls")
-        if not tls_info or not isinstance(tls_info, dict):
-            return data
-
-        tls_info = tls_info.copy()
-        for k in TLS_STRING_FIELDS:
-            val = tls_info.get(k)
-            if val:
-                tls_info[k] = base64.b64encode(val.encode()).decode()
-        data["config"]["tls"] = tls_info
-        return data
+        slz = TLSCertContentsSLZ(data=tls)
+        slz.is_valid(raise_exception=True)
+        # 证书内容以 base64 入库, 空值直接丢弃
+        return {**config, "tls": encode_cert_contents(slz.validated_data)}
 
     def validate(self, attrs):
         allocation_type = attrs["allocation_type"]
@@ -82,14 +92,7 @@ class PreCreatedInstanceOutputSLZ(serializers.Serializer):
         if isinstance(result["config"], str):
             result["config"] = json.loads(result["config"])
 
-        tls_info = result["config"].get("tls")
-        if not (tls_info and isinstance(tls_info, dict)):
-            return result
-
-        for k in TLS_STRING_FIELDS:
-            if val := tls_info.get(k):
-                try:
-                    tls_info[k] = base64.b64decode(val.encode()).decode()
-                except (binascii.Error, UnicodeDecodeError):
-                    tls_info[k] = val
+        # 证书内容以明文返回, 前端编辑器直接展示
+        if isinstance(tls := result["config"].get("tls"), dict):
+            result["config"]["tls"] = decode_cert_contents(tls)
         return result

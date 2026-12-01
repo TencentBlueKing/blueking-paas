@@ -61,7 +61,7 @@ from paasng.accessories.log.shim import get_log_collector_type
 from paasng.accessories.servicehub.manager import mixed_service_mgr
 from paasng.accessories.servicehub.sharing import ServiceSharingManager
 from paasng.accessories.servicehub.tls import list_provisioned_tls_enabled_rels
-from paasng.accessories.services.utils import gen_addons_cert_mount_dir, gen_addons_cert_secret_name
+from paasng.accessories.services.tls import TLSConfig
 from paasng.platform.applications.constants import AppFeatureFlag
 from paasng.platform.applications.models import ModuleEnvironment
 from paasng.platform.bkapp_model.constants import (
@@ -477,20 +477,21 @@ class MountsManifestConstructor(ManifestConstructor):
         """将增强服务的 TLS 证书添加到 bkapp 定义中"""
         for env in module.envs.all():
             for rel in list_provisioned_tls_enabled_rels(env):
-                svc_inst = rel.get_instance()
-                provider_name = svc_inst.config["provider_name"]
+                service = rel.get_service()
+                # 挂载目录与 Secret 名由增强服务的 tls_config 决定
+                provider_name = rel.get_instance().config.get("provider_name")
+                tls_config = TLSConfig.build(service.config, service.name, provider_name)
 
-                secret_name = gen_addons_cert_secret_name(provider_name)
                 model_res.spec.envOverlay.append_item(  # type: ignore
                     "mounts",
                     crd.MountOverlay(
                         envName=env.environment,
                         # 挂载卷名称
-                        name=secret_name,
+                        name=tls_config.secret_name,
                         # 挂载路径
-                        mountPath=gen_addons_cert_mount_dir(provider_name),
+                        mountPath=tls_config.mount_dir,
                         # 引用的 Secret 信息
-                        source=VolumeSource(secret=SecretSource(name=secret_name)),
+                        source=VolumeSource(secret=SecretSource(name=tls_config.secret_name)),
                     ),
                 )
 

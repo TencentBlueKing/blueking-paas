@@ -17,6 +17,7 @@
 
 """增强服务 TLS 证书的挂载配置"""
 
+import hashlib
 import re
 from dataclasses import dataclass
 from typing import Any, Mapping
@@ -76,13 +77,16 @@ class TLSConfig:
         file_names = {kind: configured_file_names.get(kind) or DEFAULT_FILE_NAMES[kind] for kind in CERT_KINDS}
 
         # Secret 名同时作为挂载卷名, 只接受小写字母、数字与 '-'
-        secret_name_part = re.sub(r"[^a-z0-9]+", "-", service_name.lower()).strip("-") or "addons"
+        normalized = re.sub(r"[^a-z0-9]+", "-", service_name.lower()).strip("-") or "addons"
+        if normalized != service_name.lower():
+            digest = hashlib.sha256(service_name.encode()).hexdigest()[:8]
+            normalized = f"{normalized}-{digest}"
 
         return cls(
             mount_dir=raw.get("mount_dir") or gen_addons_cert_mount_dir(service_name),
             file_names=file_names,
             env_var_names=cls.resolve_env_var_names(service_name, raw.get("env_var_names")),
-            secret_name=gen_addons_cert_secret_name(secret_name_part),
+            secret_name=gen_addons_cert_secret_name(normalized),
         )
 
     @classmethod

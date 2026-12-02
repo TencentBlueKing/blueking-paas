@@ -56,8 +56,8 @@ class TestTLSConfigBuild:
     @pytest.mark.parametrize(
         ("service_name", "expected"),
         [
-            pytest.param("DM_DB", "bkapp-addons-certs-dm-db", id="uppercase_and_underscore"),
-            pytest.param("dm_db", "bkapp-addons-certs-dm-db", id="underscore"),
+            pytest.param("DM_DB", "bkapp-addons-certs-dm-db-8326c474", id="uppercase_and_underscore"),
+            pytest.param("dm_db", "bkapp-addons-certs-dm-db-602fe97c", id="underscore"),
             pytest.param("dmdb", "bkapp-addons-certs-dmdb", id="already_valid"),
         ],
     )

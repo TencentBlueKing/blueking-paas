@@ -70,7 +70,7 @@ def get_addons_tls_config(rel: EngineAppInstanceRel) -> TLSConfig:
     """获取实例生效的 TLS 挂载配置, 已开通实例优先使用开通时的布局快照"""
     cfg = rel.get_instance().config
     service = rel.get_service()
-    return TLSConfig.resolve(cfg, service.config, service.name, cfg.get("provider_name"))
+    return TLSConfig.resolve(cfg, service.name, cfg.get("provider_name"))
 
 
 def get_tls_certs_from_addons_rel(rel: EngineAppInstanceRel) -> Dict[str, str] | None:

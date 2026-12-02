@@ -125,14 +125,16 @@ class TLSConfig:
     def resolve(
         cls,
         instance_config: Mapping[str, Any] | None,
-        service_config: Mapping[str, Any] | None,
         service_name: str,
         provider_name: str | None = None,
     ) -> "TLSConfig":
-        """解析实例实际生效的证书布局, 已开通实例优先使用开通时的快照"""
+        """解析实例实际生效的证书布局
+
+        已开通实例优先使用开通时固化的快照. 没有快照的实例一律回退到历史布局, 而不是服务当前配置.
+        """
         if snapshot := (instance_config or {}).get("tls_layout"):
             return cls.from_snapshot(snapshot)
-        return cls.build(service_config, service_name, provider_name)
+        return cls.build(None, service_name, provider_name)
 
     @property
     def env_var_keys(self) -> set[str]:

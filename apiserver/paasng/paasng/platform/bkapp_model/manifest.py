@@ -480,10 +480,8 @@ class MountsManifestConstructor(ManifestConstructor):
                 svc_inst = rel.get_instance()
                 instance_config = svc_inst.config
                 service = rel.get_service()
-                # 挂载目录与 Secret 名由增强服务的 tls_config 决定
-                tls_config = TLSConfig.resolve(
-                    instance_config, service.config, service.name, instance_config.get("provider_name")
-                )
+                # 已开通实例使用开通时固化的布局, 无快照的回退到历史布局
+                tls_config = TLSConfig.resolve(instance_config, service.name, instance_config.get("provider_name"))
 
                 model_res.spec.envOverlay.append_item(  # type: ignore
                     "mounts",

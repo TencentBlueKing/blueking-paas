@@ -139,11 +139,18 @@ class TestResolveTLSConfig:
         tls_config = TLSConfig.build({"provider_name": "pool"}, "redis", provider_name="pool")
         instance_config = {"tls_layout": tls_config.to_snapshot()}
 
-        # 服务随后补配了完全不同的挂载目录
-        changed_service_config = {"tls_config": {"mount_dir": "/opt/dm-ssl", "file_names": {"ca": "ca-cert.pem"}}}
-        resolved = TLSConfig.resolve(instance_config, changed_service_config, "redis", "pool")
+        resolved = TLSConfig.resolve(instance_config, "redis", "pool")
 
         # 仍使用开通时的布局, 与凭证中的路径一致
         assert resolved.mount_dir == "/opt/blueking/bkapp-addons-certs/pool"
         assert resolved.cert_path("ca") == "/opt/blueking/bkapp-addons-certs/pool/ca.crt"
+        assert resolved.secret_name == "bkapp-addons-certs-pool"
+
+    def test_falls_back_to_legacy_layout_without_snapshot(self):
+        """没有布局快照的存量实例回退到历史布局, 不能按服务当前配置下发"""
+        resolved = TLSConfig.resolve({}, "dm", "pool")
+
+        # 历史布局: 目录与 Secret 名按 provider_name, 文件名用默认值
+        assert resolved.mount_dir == "/opt/blueking/bkapp-addons-certs/pool"
+        assert resolved.file_names == {"ca": "ca.crt", "cert": "tls.crt", "key": "tls.key"}
         assert resolved.secret_name == "bkapp-addons-certs-pool"

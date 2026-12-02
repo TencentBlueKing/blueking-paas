@@ -250,7 +250,7 @@ class TestResourcePoolProviderTLSCredentials:
         bk_service.save(update_fields=["config"])
 
         # 部署侧读快照, 与已持久化的凭证路径保持一致
-        layout = TLSConfig.resolve(instance.config, bk_service.config, bk_service.name, bk_service.provider_name)
+        layout = TLSConfig.resolve(instance.config, bk_service.name, bk_service.provider_name)
 
         assert layout.cert_path("ca") == "/opt/blueking/bkapp-addons-certs/redis/ca.crt"
         assert json.loads(instance.credentials)["REDIS_CA"] == layout.cert_path("ca")

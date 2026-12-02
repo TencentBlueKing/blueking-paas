@@ -26,6 +26,7 @@ from django_dynamic_fixture import G
 from paas_wl.bk_app.cnative.specs.credentials import get_addons_tls_config, get_tls_certs_from_addons_rel
 from paasng.accessories.servicehub.services import EngineAppInstanceRel
 from paasng.accessories.services.models import Plan, PreCreatedInstance, Service
+from paasng.accessories.services.tls import TLSConfig
 
 pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
 
@@ -59,15 +60,16 @@ class FakeRelation:
         return self.plan
 
 
-def make_rel(service: Service, plan: Plan, tls: Dict | None) -> EngineAppInstanceRel:
+def make_rel(service: Service, plan: Plan, tls: Dict | None, with_layout: bool = True) -> EngineAppInstanceRel:
     """构造一条已分配的预创建实例关系"""
     pre_created = G(PreCreatedInstance, plan=plan, credentials="{}", config={"tls": tls} if tls else {})
+    instance_config = {"is_pre_created": True, "__pk__": str(pre_created.pk), "provider_name": "pool"}
+    if with_layout:
+        instance_config["tls_layout"] = TLSConfig.build(service.config, service.name, "pool").to_snapshot()
     return cast(
         "EngineAppInstanceRel",
         FakeRelation(
-            instance=FakeInstance(
-                config={"is_pre_created": True, "__pk__": str(pre_created.pk), "provider_name": "pool"},
-            ),
+            instance=FakeInstance(config=instance_config),
             service=service,
             plan=plan,
         ),
@@ -96,3 +98,16 @@ class TestGetTLSCertsFromAddonsRel:
         for tls in (None, {"cert": "cert-content"}):
             rel = make_rel(service, plan, tls)
             assert get_tls_certs_from_addons_rel(rel) is None
+
+    def test_falls_back_to_legacy_layout_without_snapshot(self):
+        """没有布局快照的存量实例回退到历史布局, 避免与凭证里已固化的路径错位"""
+        service = G(Service, name="dm", config={"provider_name": "pool", "tls": True, "tls_config": DM_TLS_CONFIG})
+        plan = G(Plan, config="{}", service=service, name="default")
+        rel = make_rel(service, plan, {"ca": "ca-content"}, with_layout=False)
+
+        tls_config = get_addons_tls_config(rel)
+
+        # 历史布局: 目录与 Secret 名按 provider_name, 文件名用默认值
+        assert tls_config.mount_dir == "/opt/blueking/bkapp-addons-certs/pool"
+        assert tls_config.secret_name == "bkapp-addons-certs-pool"
+        assert get_tls_certs_from_addons_rel(rel) == {"ca.crt": "ca-content"}

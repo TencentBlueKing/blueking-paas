@@ -15,7 +15,7 @@
 # to the current version of the project delivered to anyone in the future.
 
 import functools
-from typing import Dict
+from typing import Any, Dict
 from unittest import mock
 
 import pytest
@@ -574,11 +574,11 @@ class TestMountsManifestConstructor:
             ]
 
     def test_tls_credentials_with_custom_layout(self, bk_module, blank_resource):
-        """增强服务配置了 tls_config 时，挂载目录取配置值，Secret 名按服务名生成"""
+        """已开通实例按固化在快照里的布局挂载, 目录与 Secret 名都取自快照"""
 
         @define
         class FakeSvcInstance:
-            config: Dict[str, str]
+            config: Dict[str, Any]
 
         @define
         class FakeService:
@@ -601,7 +601,17 @@ class TestMountsManifestConstructor:
             new=lambda env: (
                 [
                     FakeSvcRelation(
-                        instance=FakeSvcInstance(config={"provider_name": "pool"}),
+                        instance=FakeSvcInstance(
+                            config={
+                                "provider_name": "pool",
+                                "tls_layout": {
+                                    "mount_dir": "/opt/dm-ssl",
+                                    "file_names": {"ca": "ca.crt", "cert": "tls.crt", "key": "tls.key"},
+                                    "env_var_names": {"ca": "DM_CA", "cert": "DM_CERT", "key": "DM_CERT_KEY"},
+                                    "secret_name": "bkapp-addons-certs-dm",
+                                },
+                            }
+                        ),
                         service=FakeService(
                             name="dm",
                             config={"provider_name": "pool", "tls": True, "tls_config": {"mount_dir": "/opt/dm-ssl"}},

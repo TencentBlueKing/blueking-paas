@@ -254,3 +254,30 @@ class TestResourcePoolProviderTLSCredentials:
 
         assert layout.cert_path("ca") == "/opt/blueking/bkapp-addons-certs/redis/ca.crt"
         assert json.loads(instance.credentials)["REDIS_CA"] == layout.cert_path("ca")
+
+    def test_custom_env_var_name_coexists_with_raw_credential(self, bk_service, plan):
+        """TLS 自定义环境变量名与业务凭证的原始 key 撞名时, 两者共存互不覆盖"""
+        bk_service.config = {
+            "provider_name": "pool",
+            "tls": True,
+            "tls_config": {"env_var_names": {"ca": "host"}},
+        }
+        bk_service.save(update_fields=["config"])
+
+        instance = self._provision(bk_service, plan, {"ca": "ca"})
+        creds = json.loads(instance.credentials)
+
+        assert creds["REDIS_HOST"] == "127.0.0.1"
+        assert creds["host"] == "/opt/blueking/bkapp-addons-certs/redis/ca.crt"
+
+    def test_conflicting_final_env_var_name_rejected(self, bk_service, plan):
+        """TLS 自定义环境变量名与格式化后的业务凭证最终 key 相同时, 拒绝开通"""
+        bk_service.config = {
+            "provider_name": "pool",
+            "tls": True,
+            "tls_config": {"env_var_names": {"ca": "REDIS_HOST"}},
+        }
+        bk_service.save(update_fields=["config"])
+
+        with pytest.raises(ValueError, match="环境变量名冲突"):
+            self._provision(bk_service, plan, {"ca": "ca"})

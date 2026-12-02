@@ -128,7 +128,7 @@ class TestTLSConfigMaterials:
         tls_config = TLSConfig.build({"tls_config": {"mount_dir": "/opt/dm-ssl", "env_var_names": configured}}, "dm")
 
         assert tls_config.env_var_names == expected
-        assert set(tls_config.as_dict()["env_var_names"].values()) == tls_config.env_var_keys
+        assert tls_config.as_dict()["env_var_names"] == expected
 
 
 class TestResolveTLSConfig:

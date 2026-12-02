@@ -136,11 +136,6 @@ class TLSConfig:
             return cls.from_snapshot(snapshot)
         return cls.build(None, service_name, provider_name)
 
-    @property
-    def env_var_keys(self) -> set[str]:
-        """这些环境变量名已是最终形态, 不能再被 Service.format_credentials 加前缀"""
-        return set(self.env_var_names.values())
-
     def cert_path(self, kind: str) -> str:
         """证书在应用容器内的绝对路径"""
         return f"{self.mount_dir}/{self.file_names[kind]}"

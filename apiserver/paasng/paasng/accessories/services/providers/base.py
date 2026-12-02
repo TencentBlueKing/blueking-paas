@@ -18,7 +18,7 @@
 import json
 import logging
 from abc import ABCMeta, abstractmethod
-from typing import ClassVar, Dict, Set
+from typing import ClassVar, Dict
 
 from django.db import transaction
 from django.utils.translation import gettext as _
@@ -32,11 +32,6 @@ logger = logging.getLogger(__name__)
 
 class BaseProvider(metaclass=ABCMeta):
     display_name: ClassVar[str]
-
-    @property
-    def protected_keys(self) -> Set[str]:
-        """凭证中不需要追加 `{SERVICE_NAME}_` 前缀的 key"""
-        return set()
 
     @abstractmethod
     def __init__(self, config: Dict):
@@ -70,12 +65,6 @@ class ResourcePoolProvider(BaseProvider):
         self.plan = config["__plan__"]
         self.recyclable = config.get("recyclable", True)
 
-    @property
-    def protected_keys(self) -> Set[str]:
-        """证书路径的环境变量名已经是最终形态, 因此不做 {SERVICE_NAME}_ 前缀改写"""
-        service = self.plan.service
-        return TLSConfig.build(service.config, service.name, service.provider_name).env_var_keys
-
     def create(self, params: Dict) -> InstanceData:
         with transaction.atomic():
             instance = PreCreatedInstance.objects.select_precreated_instance(self.plan, params)
@@ -95,17 +84,15 @@ class ResourcePoolProvider(BaseProvider):
             service = instance.plan.service
             tls_config = TLSConfig.build(service.config, service.name, service.provider_name)
 
-            # 如果实例配置中有证书，则在凭证部分中添加挂载证书的路径
             # 证书内容会在部署时候以 Secret 形式挂载到容器中
-            if tls:
-                if has_cert_contents(tls):
-                    creds.update(tls_config.build_env_vars(tls))
+            tls_env_vars = tls_config.build_env_vars(tls) if has_cert_contents(tls) else {}
+            if tls and tls.get("insecure_skip_verify") in [True, "true", "True"]:
                 # 兼容各类 True 的情况
-                if tls.get("insecure_skip_verify") in [True, "true", "True"]:
-                    creds["insecure_skip_verify"] = "true"
+                creds["insecure_skip_verify"] = "true"
 
             return InstanceData(
                 credentials=creds,
+                tls_env_vars=tls_env_vars,
                 config={
                     "__pk__": str(instance.pk),
                     "is_pre_created": True,

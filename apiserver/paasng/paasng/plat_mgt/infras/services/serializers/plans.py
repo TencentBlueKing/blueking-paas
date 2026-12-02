@@ -22,7 +22,6 @@ from paasng.accessories.services.models import PreCreatedInstance
 from paasng.accessories.services.tls import TLSConfig
 
 from .pre_created_instances import PreCreatedInstanceOutputSLZ
-from .tls import TLSLayoutOutputSLZ
 
 
 class BasePlanObjSLZ(serializers.Serializer):
@@ -46,7 +45,7 @@ def get_tls_layout(plan: PlanObj) -> dict:
     if not (service := plan.service) or not service.config.get("tls"):
         return {}
     tls_config = TLSConfig.build(service.config, service.name, service.config.get("provider_name"))
-    return TLSLayoutOutputSLZ(tls_config.as_dict()).data
+    return tls_config.to_snapshot()
 
 
 class PlanWithSvcSLZ(BasePlanObjSLZ):

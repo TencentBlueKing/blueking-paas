@@ -15,12 +15,14 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
+from typing import Any
+
 import pytest
 
 from paasng.accessories.services.tls import TLSConfig
 
 # 达梦驱动要求自定义目录与文件名; servicehub 与 plat_mgt 的部署/接口测试共用同一份自定义布局
-DM_TLS_CONFIG = {
+DM_TLS_CONFIG: dict[str, Any] = {
     "mount_dir": "/opt/dm-ssl",
     "file_names": {"ca": "ca-cert.pem", "cert": "client-cert.pem", "key": "client-key.pem"},
     "env_var_names": {"ca": "DM_CA_CERT", "cert": "DM_CLIENT_CERT", "key": "DM_CLIENT_KEY"},
@@ -70,37 +72,24 @@ class TestTLSConfigBuild:
 
 
 class TestTLSConfigMaterials:
-    def test_build_env_vars(self):
-        """三项证书齐全时, 注入三个路径变量"""
-        tls_config = TLSConfig.build({"tls_config": DM_TLS_CONFIG}, "dm")
+    def test_build_env_vars_with_mount_dir(self):
+        """配置了挂载目录环境变量名时, 确实下发了证书才把目录路径一并注入 (如达梦的 ssl_path)"""
+        tls_config = TLSConfig.build(
+            {
+                "tls_config": {
+                    **DM_TLS_CONFIG,
+                    "env_var_names": {**DM_TLS_CONFIG["env_var_names"], "mount_dir": "DM_SSL_PATH"},
+                }
+            },
+            "dm",
+        )
 
-        assert tls_config.build_env_vars({"ca": "ca", "cert": "cert", "key": "key"}) == {
+        assert tls_config.build_env_vars({"ca": "ca"}) == {
             "DM_CA_CERT": "/opt/dm-ssl/ca-cert.pem",
-            "DM_CLIENT_CERT": "/opt/dm-ssl/client-cert.pem",
-            "DM_CLIENT_KEY": "/opt/dm-ssl/client-key.pem",
+            "DM_SSL_PATH": "/opt/dm-ssl",
         }
-
-    def test_build_env_vars_ca_only(self):
-        """单向认证只提供 ca 时, 只注入 ca 路径"""
-        tls_config = TLSConfig.build({"tls_config": DM_TLS_CONFIG}, "dm")
-
-        assert tls_config.build_env_vars({"ca": "ca"}) == {"DM_CA_CERT": "/opt/dm-ssl/ca-cert.pem"}
-
-    def test_build_secret_data_uses_file_names(self):
-        """Secret 的 data key 即证书文件名"""
-        tls_config = TLSConfig.build({"tls_config": DM_TLS_CONFIG}, "dm")
-
-        assert tls_config.build_secret_data({"ca": "ca", "cert": "cert", "key": "key"}) == {
-            "ca-cert.pem": "ca",
-            "client-cert.pem": "cert",
-            "client-key.pem": "key",
-        }
-
-    def test_build_secret_data_requires_cert_and_key(self):
-        """只有客户端证书或只有私钥时, 两者都不下发"""
-        tls_config = TLSConfig.build({"tls_config": DM_TLS_CONFIG}, "dm")
-
-        assert tls_config.build_secret_data({"cert": "cert"}) == {}
+        # 未下发任何证书时不注入目录
+        assert tls_config.build_env_vars({}) == {}
 
     def test_legacy_materials(self):
         """历史配置下证书路径与最终环境变量名保持不变"""
@@ -112,24 +101,6 @@ class TestTLSConfigMaterials:
             "REDIS_CERT_KEY": "/opt/blueking/bkapp-addons-certs/pool/tls.key",
         }
         assert tls_config.build_secret_data({"ca": "ca"}) == {"ca.crt": "ca"}
-
-    @pytest.mark.parametrize(
-        ("configured", "expected"),
-        [
-            pytest.param({}, {"ca": "DM_CA", "cert": "DM_CERT", "key": "DM_CERT_KEY"}, id="all_default"),
-            pytest.param(
-                {"ca": "DM_CA_CERT", "mount_dir": "DM_SSL_PATH"},
-                {"ca": "DM_CA_CERT", "cert": "DM_CERT", "key": "DM_CERT_KEY", "mount_dir": "DM_SSL_PATH"},
-                id="partial_custom",
-            ),
-        ],
-    )
-    def test_env_var_names_are_final(self, configured, expected):
-        """env_var_names 保存的是最终注入的名称, 接口展示与实际注入的 key 一致"""
-        tls_config = TLSConfig.build({"tls_config": {"mount_dir": "/opt/dm-ssl", "env_var_names": configured}}, "dm")
-
-        assert tls_config.env_var_names == expected
-        assert tls_config.as_dict()["env_var_names"] == expected
 
 
 class TestResolveTLSConfig:

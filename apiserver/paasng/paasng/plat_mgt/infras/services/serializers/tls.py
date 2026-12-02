@@ -96,13 +96,3 @@ class TLSConfigSLZ(serializers.Serializer):
         if ".." in value.split("/"):
             raise serializers.ValidationError(_("挂载目录不能包含 .."))
         return value
-
-
-class TLSLayoutOutputSLZ(serializers.Serializer):
-    """TLS 挂载配置的输出, 已补齐默认值"""
-
-    mount_dir = serializers.CharField(help_text="证书挂载目录")
-    file_names = serializers.DictField(child=serializers.CharField(), help_text="证书挂载的文件名")
-    env_var_names = serializers.DictField(child=serializers.CharField(), help_text="证书路径注入的环境变量名")
-    cert_paths = serializers.DictField(child=serializers.CharField(), help_text="证书在容器内的绝对路径")
-    secret_name = serializers.CharField(help_text="证书 Secret 名称")

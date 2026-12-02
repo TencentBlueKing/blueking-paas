@@ -157,9 +157,6 @@ class TLSConfig:
         """生成 k8s Secret 的 data, key 为证书文件名"""
         return {self.file_names[kind]: tls[kind] for kind in self._effective_kinds(tls)}
 
-    def as_dict(self) -> dict[str, Any]:
-        return {**self.to_snapshot(), "cert_paths": {kind: self.cert_path(kind) for kind in CERT_KINDS}}
-
     def _effective_kinds(self, tls: Mapping[str, Any]) -> tuple[str, ...]:
         if tls.get("cert") and tls.get("key"):
             return ("ca", "cert", "key") if tls.get("ca") else ("cert", "key")

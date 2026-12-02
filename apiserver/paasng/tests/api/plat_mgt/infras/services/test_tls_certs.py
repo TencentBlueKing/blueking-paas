@@ -157,7 +157,6 @@ class TestPreCreatedInstanceTLSCerts:
 
         assert tls_config["mount_dir"] == "/opt/blueking/dm-ssl"
         assert tls_config["env_var_names"] == DM_TLS_CONFIG["env_var_names"]
-        assert tls_config["cert_paths"]["ca"] == "/opt/blueking/dm-ssl/ca-cert.pem"
         assert tls_config["secret_name"] == "bkapp-addons-certs-dmdb"
 
     def test_cert_without_key_rejected(self, plat_mgt_api_client, plan):

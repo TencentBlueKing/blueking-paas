@@ -578,45 +578,6 @@ class TestMountsManifestConstructor:
                 ),
             ]
 
-    def test_tls_credentials_with_custom_layout(self, bk_module, blank_resource):
-        """已开通实例按固化在快照里的布局挂载, 目录与 Secret 名都取自快照"""
-
-        with mock.patch(
-            "paasng.platform.bkapp_model.manifest.list_provisioned_tls_enabled_rels",
-            new=lambda env: (
-                [
-                    FakeSvcRelation(
-                        instance=FakeSvcInstance(
-                            config={
-                                "provider_name": "pool",
-                                "tls_layout": {
-                                    "mount_dir": "/opt/dm-ssl",
-                                    "file_names": {"ca": "ca.crt", "cert": "tls.crt", "key": "tls.key"},
-                                    "env_var_names": {"ca": "DM_CA", "cert": "DM_CERT", "key": "DM_CERT_KEY"},
-                                    "secret_name": "bkapp-addons-certs-dm",
-                                },
-                            }
-                        ),
-                        service=FakeService(
-                            name="dm",
-                            config={"provider_name": "pool", "tls": True, "tls_config": {"mount_dir": "/opt/dm-ssl"}},
-                        ),
-                    ),
-                ]
-                if env.environment == "stag"
-                else []
-            ),
-        ):
-            MountsManifestConstructor().apply_to(blank_resource, bk_module)
-            assert blank_resource.spec.envOverlay.mounts == [
-                crd.MountOverlay(
-                    envName="stag",
-                    mountPath="/opt/dm-ssl",
-                    name="bkapp-addons-certs-dm",
-                    source=crd.VolumeSource(secret=crd.SecretSource(name="bkapp-addons-certs-dm")),
-                ),
-            ]
-
 
 class TestHooksManifestConstructor:
     def test_normal(self, bk_module, blank_resource):

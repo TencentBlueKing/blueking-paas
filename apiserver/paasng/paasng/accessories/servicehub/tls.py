@@ -20,6 +20,7 @@ from typing import Iterable
 from paasng.accessories.servicehub.manager import mixed_service_mgr
 from paasng.accessories.servicehub.services import EngineAppInstanceRel
 from paasng.accessories.servicehub.sharing import ServiceSharingManager
+from paasng.accessories.services.tls import TLSConfig
 from paasng.platform.applications.models import ModuleEnvironment
 
 
@@ -27,6 +28,13 @@ def is_rel_tls_enabled(rel: EngineAppInstanceRel) -> bool:
     """判断指定的增强服务实例是否启用了 TLS"""
     cfg = rel.get_instance().config
     return cfg and cfg.get("provider_name") and cfg.get("enable_tls")
+
+
+def get_tls_config(rel: EngineAppInstanceRel) -> TLSConfig:
+    """获取实例生效的 TLS 挂载配置"""
+    cfg = rel.get_instance().config
+    service = rel.get_service()
+    return TLSConfig.resolve(cfg, service.name, cfg.get("provider_name"))
 
 
 def list_provisioned_tls_enabled_rels(env: ModuleEnvironment) -> Iterable[EngineAppInstanceRel]:

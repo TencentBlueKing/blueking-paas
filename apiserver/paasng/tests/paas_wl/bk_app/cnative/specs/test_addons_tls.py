@@ -23,8 +23,9 @@ from typing import Dict, cast
 import pytest
 from django_dynamic_fixture import G
 
-from paas_wl.bk_app.cnative.specs.credentials import get_addons_tls_config, get_tls_certs_from_addons_rel
+from paas_wl.bk_app.cnative.specs.credentials import get_tls_certs_from_addons_rel
 from paasng.accessories.servicehub.services import EngineAppInstanceRel
+from paasng.accessories.servicehub.tls import get_tls_config
 from paasng.accessories.services.models import Plan, PreCreatedInstance, Service
 from paasng.accessories.services.tls import TLSConfig
 
@@ -83,7 +84,7 @@ class TestGetTLSCertsFromAddonsRel:
         plan = G(Plan, config="{}", service=service, name="default")
         rel = make_rel(service, plan, {"ca": "ca-content", "cert": "cert-content", "key": "key-content"})
 
-        assert get_addons_tls_config(rel).secret_name == "bkapp-addons-certs-dm"
+        assert get_tls_config(rel).secret_name == "bkapp-addons-certs-dm"
         assert get_tls_certs_from_addons_rel(rel) == {
             "ca-cert.pem": "ca-content",
             "client-cert.pem": "cert-content",
@@ -105,7 +106,7 @@ class TestGetTLSCertsFromAddonsRel:
         plan = G(Plan, config="{}", service=service, name="default")
         rel = make_rel(service, plan, {"ca": "ca-content"}, with_layout=False)
 
-        tls_config = get_addons_tls_config(rel)
+        tls_config = get_tls_config(rel)
 
         # 历史布局: 目录与 Secret 名按 provider_name, 文件名用默认值
         assert tls_config.mount_dir == "/opt/blueking/bkapp-addons-certs/pool"

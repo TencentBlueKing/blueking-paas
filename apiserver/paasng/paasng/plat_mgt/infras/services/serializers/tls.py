@@ -17,10 +17,12 @@
 
 """增强服务 TLS 证书相关配置的校验"""
 
+from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
 from paasng.accessories.services.tls import DEFAULT_FILE_NAMES, TLSConfig
+from paasng.utils.serializers import ConfigVarReservedKeyValidator
 
 # 证书文件名会原样作为 k8s Secret 的 data key 下发
 FILE_NAME_REGEX = r"^[-._a-zA-Z0-9]{1,253}$"
@@ -28,6 +30,12 @@ FILE_NAME_REGEX = r"^[-._a-zA-Z0-9]{1,253}$"
 MOUNT_DIR_REGEX = r"^(/[^/\0]+)+$"
 # 环境变量名规范
 ENV_VAR_NAME_REGEX = r"^[A-Za-z_][A-Za-z0-9_]*$"
+
+# 环境变量名最终会注入应用容器, 与用户自配环境变量使用同一套保留名/保留前缀校验
+RESERVED_ENV_VAR_VALIDATOR = ConfigVarReservedKeyValidator(
+    protected_key_list=settings.CONFIGVAR_PROTECTED_NAMES,
+    protected_prefix_list=settings.CONFIGVAR_PROTECTED_PREFIXES,
+)
 
 
 class TLSFileNamesSLZ(serializers.Serializer):
@@ -52,10 +60,18 @@ class TLSFileNamesSLZ(serializers.Serializer):
 class TLSEnvVarNamesSLZ(serializers.Serializer):
     """证书路径注入的环境变量名, 缺省时使用平台内置的凭证 key"""
 
-    ca = serializers.RegexField(ENV_VAR_NAME_REGEX, required=False, allow_blank=True)
-    cert = serializers.RegexField(ENV_VAR_NAME_REGEX, required=False, allow_blank=True)
-    key = serializers.RegexField(ENV_VAR_NAME_REGEX, required=False, allow_blank=True)
-    mount_dir = serializers.RegexField(ENV_VAR_NAME_REGEX, required=False, allow_blank=True)
+    ca = serializers.RegexField(
+        ENV_VAR_NAME_REGEX, required=False, allow_blank=True, validators=[RESERVED_ENV_VAR_VALIDATOR]
+    )
+    cert = serializers.RegexField(
+        ENV_VAR_NAME_REGEX, required=False, allow_blank=True, validators=[RESERVED_ENV_VAR_VALIDATOR]
+    )
+    key = serializers.RegexField(
+        ENV_VAR_NAME_REGEX, required=False, allow_blank=True, validators=[RESERVED_ENV_VAR_VALIDATOR]
+    )
+    mount_dir = serializers.RegexField(
+        ENV_VAR_NAME_REGEX, required=False, allow_blank=True, validators=[RESERVED_ENV_VAR_VALIDATOR]
+    )
 
     def validate(self, attrs: dict) -> dict:
         # 客户端证书与私钥必须成对配置, 单向认证可以只配置 ca

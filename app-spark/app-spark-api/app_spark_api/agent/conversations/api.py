@@ -48,7 +48,7 @@ from app_spark_api.agent.conversations.models import Conversation
 from app_spark_api.agent.runtime.exceptions import AgentProvisionError
 from app_spark_api.core.shortcuts import aget_project_or_404
 from app_spark_api.entities import ERROR_RESPONSES
-from app_spark_api.infras.accounts.auth import authenticated_user, login_required
+from app_spark_api.infras.accounts.auth import get_authenticated_user, login_required
 from app_spark_api.infras.accounts.credentials import get_user_credential
 from app_spark_api.utils.api_errors.error_codes import error_codes
 
@@ -90,7 +90,7 @@ async def create_conversation(request: HttpRequest, project_id: str = PROJECT_ID
     成本付掉，比让用户在第一句话上等着更好。
     """
     project = await aget_project_or_404(request, project_id)
-    conversation = await services.create_conversation(project, owner=authenticated_user(request).pk)
+    conversation = await services.create_conversation(project, owner=get_authenticated_user(request).pk)
     await services.open_client(conversation, credential=get_user_credential(request))
     return Status(HTTPStatus.CREATED, _to_state(conversation, await services.get_state(conversation)))
 

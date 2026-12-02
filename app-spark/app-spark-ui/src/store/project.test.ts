@@ -289,6 +289,39 @@ const samplePendingQuestion = {
   ],
 };
 
+test('冷 Runtime 由预览恢复后重新同步 pendingQuestions', async () => {
+  const coldState = conversationState({
+    runtime_ready: false,
+    pending_questions: [],
+  });
+  const restoredState = conversationState({
+    runtime_ready: true,
+    pending_questions: [samplePendingQuestion],
+  });
+  let stateReads = 0;
+  handlers.listConversations = async () => ({
+    count: 1,
+    items: [{
+      number: NUMBER,
+      conversation_id: 'c1',
+      is_live: true,
+      created_at: '2026-12-01T00:00:00Z',
+      closed_at: null,
+    }],
+  });
+  handlers.getConversation = async () => {
+    stateReads += 1;
+    return stateReads === 1 ? coldState : restoredState;
+  };
+  handlers.startConversationPreview = async () => ({ outcome: 'starting' });
+
+  await store.enterProject(PROJECT);
+  await settle();
+
+  assert.equal(stateReads, 2);
+  assert.deepEqual(store.pendingQuestions, [samplePendingQuestion]);
+});
+
 test('ask_user_question 暂停后暴露 pendingQuestions 且不补「本轮对话已结束。」，回答后原地更新卡片并续跑', async () => {
   const pauseSse = controlledSse();
   handlers.startConversationRun = async () => pauseSse.response;
@@ -406,4 +439,23 @@ test('提交回答被 422 拒绝时保留挂起卡片并撤回空占位消息；
   assert.equal(store.messages.length, messageCountBefore);
   assert.deepEqual(store.pendingQuestions, []);
   assert.equal(shownMessages[shownMessages.length - 1].theme, 'warning');
+});
+
+test('提交回答发生 409 且状态同步失败时恢复原答题入口', async () => {
+  serverState = conversationState({ pending_questions: [samplePendingQuestion] });
+  await store.enterProject(PROJECT, NUMBER);
+  handlers.startConversationRun = async () => {
+    throw new RequestError('ASK_USER_CONFLICT', 'No pending questions');
+  };
+  handlers.getConversation = async () => {
+    throw new Error('state unavailable');
+  };
+
+  const result = await store.answerQuestions([
+    { tool_call_id: 'call-ask-1', answers: [], cancelled: true },
+  ]);
+
+  assert.equal(result, false);
+  assert.deepEqual(store.pendingQuestions, [samplePendingQuestion]);
+  assert.equal(shownMessages[shownMessages.length - 1].theme, 'error');
 });

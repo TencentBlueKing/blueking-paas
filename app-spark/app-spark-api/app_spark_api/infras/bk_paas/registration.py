@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 import httpx2
 from django.conf import settings
 
-from app_spark_api.infras.accounts.auth import authenticated_user
+from app_spark_api.infras.accounts.auth import get_authenticated_username
 from app_spark_api.infras.accounts.credentials import get_user_credential
 from app_spark_api.infras.bk_access_token import AccessTokenBackendConfig, get_access_token_backend_cls
 from app_spark_api.infras.bk_paas.client import (
@@ -65,7 +65,7 @@ async def aregister_user_profile(
     if credential is None:
         logger.warning(
             "Skip registering user %s in the developer center: the request carries no BlueKing login",
-            authenticated_user(request).username,
+            get_authenticated_username(request),
         )
         return
 

@@ -1,14 +1,14 @@
 import type {
-  PublicationDeploymentRequest,
   PublicationDevCenterLinks,
+  PublicationPublishRequest,
   PublicationResponse,
 } from '../http/types';
 
 /** 本期始终发布后端认定的最新版本，请求里绝不能带 version_id。 */
-export const createLatestDeploymentRequest = (
+export const createLatestPublishRequest = (
   publication: PublicationResponse,
   appName?: string,
-): PublicationDeploymentRequest => {
+): PublicationPublishRequest => {
   const name = appName?.trim();
   return publication.app_code === null && name ? { app_name: name } : {};
 };

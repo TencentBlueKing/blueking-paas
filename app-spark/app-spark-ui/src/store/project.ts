@@ -949,6 +949,7 @@ export const useProjectStore = defineStore('project', () => {
   const startPreviewInBackground = (state: RuntimeStateResponse) => {
     if (!state.is_live || !projectId.value) return;
     const id = projectId.value;
+    const needsStateRefresh = !state.runtime_ready;
     previewStartGeneration += 1;
     const generation = previewStartGeneration;
     const stillHere = () => (
@@ -958,10 +959,21 @@ export const useProjectStore = defineStore('project', () => {
     );
     previewStarting.value = true;
     const done = startConversationPreview(id, state.number)
-      .then(() => {
+      .then(async () => {
         if (!stillHere()) return;
         // 后端已经把 Runtime 拉起来了，下一轮不用再等准备运行环境。
         runtimeReady.value = true;
+        // 冷 Runtime 的首次状态只来自数据库，不含 pending_questions；恢复上下文后必须重读一次，
+        // 否则历史里只会留下「需求确认未完成」，输入框上方却没有可继续作答的卡片。
+        if (needsStateRefresh) {
+          try {
+            await syncConversationOnce();
+          } catch (error) {
+            if (stillHere()) {
+              console.warn('[project] Runtime 恢复后同步会话状态失败', error);
+            }
+          }
+        }
       })
       .catch((error) => {
         if (!stillHere()) return;
@@ -1577,11 +1589,15 @@ export const useProjectStore = defineStore('project', () => {
           removeMessagesById([assistantMessage.id]);
         }
         if (isApiError(error, ApiErrorCode.ASK_USER_CONFLICT)) {
-          Message({ theme: 'warning', message: '待确认问题状态已变化，正在同步最新对话' });
           try {
             await syncConversationOnce();
+            Message({ theme: 'warning', message: '待确认问题状态已变化，已同步最新对话' });
           } catch {
-            // 同步失败时保持空闲态，用户可手动刷新
+            pendingQuestions.value = previousPending;
+            Message({
+              theme: 'error',
+              message: '待确认问题状态同步失败，已保留原问题，请刷新后重试',
+            });
           }
           return true;
         }

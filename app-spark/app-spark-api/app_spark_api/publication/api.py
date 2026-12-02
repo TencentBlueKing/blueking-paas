@@ -14,7 +14,7 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-"""项目发布到开发者中心的接口：查询状态、发起发布、确认结果。"""
+"""项目发布到开发者中心的接口：查询状态、发起发布、中断发布、下架、确认结果。"""
 
 # django-ninja 在运行时读取视图签名，HttpRequest 只在类型检查时导入，必须让注解保持为字符串。
 from __future__ import annotations
@@ -26,16 +26,19 @@ from ninja import Path, Query, Router, Status
 
 from app_spark_api.core.shortcuts import aget_project_or_404
 from app_spark_api.entities import ERROR_RESPONSES
-from app_spark_api.infras.accounts.auth import authenticated_user, login_required
+from app_spark_api.infras.accounts.auth import get_authenticated_username, login_required
 from app_spark_api.publication import app_name, services
 from app_spark_api.publication.entities import (
     AppNameValidationRetResponse,
-    DeploymentCreateRequest,
     PublicationResponse,
+    PublishRequest,
 )
 from app_spark_api.publication.exceptions import (
     PublicationAppNameConflictError,
     PublicationAppNameInvalidError,
+    PublicationInterruptConflictError,
+    PublicationNotInterruptibleError,
+    PublicationNotOnlineError,
     PublicationNoVersionError,
     PublicationProjectGoneError,
     PublicationSubmitError,
@@ -74,22 +77,20 @@ async def get_publication(request: HttpRequest, project_id: str = PROJECT_ID):
 
 
 @router.post(
-    "deployments/",
+    "publish/",
     response={**ERROR_RESPONSES, HTTPStatus.ACCEPTED: PublicationResponse},
-    url_name="publication-deployments-create",
+    url_name="publication-publish",
     summary="把一个版本发布到开发者中心",
 )
-async def create_deployment(request: HttpRequest, payload: DeploymentCreateRequest, project_id: str = PROJECT_ID):
+async def publish(request: HttpRequest, payload: PublishRequest, project_id: str = PROJECT_ID):
     """首次发布时同步创建应用，打包、部署在后台进行；已发布时为更新版本，线上旧版本在完成前继续服务。"""
     project = await aget_project_or_404(request, project_id)
 
-    # 发起人会成为开发者中心应用的管理员和各操作的记录人，开发者中心只认用户名。
-    operator = authenticated_user(request).username
-    if not operator:
-        raise error_codes.AUTHENTICATION_REQUIRED
+    # 发起人会成为开发者中心应用的管理员和各操作的记录人。
+    operator = get_authenticated_username(request)
 
     try:
-        await services.start_deployment(project, payload.version_id, operator=operator, app_name=payload.app_name)
+        await services.start_publish(project, payload.version_id, operator=operator, app_name=payload.app_name)
     except PublicationNoVersionError as exc:
         raise error_codes.PUBLICATION_NO_VERSION from exc
     except PublicationVersionNotFoundError as exc:
@@ -104,6 +105,61 @@ async def create_deployment(request: HttpRequest, payload: DeploymentCreateReque
         raise error_codes.PUBLICATION_TASK_IN_PROGRESS from exc
     except PublicationProjectGoneError as exc:
         # 和取项目时一样按「不可见」处理，不暴露项目刚被删除。
+        raise error_codes.RESOURCE_NOT_FOUND from exc
+
+    return Status(HTTPStatus.ACCEPTED, PublicationResponse.from_state(await services.get_publication_state(project)))
+
+
+@router.post(
+    "interrupt/",
+    response={**ERROR_RESPONSES, HTTPStatus.ACCEPTED: PublicationResponse},
+    url_name="publication-interrupt",
+    summary="中断进行中的发布",
+)
+async def interrupt_publish(request: HttpRequest, project_id: str = PROJECT_ID):
+    """还没提交部署时当场中断；已在开发者中心部署时请求中断，task 随后结束，以部署结果为准。
+
+    中断生效后 task 为空，online、last_failure 保持发起前的样子，unseen_result 不会因此出现，前端当场提示即可。
+    中断生效前部署已经完成的，按发布成功或失败展示。409 表示现在中断不了但发布还在继续（如正在创建应用、
+    部署正在提交、已请求过中断），detail 说明原因。
+    """
+    project = await aget_project_or_404(request, project_id)
+    operator = get_authenticated_username(request)
+
+    try:
+        await services.interrupt_publish(project, operator=operator)
+    except PublicationNotInterruptibleError as exc:
+        raise error_codes.PUBLICATION_NOT_INTERRUPTIBLE from exc
+    except PublicationInterruptConflictError as exc:
+        raise error_codes.PUBLICATION_INTERRUPT_CONFLICT.f(reason=exc.message) from exc
+    except PublicationStepError as exc:
+        raise _SUBMIT_ERRORS[exc.cause].f(reason=exc.message) from exc
+
+    return Status(HTTPStatus.ACCEPTED, PublicationResponse.from_state(await services.get_publication_state(project)))
+
+
+@router.post(
+    "unpublish/",
+    response={**ERROR_RESPONSES, HTTPStatus.ACCEPTED: PublicationResponse},
+    url_name="publication-unpublish",
+    summary="从开发者中心下架项目",
+)
+async def unpublish(request: HttpRequest, project_id: str = PROJECT_ID):
+    """归档生产环境，task.kind 为 unpublish，后台查看归档结果直到结束；下架不可中断。
+
+    成功后 online 为空，开发者中心应用保留，再次发布时复用。开发者中心拒绝或出错时任务当场记为失败，
+    接口仍返回 202，原因见 last_failure。
+    """
+    project = await aget_project_or_404(request, project_id)
+    operator = get_authenticated_username(request)
+
+    try:
+        await services.start_unpublish(project, operator=operator)
+    except PublicationNotOnlineError as exc:
+        raise error_codes.PUBLICATION_NOT_ONLINE from exc
+    except PublicationTaskInProgressError as exc:
+        raise error_codes.PUBLICATION_TASK_IN_PROGRESS from exc
+    except PublicationProjectGoneError as exc:
         raise error_codes.RESOURCE_NOT_FOUND from exc
 
     return Status(HTTPStatus.ACCEPTED, PublicationResponse.from_state(await services.get_publication_state(project)))

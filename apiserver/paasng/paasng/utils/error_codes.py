@@ -142,6 +142,9 @@ class ErrorCodes:
     # 下架
     CANNOT_GET_OFFLINE = ErrorCode(_("查询下线信息失败"))
     CANNOT_OFFLINE_APP = ErrorCode(_("下线失败"))
+    # 应用态下架单独给出这两种情况，调用方据此区分「环境本就没部署过」和「已有下架在进行」，不用解析文案
+    OFFLINE_ENV_NOT_DEPLOYED = ErrorCode(_("没有找到对应的部署记录，不允许下架"))
+    OFFLINE_ALREADY_IN_PROGRESS = ErrorCode(_("存在正在进行的下架任务，请勿重复操作"))
     # 市场上架
     RELEASED_MARKET_CONDITION_NOT_MET = ErrorCode(_("未满足应用市场服务开启条件"))
     # 资源 Metrics
@@ -275,6 +278,9 @@ class ErrorCodes:
     AGENT_SANDBOX_IMAGE_VALIDATE_FAILED = ErrorCode(_("Agent 沙箱快照镜像验证失败"), status_code=400)
     AGENT_SANDBOX_ACTIVE_COUNT_LIMIT_EXCEEDED = ErrorCode(
         _("存活的 Agent 沙箱数量已达应用上限（{limit}），请先删除不再使用的沙箱"), status_code=400
+    )
+    AGENT_SANDBOX_RESOURCE_LIMIT_EXCEEDED = ErrorCode(
+        _("申请的 Agent 沙箱资源超出应用上限（CPU {cpu} 核，内存 {memory} GB）"), status_code=400
     )
 
     # Agent sandbox volume file (persistence)

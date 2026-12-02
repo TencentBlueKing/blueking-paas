@@ -149,6 +149,80 @@ class DeploymentResult:
         return self.status in _FINISHED_STATUSES
 
 
+class ArchiveStatus(StrEnum):
+    """Status of one archive operation, as sys_get_offline_result reports it."""
+
+    PENDING = "pending"
+    SUCCESSFUL = "successful"
+    FAILED = "failed"
+
+
+# 应用态下架接口拒绝时的两个错误码，要和 CANNOT_OFFLINE_APP 区分开处理。
+# 网关侧错误码值沿用历史名称 OFFLINE_*，本模块统一以 ARCHIVE_* 命名。
+# 环境从未部署过：开发者中心里本来就没有在运行的东西，按已下架处理。
+ARCHIVE_ENV_NOT_DEPLOYED_CODE = "OFFLINE_ENV_NOT_DEPLOYED"
+# 开发者中心里刚有人发起了归档、还没结束：它不告诉我们那次操作的 ID，接不过来。
+ARCHIVE_ALREADY_IN_PROGRESS_CODE = "OFFLINE_ALREADY_IN_PROGRESS"
+
+
+@attrs.frozen
+class ArchiveOperation:
+    """An archive operation the developer center has accepted."""
+
+    archive_operation_id: str
+
+    @classmethod
+    def from_payload(cls, payload: Any) -> ArchiveOperation:
+        """Read an archive operation out of a sys_module_offline response."""
+        # 开发者中心系统 API 沿用历史字段名 offline_operation_id，这里在边界处统一转为 archive 术语。
+        try:
+            operation_id = payload["offline_operation_id"]
+        except (KeyError, TypeError) as exc:
+            raise BkPaaSUnavailableError(f"Unreadable ArchiveOperation response: {exc!r}") from exc
+
+        if not isinstance(operation_id, str):
+            raise BkPaaSUnavailableError(
+                f"Unreadable ArchiveOperation response: offline_operation_id={operation_id!r}"
+            )
+
+        return cls(archive_operation_id=operation_id)
+
+
+@attrs.frozen
+class ArchiveResult:
+    """Where one archive operation has got to.
+
+    :param status: 归档状态，常见取值见 ArchiveStatus，也可能是开发者中心新增的其他值。
+    :param error_detail: 失败原因，成功或进行中时为空。
+    """
+
+    status: str
+    error_detail: str | None = None
+
+    @property
+    def is_finished(self) -> bool:
+        """Whether the archive operation has stopped, one way or another."""
+        # 和部署一样，没见过的状态值按进行中处理。
+        return self.status in {ArchiveStatus.SUCCESSFUL, ArchiveStatus.FAILED}
+
+    @classmethod
+    def from_payload(cls, payload: Any) -> ArchiveResult:
+        """Read an archive result out of a sys_get_offline_result response."""
+        # 开发者中心接口沿用历史字段名 err_detail，这里转为和 DeploymentResult 一致的 error_detail。
+        try:
+            status = payload["status"]
+            error_detail = payload.get("err_detail")
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise BkPaaSUnavailableError(f"Unreadable ArchiveResult response: {exc!r}") from exc
+
+        if not isinstance(status, str) or (error_detail is not None and not isinstance(error_detail, str)):
+            raise BkPaaSUnavailableError(
+                f"Unreadable ArchiveResult response: status={status!r}, err_detail={error_detail!r}"
+            )
+
+        return cls(status=status, error_detail=error_detail)
+
+
 def structure_payload[T](payload: Any, cls: type[T]) -> T:
     """Structure a developer center response into one of the classes above.
 

@@ -45,3 +45,8 @@ You are in the apiserver repo, helping implement features, fix bugs, and refacto
 * Use below files as references:
     * serializers: paasng/paasng/platform/bkapp_model/serializers/serializers.py
     * views: paasng/paasng/platform/bkapp_model/views.py
+
+### API Gateway resources
+
+* Whenever `paasng/support-files/apigw/resources.yaml` changes (new resources, or added/changed parameters of existing ones), you MUST also bump `release.version` (patch level, e.g. `1.4.15` -> `1.4.16`) and rewrite `release.title` / `release.comment` in `paasng/support-files/apigw/definition.yaml` to describe the change; otherwise the new resources won't be released to the gateway.
+* When adding new resources, also check whether `definition.yaml` needs updated grants (`grant_permissions`, or the tool lists under `stages[].mcp_servers`) and whether `paasng/support-files/apigw/api_doc/{zh,en}/` needs docs for them.

@@ -66,10 +66,12 @@ export interface PublicationOnlineVersion {
   published_at: string | null;
 }
 
-export type PublicationTaskStage = 'binding' | 'packaging' | 'uploading' | 'deploying';
+export type PublicationTaskKind = 'publish' | 'unpublish';
+
+export type PublicationTaskStage = 'binding' | 'packaging' | 'uploading' | 'deploying' | 'archiving';
 
 export interface PublicationTask {
-  kind: 'deployment';
+  kind: PublicationTaskKind;
   version_id: string;
   is_update: boolean;
   stage: PublicationTaskStage;
@@ -77,7 +79,7 @@ export interface PublicationTask {
 }
 
 export interface PublicationFailure {
-  kind: 'deployment';
+  kind: PublicationTaskKind;
   version_id: string;
   is_update: boolean;
   error: string;
@@ -86,7 +88,7 @@ export interface PublicationFailure {
 }
 
 export interface PublicationUnseenResult {
-  kind: 'deployment';
+  kind: PublicationTaskKind;
   status: 'successful' | 'failed';
 }
 
@@ -110,7 +112,7 @@ export interface PublicationResponse {
   latest_version_id: string | null;
 }
 
-export interface PublicationDeploymentRequest {
+export interface PublicationPublishRequest {
   app_name?: string;
 }
 

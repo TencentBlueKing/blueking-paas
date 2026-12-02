@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import type { PublicationResponse } from '../http/types.ts';
 import {
-  createLatestDeploymentRequest,
+  createLatestPublishRequest,
   getPublicationLinks,
   hasNewPublicationVersion,
 } from './publication.ts';
@@ -20,15 +20,15 @@ const state = (patch: Partial<PublicationResponse> = {}): PublicationResponse =>
   ...patch,
 });
 
-test('first deployment sends only the trimmed application name', () => {
+test('first publish sends only the trimmed application name', () => {
   assert.deepEqual(
-    createLatestDeploymentRequest(state(), '  SparkDemo  '),
+    createLatestPublishRequest(state(), '  SparkDemo  '),
     { app_name: 'SparkDemo' },
   );
 });
 
 test('an existing application ignores app_name and never sends version_id', () => {
-  const request = createLatestDeploymentRequest(state({ app_code: 'spark-demo' }), 'AnotherName');
+  const request = createLatestPublishRequest(state({ app_code: 'spark-demo' }), 'AnotherName');
   assert.deepEqual(request, {});
   assert.equal('version_id' in request, false);
 });

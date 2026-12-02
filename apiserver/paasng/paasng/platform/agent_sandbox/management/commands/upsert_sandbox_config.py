@@ -25,6 +25,10 @@ from paasng.platform.agent_sandbox.constants import (
     DEFAULT_MAX_ACTIVE_SANDBOX_COUNT,
     DEFAULT_SANDBOX_CPU,
     DEFAULT_SANDBOX_MEMORY,
+    MAX_SANDBOX_CPU,
+    MAX_SANDBOX_MEMORY,
+    MIN_SANDBOX_CPU,
+    MIN_SANDBOX_MEMORY,
 )
 from paasng.platform.agent_sandbox.models import SandboxAppSettings
 from paasng.platform.applications.models import Application
@@ -34,6 +38,8 @@ class Command(BaseCommand):
     """Create or update the per-app sandbox settings.
 
     Fields left unset fall back to the platform defaults when a sandbox is created.
+    ``--cpu`` / ``--memory`` are both the default and the max users may request when creating
+    a sandbox; when unset, the default and the max fall back to separate platform values.
 
     Example:
         python manage.py upsert_sandbox_config --app_code ai-agent-prod --cpu 4 --memory 2
@@ -49,12 +55,18 @@ class Command(BaseCommand):
         parser.add_argument(
             "--cpu",
             type=str,
-            help=f"CPU limit in cores, e.g. 4 (platform default: {DEFAULT_SANDBOX_CPU})",
+            help=(
+                f"CPU in cores, used as both the default and the max users may request, e.g. 4 "
+                f"(when unset: default {DEFAULT_SANDBOX_CPU}, max {MAX_SANDBOX_CPU})"
+            ),
         )
         parser.add_argument(
             "--memory",
             type=str,
-            help=f"Memory limit in GB, e.g. 2 (platform default: {DEFAULT_SANDBOX_MEMORY})",
+            help=(
+                f"Memory in GB, used as both the default and the max users may request, e.g. 2 "
+                f"(when unset: default {DEFAULT_SANDBOX_MEMORY}, max {MAX_SANDBOX_MEMORY})"
+            ),
         )
         parser.add_argument(
             "--max-active-sandbox-count",
@@ -94,9 +106,9 @@ class Command(BaseCommand):
         # 只更新本次显式传入的字段，未传入的字段保持原值（新建时则保持为空，创建沙箱时回退默认）。
         update_fields: dict = {"tenant_id": application.tenant_id}
         if cpu is not None:
-            update_fields["cpu"] = self._parse_decimal("cpu", cpu)
+            update_fields["cpu"] = self._parse_decimal("cpu", cpu, MIN_SANDBOX_CPU)
         if memory is not None:
-            update_fields["memory"] = self._parse_decimal("memory", memory)
+            update_fields["memory"] = self._parse_decimal("memory", memory, MIN_SANDBOX_MEMORY)
         if max_active_sandbox_count is not None:
             if max_active_sandbox_count < 0:
                 raise CommandError(
@@ -118,8 +130,13 @@ class Command(BaseCommand):
         )
 
     @staticmethod
-    def _parse_decimal(field: str, raw: str) -> Decimal:
+    def _parse_decimal(field: str, raw: str, min_value: Decimal) -> Decimal:
         try:
-            return Decimal(raw)
+            value = Decimal(raw)
         except (InvalidOperation, ValueError):
             raise CommandError(f"Invalid {field} value: {raw!r}, must be a number")
+        if not value.is_finite():
+            raise CommandError(f"Invalid {field} value: {raw!r}, must be a number")
+        if value < min_value:
+            raise CommandError(f"Invalid {field} value: {raw!r}, must not be less than {min_value}")
+        return value

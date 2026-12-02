@@ -2,13 +2,13 @@ import { computed, onScopeDispose, ref, watch } from 'vue';
 import type { Ref } from 'vue';
 import {
   clearPublicationUnseenResult,
-  createPublicationDeployment,
   getPublication,
+  publishProject,
 } from '@/http/api';
 import type { PublicationResponse } from '@/http/types';
 import { ApiErrorCode, isApiError } from '@/http/error-codes';
 import {
-  createLatestDeploymentRequest,
+  createLatestPublishRequest,
   hasNewPublicationVersion,
 } from '@/common/publication';
 import { usePageVisibility } from './use-page-visibility';
@@ -122,9 +122,9 @@ export const usePublication = (projectId: Ref<string>) => {
     stopPolling();
 
     try {
-      const data = await createPublicationDeployment(
+      const data = await publishProject(
         id,
-        createLatestDeploymentRequest(current, name),
+        createLatestPublishRequest(current, name),
       );
       // POST 进行期间可能因面板打开或页面恢复触发了 GET。发布响应是本次操作的权威结果，
       // 在返回时重新取序号，确保这些中途发出的旧快照不能盖掉已经创建好的任务。

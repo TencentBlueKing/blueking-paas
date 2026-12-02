@@ -31,8 +31,9 @@ from blue_krill.async_utils.poll_task import (
 from app_spark_api.infras.bk_paas import BkPaaSClient, BkPaaSConfigurationError, DeploymentResult
 from app_spark_api.publication import services, steps, tasks
 
-# 在 queued fixture 换掉它之前取到真的实现，用来验证它怎么启动 poll_task。
+# 在 queued fixture 换掉它们之前取到真的实现，用来验证它们怎么启动 poll_task。
 from app_spark_api.publication.tasks import schedule_deployment_poll as real_schedule_deployment_poll
+from app_spark_api.publication.tasks import schedule_unpublish_poll as real_schedule_unpublish_poll
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -45,7 +46,7 @@ def make_poller(task_id: int, last_polling_data: dict | None = None) -> tasks.De
 
 
 async def make_submitted_task(project, bkpaas):
-    task = await services.start_deployment(project, "v2", operator="alice", client_factory=lambda: bkpaas)
+    task = await services.start_publish(project, "v2", operator="alice", client_factory=lambda: bkpaas)
     assert await steps.prepare_deployment(task.pk, bkpaas)
     return task
 
@@ -133,7 +134,7 @@ def test_a_deployment_that_ended_is_left_as_recorded(project, bkpaas):
 
 
 async def test_a_missing_configuration_fails_the_task_instead_of_retrying(project, bkpaas, monkeypatch):
-    task = await services.start_deployment(project, "v2", operator="alice", client_factory=lambda: bkpaas)
+    task = await services.start_publish(project, "v2", operator="alice", client_factory=lambda: bkpaas)
 
     def refuse():
         raise BkPaaSConfigurationError("BKPAAS_APIGW_NAME is required to call the developer center")
@@ -142,3 +143,12 @@ async def test_a_missing_configuration_fails_the_task_instead_of_retrying(projec
 
     assert (await tasks.apoll_once(task.pk)).finished
     assert (await services.get_publication_state(project)).last_failure.error == steps.MSG_NOT_CONFIGURED
+
+
+def test_unpublish_polling_starts_the_archive_poller(monkeypatch):
+    sent = []
+    monkeypatch.setattr(check_status_until_finished, "delay", lambda *args: sent.append(args))
+
+    real_schedule_unpublish_poll(1)
+
+    assert sent == [("ArchivePoller", "ArchivePollHandler", {"task_id": 1})]

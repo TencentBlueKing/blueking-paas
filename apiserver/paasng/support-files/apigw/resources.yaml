@@ -3261,6 +3261,9 @@ paths:
                 ttl_seconds:
                   type: number
                   default: ''
+                idle_timeout_seconds:
+                  type: number
+                  default: ''
                 volume_mounts:
                   type: array
                   items:
@@ -3273,10 +3276,19 @@ paths:
                       mount_path:
                         type: string
                         default: ''
+                      read_only:
+                        type: boolean
+                        default: false
                   default: ''
                 snapshot_entrypoint:
                   type: array
                   default: ''
+                cpu:
+                  type: number
+                  description: CPU 上限（核），不能超过应用的沙箱资源上限，不提供则取默认值
+                memory:
+                  type: number
+                  description: 内存上限（GB），不能超过应用的沙箱资源上限，不提供则取默认值
         required: false
         description: ''
       x-bk-apigateway-resource:
@@ -3289,7 +3301,48 @@ paths:
           method: post
           path: /backend/api/agent_sandbox/applications/{app_code}/sandboxes/
           matchSubpath: false
-          timeout: 30
+          timeout: 60
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn:
+    get:
+      operationId: list_agent_sandboxes
+      description: 查询应用下的 Agent 沙箱列表及状态
+      tags:
+      - Agent沙箱相关接口
+      parameters:
+      - in: query
+        name: status
+        schema:
+          type: string
+        required: false
+        description: 按状态过滤：pending、running、stopped、deleted、err_creating、err_deleting；不传时返回未删除的沙箱
+      - in: query
+        name: workload_type
+        schema:
+          type: string
+        required: false
+        description: 按工作负载类型过滤：default、sandbox_instance
+      - in: query
+        name: name
+        schema:
+          type: string
+        required: false
+        description: 按沙箱名称精确过滤
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /backend/api/agent_sandbox/applications/{app_code}/sandboxes/
+          matchSubpath: false
+          timeout: 0
         pluginConfigs: []
         authConfig:
           userVerifiedRequired: true
@@ -3676,6 +3729,48 @@ paths:
           resourcePermissionRequired: true
         descriptionEn:
         noneSchema: true
+  /system/agent_sandbox/applications/{app_code}/sandboxes/:
+    get:
+      operationId: sys_list_agent_sandboxes
+      description: 应用态查询 AI Agent 应用下的 Agent 沙箱列表及状态（仅供 AIDEV 使用）
+      tags:
+      - Agent沙箱相关接口
+      parameters:
+      - in: query
+        name: status
+        schema:
+          type: string
+        required: false
+        description: 按状态过滤：pending、running、stopped、deleted、err_creating、err_deleting；不传时返回未删除的沙箱
+      - in: query
+        name: workload_type
+        schema:
+          type: string
+        required: false
+        description: 按工作负载类型过滤：default、sandbox_instance
+      - in: query
+        name: name
+        schema:
+          type: string
+        required: false
+        description: 按沙箱名称精确过滤
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /backend/sys/api/agent_sandbox/applications/{app_code}/sandboxes/
+          matchSubpath: false
+          timeout: 30
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: List the Agent sandboxes and their status of an AI Agent application with system API credentials
   /agent_sandbox/applications/{app_code}/volumes/:
     post:
       operationId: create_agent_sandbox_volume

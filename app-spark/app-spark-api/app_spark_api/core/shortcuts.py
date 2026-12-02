@@ -24,7 +24,7 @@ from django.shortcuts import aget_object_or_404
 
 from app_spark_api.core.projects.models import Project
 from app_spark_api.core.tenant.user import get_tenant
-from app_spark_api.infras.accounts.auth import authenticated_user
+from app_spark_api.infras.accounts.auth import get_authenticated_user
 
 if TYPE_CHECKING:
     from django.http import HttpRequest
@@ -45,7 +45,7 @@ async def aget_project_or_404(request: HttpRequest, project_id: str) -> Project:
 
         project = await aget_project_or_404(request, project_id)
     """
-    user = authenticated_user(request)
+    user = get_authenticated_user(request)
     return await aget_object_or_404(
         Project.objects.owned_by(user.pk, tenant_id=get_tenant(user).id),
         id=project_id,

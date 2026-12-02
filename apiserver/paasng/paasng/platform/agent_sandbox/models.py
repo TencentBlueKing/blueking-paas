@@ -35,6 +35,7 @@ from paasng.utils.models import BkUserField, UuidAuditedModel
 from .constants import (
     DEFAULT_SANDBOX_CPU,
     DEFAULT_SANDBOX_MEMORY,
+    SANDBOX_ACTIVE_TOUCH_INTERVAL_SECONDS,
     SANDBOX_DEFAULT_TTL_SECONDS,
     SandboxStatus,
     SandboxWorkloadType,
@@ -143,12 +144,21 @@ class SandboxManager(models.Manager):
         env_vars: dict | None = None,
         name: str | None = None,
         workspace: str | None = None,
-        ttl_seconds: int = SANDBOX_DEFAULT_TTL_SECONDS,
+        ttl_seconds: int | None = None,
+        idle_timeout_seconds: int | None = None,
         volume_mounts: list[dict] | None = None,
         cpu: Decimal | None = None,
         memory: Decimal | None = None,
         workload_type: str = SandboxWorkloadType.DEFAULT.value,
     ):
+        """创建沙箱记录
+
+        :param ttl_seconds: 固定 TTL 模式的存活时长，与 idle_timeout_seconds 互斥，均未提供时取平台默认 TTL
+        :param idle_timeout_seconds: 闲置回收模式的闲置时长，最后一次接口调用后超过该时长即被回收
+        """
+        if ttl_seconds is not None and idle_timeout_seconds is not None:
+            raise ValueError("ttl_seconds and idle_timeout_seconds are mutually exclusive")
+
         sandbox_id = uuid.uuid4()
         env_vars = env_vars or {}
         if not name:
@@ -184,6 +194,14 @@ class SandboxManager(models.Manager):
         if memory is not None:
             extra_resource_fields["memory"] = memory
 
+        now = timezone.now()
+        if idle_timeout_seconds is not None:
+            lifetime_seconds = idle_timeout_seconds
+        elif ttl_seconds is not None:
+            lifetime_seconds = ttl_seconds
+        else:
+            lifetime_seconds = SANDBOX_DEFAULT_TTL_SECONDS
+
         return self.create(
             uuid=sandbox_id,
             application=application,
@@ -199,7 +217,9 @@ class SandboxManager(models.Manager):
             creator=creator,
             tenant_id=application.tenant_id,
             daemon_token=get_random_string(32),
-            expired_at=timezone.now() + timedelta(seconds=ttl_seconds),
+            expired_at=now + timedelta(seconds=lifetime_seconds),
+            idle_timeout_seconds=idle_timeout_seconds,
+            last_active_at=now,
             **extra_resource_fields,
         )
 
@@ -248,7 +268,14 @@ class Sandbox(UuidAuditedModel):
     started_at = models.DateTimeField("启动时间", null=True)
     stopped_at = models.DateTimeField("停止时间", null=True)
     deleted_at = models.DateTimeField("删除时间", null=True)
+    # 闲置回收模式下随 last_active_at 顺延，清理命令统一只看这个字段
     expired_at = models.DateTimeField("过期时间(预计删除时间)", null=True, db_index=True)
+    last_active_at = models.DateTimeField("最后活跃时间", null=True, help_text="最后一次针对该沙箱的接口调用时间")
+    idle_timeout_seconds = models.PositiveIntegerField(
+        verbose_name="闲置回收时长（秒）",
+        null=True,
+        help_text="为空表示固定 TTL 模式；非空时为闲置回收模式，最后一次接口调用后超过该时长即被回收",
+    )
 
     creator = BkUserField()
     tenant_id = tenant_id_field_factory()
@@ -258,12 +285,37 @@ class Sandbox(UuidAuditedModel):
     class Meta:
         unique_together = ("tenant_id", "application_id", "name")
 
+    def touch_active(self) -> None:
+        """记录一次针对该沙箱的接口调用，闲置回收模式下同时顺延 expired_at
+
+        同一沙箱在 SANDBOX_ACTIVE_TOUCH_INTERVAL_SECONDS 内最多写一次库
+        """
+        now = timezone.now()
+        threshold = now - timedelta(seconds=SANDBOX_ACTIVE_TOUCH_INTERVAL_SECONDS)
+        if self.last_active_at is not None and self.last_active_at > threshold:
+            return
+
+        fields: dict = {"last_active_at": now}
+        if self.idle_timeout_seconds is not None:
+            fields["expired_at"] = now + timedelta(seconds=self.idle_timeout_seconds)
+
+        # 条件更新：并发请求中只有一个能写入；不经过 save()，因此不会刷新 updated 字段
+        updated = (
+            Sandbox.objects.filter(pk=self.pk)
+            .filter(models.Q(last_active_at__isnull=True) | models.Q(last_active_at__lte=threshold))
+            .update(**fields)
+        )
+        if updated:
+            for name, value in fields.items():
+                setattr(self, name, value)
+
 
 class SandboxAppSettings(UuidAuditedModel):
     """沙箱的 app 级配置，各字段相互独立、按需填写，未填写的字段在创建沙箱时回退到平台默认值。
 
     当前已支持的配置项：
-    - cpu / memory：沙箱资源上限，未配置时回退到 DEFAULT_SANDBOX_CPU / DEFAULT_SANDBOX_MEMORY。
+    - cpu / memory：沙箱资源的默认值，同时也是创建时可申请的上限；未配置时默认值回退到
+      DEFAULT_SANDBOX_CPU / DEFAULT_SANDBOX_MEMORY，上限回退到 MAX_SANDBOX_CPU / MAX_SANDBOX_MEMORY。
     - max_active_sandbox_count：应用可同时存活的沙箱数量上限，未配置时回退到 DEFAULT_MAX_ACTIVE_SANDBOX_COUNT。
     """
 

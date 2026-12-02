@@ -3,10 +3,14 @@ import type {
   AskUserOption,
   AskUserQuestion,
   AskUserResponseInput,
+  PendingQuestion,
 } from '@/http/types';
 
 /** Agent 发起澄清提问时使用的工具名，与 pydantic-ai-harness 的 AskUser 保持一致。 */
 export const ASK_USER_TOOL_NAME = 'ask_user_question';
+
+/** 与后端单轮文本长度限制保持一致。 */
+export const ASK_USER_CUSTOM_ANSWER_MAX_LENGTH = 32 * 1024;
 
 /** 用户点击跳过后 Agent 写进 TOOL_CALL_RESULT 的固定文案。 */
 export const ASK_USER_DECLINED_RESULT = (
@@ -23,6 +27,43 @@ export interface AskUserDraftEntry {
   useCustom: boolean;
   customAnswer: string;
 }
+
+/** AIDev 交互：单选题首次选择预设项时自动前进；改选、多选和末题都停留在当前页。 */
+export const shouldAutoAdvanceAskUserQuestion = (
+  question: AskUserQuestion,
+  wasComplete: boolean,
+  isLastPage: boolean,
+  explicitSelection = true,
+): boolean => (
+  explicitSelection && !question.multi_select && !wasComplete && !isLastPage
+);
+
+/** 输入法确认候选词的 Enter 不属于用户提交自定义回答。 */
+export const shouldHandleAskUserEnter = (
+  event: { isComposing: boolean; keyCode?: number },
+): boolean => !event.isComposing && event.keyCode !== 229;
+
+/** 只有失去活动入口且不在处理中时，历史块才需要补回只读问题上下文。 */
+export const shouldShowUnresolvedAskUserDetails = (
+  active: boolean,
+  live: boolean,
+  processing: boolean,
+  questionCount: number,
+): boolean => !active && !live && !processing && questionCount > 0;
+
+/** 自定义回答与预设项互斥；多选题再次点击自定义项时可取消，单选题保持选中。 */
+export const toggleAskUserCustomDraft = (
+  question: AskUserQuestion,
+  draft: AskUserDraftEntry,
+): boolean => {
+  if (question.multi_select && draft.useCustom) {
+    draft.useCustom = false;
+    return false;
+  }
+  draft.useCustom = true;
+  draft.selected = [];
+  return true;
+};
 
 export interface ParsedAskUserResult {
   state: 'answered' | 'declined' | 'bypassed';
@@ -183,3 +224,60 @@ export const buildAskUserResponse = (
     cancelled: false,
   };
 };
+
+export interface PendingAskUserPage {
+  toolCallId: string;
+  question: AskUserQuestion;
+}
+
+export type PendingAskUserDrafts = Record<
+string,
+Record<string, AskUserDraftEntry>
+>;
+
+/** 将多个并行提问调用展平成一个连续分页序列，仍保留各自的 tool_call_id。 */
+export const flattenPendingAskUserQuestions = (
+  pending: PendingQuestion[],
+): PendingAskUserPage[] => pending.flatMap(item => (
+  item.questions.map(question => ({ toolCallId: item.tool_call_id, question }))
+));
+
+export const createPendingAskUserDrafts = (
+  pending: PendingQuestion[],
+): PendingAskUserDrafts => {
+  const drafts: PendingAskUserDrafts = {};
+  for (const item of pending) {
+    drafts[item.tool_call_id] = createEmptyAskUserDraft(item.questions);
+  }
+  return drafts;
+};
+
+export const arePendingAskUserDraftsComplete = (
+  pending: PendingQuestion[],
+  drafts: PendingAskUserDrafts,
+): boolean => (
+  Boolean(pending.length)
+  && pending.every(item => (
+    isAskUserDraftComplete(item.questions, drafts[item.tool_call_id] || {})
+  ))
+);
+
+/** 后端要求一次恢复覆盖全部挂起调用，因此最终提交时按 tool_call_id 分组构造响应。 */
+export const buildPendingAskUserResponses = (
+  pending: PendingQuestion[],
+  drafts: PendingAskUserDrafts,
+): AskUserResponseInput[] => pending.map(item => (
+  buildAskUserResponse(
+    item.tool_call_id,
+    item.questions,
+    drafts[item.tool_call_id] || {},
+  )
+));
+
+export const buildDeclinedAskUserResponses = (
+  pending: PendingQuestion[],
+): AskUserResponseInput[] => pending.map(item => ({
+  tool_call_id: item.tool_call_id,
+  answers: [],
+  cancelled: true,
+}));

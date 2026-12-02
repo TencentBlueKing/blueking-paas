@@ -30,7 +30,13 @@ from paasng.accessories.cloudapi_v2.apigateway.exceptions import ApiGatewayServi
 from paasng.infras.accounts.utils import ForceAllowAuthedApp
 from paasng.infras.sysapi_client.constants import ClientAction
 from paasng.infras.sysapi_client.roles import sysapi_client_perm_class
-from paasng.platform.agent_sandbox.serializers import GrantAgentSandboxPermissionSLZ
+from paasng.platform.agent_sandbox.sandbox import list_sandboxes
+from paasng.platform.agent_sandbox.serializers import (
+    GrantAgentSandboxPermissionSLZ,
+    SandboxCreateOutputSLZ,
+    SandboxListQuerySLZ,
+)
+from paasng.platform.applications.mixins import SysManagedAppInPathMixin
 from paasng.platform.applications.tenant import get_tenant_id_for_app
 from paasng.utils.error_codes import error_codes
 
@@ -72,3 +78,27 @@ class SysAgentSandboxAPIPermissionViewSet(viewsets.ViewSet):
             raise error_codes.REMOTE_REQUEST_ERROR.f(str(e))
 
         return Response(status=status.HTTP_201_CREATED)
+
+
+class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
+    """应用态 Agent Sandbox 查询接口, 目前仅支持 AIDEV 查询 AI Agent 应用的沙箱"""
+
+    permission_classes = [sysapi_client_perm_class(ClientAction.READ_AI_AGENT_APP)]
+
+    @swagger_auto_schema(
+        tags=["agent_sandbox"],
+        operation_id="sys_list_agent_sandboxes",
+        query_serializer=SandboxListQuerySLZ(),
+        responses={status.HTTP_200_OK: SandboxCreateOutputSLZ(many=True)},
+    )
+    def list(self, request, code):
+        """应用态查询应用下的 Agent Sandbox 列表及状态, 仅 AIDEV 可调用, 仅允许查询 AI Agent 应用。
+
+        筛选条件与用户态列表接口一致, 未指定 ``status`` 时默认排除已软删除的沙箱。
+        """
+        application = self.get_managed_application_via_path()
+        slz = SandboxListQuerySLZ(data=request.query_params)
+        slz.is_valid(raise_exception=True)
+
+        sandboxes = list_sandboxes(application, **slz.validated_data)
+        return Response(SandboxCreateOutputSLZ(sandboxes, many=True).data)

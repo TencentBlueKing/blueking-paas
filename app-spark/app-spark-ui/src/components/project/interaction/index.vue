@@ -28,11 +28,15 @@
         :messages="messages"
         :status="status"
         :pending-ask-user-ids="pendingAskUserIds"
-        :interactive="isLive"
-        :busy="busy"
-        @answer-questions="handleAnswerQuestions"
       />
     </div>
+    <AskUserDock
+      v-if="!viewingArchive"
+      :pending-questions="pendingQuestions"
+      :context-key="askUserContextKey"
+      :busy="busy"
+      @submit="handleAnswerQuestions"
+    />
     <ChatComposer
       v-if="!viewingArchive"
       :disabled="composerDisabled"
@@ -70,6 +74,7 @@ import AppIcon from '@/components/AppIcon.vue';
 import AppBreadcrumb from '@/components/project/header/AppBreadcrumb.vue';
 import type { AskUserResponseInput } from '@/http/types';
 import { useModelCatalogStore } from '@/store/model-catalog';
+import AskUserDock from './AskUserDock.vue';
 import ChatComposer from './ChatComposer.vue';
 import ChatMessageList from './ChatMessageList.vue';
 import ConversationMenu from './ConversationMenu.vue';
@@ -78,6 +83,7 @@ import { useProjectStore } from '@/store/project';
 const projectStore = useProjectStore();
 const modelCatalogStore = useModelCatalogStore();
 const {
+  projectId,
   messages,
   status,
   busy,
@@ -95,6 +101,7 @@ const {
 const scrollerRef = ref<HTMLElement>();
 const pinnedToBottom = ref(true);
 const pendingAskUserIds = computed(() => pendingQuestions.value.map(item => item.tool_call_id));
+const askUserContextKey = computed(() => `${projectId.value}:${conversationNumber.value ?? ''}`);
 
 const composerDisabled = computed(() => (
   busy.value || !isLive.value || !conversationNumber.value
@@ -126,9 +133,9 @@ const handleSend: typeof projectStore.sendMessage = (...args) => {
   return projectStore.sendMessage(...args);
 };
 
-const handleAnswerQuestions = (response: AskUserResponseInput) => {
+const handleAnswerQuestions = (responses: AskUserResponseInput[]) => {
   pinnedToBottom.value = true;
-  void projectStore.answerQuestions([response], modelCatalogStore.requestModelId);
+  void projectStore.answerQuestions(responses, modelCatalogStore.requestModelId);
 };
 
 const handleStop = () => {

@@ -197,11 +197,9 @@ def make_configuration_snippet(content: str) -> str:
     no way to escape it.
     """
     escaped = content.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
-    return (
-        'default_type "text/plain; charset=utf-8";\n'
-        "add_header X-Content-Type-Options nosniff always;\n"
-        f'return 200 "{escaped}";\n'
-    )
+    # The content type is already "text/plain" by the ".txt" extension of the path, which takes
+    # precedence over "default_type", so only the charset is needed
+    return f'charset utf-8;\nadd_header X-Content-Type-Options nosniff always;\nreturn 200 "{escaped}";\n'
 
 
 def _make_kres(client: EnhancedApiClient) -> KIngress:

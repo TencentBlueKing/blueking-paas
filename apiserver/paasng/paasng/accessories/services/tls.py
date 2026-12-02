@@ -17,8 +17,6 @@
 
 """增强服务 TLS 证书的挂载配置"""
 
-import base64
-import binascii
 from dataclasses import dataclass
 from typing import Any, Dict, FrozenSet, Mapping, Optional
 
@@ -38,28 +36,6 @@ LEGACY_CREDENTIAL_KEYS: Dict[str, str] = {"ca": "ca", "cert": "cert", "key": "ce
 def has_cert_contents(tls: Mapping[str, Any]) -> bool:
     """实例是否配置了任何证书内容"""
     return any(tls.get(kind) for kind in CERT_KINDS)
-
-
-def encode_cert_contents(tls: Mapping[str, Any]) -> Dict[str, Any]:
-    """把证书内容 base64 编码后入库, 空值直接丢弃"""
-    result = dict(tls)
-    for kind in CERT_KINDS:
-        if value := result.pop(kind, None):
-            result[kind] = base64.b64encode(value.encode()).decode()
-    return result
-
-
-def decode_cert_contents(tls: Mapping[str, Any]) -> Dict[str, Any]:
-    """把入库的证书内容还原为明文, 兼容未编码的历史数据"""
-    result = dict(tls)
-    for kind in CERT_KINDS:
-        if not (value := result.get(kind)):
-            continue
-        try:
-            result[kind] = base64.b64decode(value.encode()).decode()
-        except (binascii.Error, UnicodeDecodeError):
-            result[kind] = value
-    return result
 
 
 @dataclass(frozen=True)

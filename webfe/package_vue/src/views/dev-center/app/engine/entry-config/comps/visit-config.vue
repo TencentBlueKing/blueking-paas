@@ -81,8 +81,8 @@
               :key="item"
             >
               <div
-                v-if="row.envs[item].length"
-                :style="{ height: `${46 * row.envs[item].length}px` }"
+                v-if="row.envs[item].length || canCleanTxtFiles(row, item)"
+                :style="{ height: `${46 * Math.max(1, row.envs[item].length)}px` }"
                 class="cell-container flex-column justify-content-center"
                 @mouseenter="handleEnvMouseEnter($index, i, row, item)"
                 @mouseleave="handleEnvMouseLeave"
@@ -112,7 +112,7 @@
                             : '需要先部署该环境后，才能添加自定义访问地址'
                         ),
                       }"
-                      v-if="rowIndex === $index && row.envs[item]"
+                      v-if="rowIndex === $index && row.envs[item].length"
                     >
                       <i
                         class="paasng-icon paasng-plus-thick"
@@ -128,6 +128,15 @@
                       </bk-button>
                     </span>
                   </div>
+                  <bk-button
+                    v-if="canCleanTxtFiles(row, item)"
+                    class="ml15 txt-file-env-action"
+                    text
+                    theme="primary"
+                    @click="openTxtFileDrawer(row, item)"
+                  >
+                    {{ $t('清理校验文件') }}
+                  </bk-button>
                   <div
                     v-if="i !== row.envsData.length - 1"
                     class="stag-line"
@@ -148,6 +157,13 @@
               :key="item"
               class="cell-container"
             >
+              <div
+                v-if="!row.envs[item].length && canCleanTxtFiles(row, item)"
+                class="url-container"
+              >
+                --
+                <div class="line"></div>
+              </div>
               <div
                 v-for="(e, i) in row.envs[item]"
                 :key="i"
@@ -293,7 +309,7 @@
         <bk-table-column
           v-if="!isMigrationStatus"
           :label="$t('操作')"
-          :width="120"
+          :width="txtFilesEnabled ? 245 : 120"
           fixed="right"
           class-name="custom-line-column"
         >
@@ -304,12 +320,19 @@
               class="cell-container"
             >
               <div
+                v-if="!row.envs[item].length && canCleanTxtFiles(row, item)"
+                class="url-container flex-column justify-content-center"
+              >
+                --
+                <div :class="['line', { 'show-last-line': entryList.length === $index + 1 }]"></div>
+              </div>
+              <div
                 v-for="(e, i) in row.envs[item]"
                 :key="i"
-                class="url-container"
+                class="url-container flex-column justify-content-center"
               >
-                <div v-if="e.address.type === 'custom'">
-                  <section v-if="e.isEdit">
+                <div class="entry-row-actions">
+                  <section v-if="e.address.type === 'custom' && e.isEdit">
                     <bk-button
                       text
                       theme="primary"
@@ -327,7 +350,7 @@
                       {{ $t('取消') }}
                     </bk-button>
                   </section>
-                  <section v-else>
+                  <section v-else-if="e.address.type === 'custom'">
                     <bk-button
                       text
                       theme="primary"
@@ -344,14 +367,47 @@
                       {{ $t('删除') }}
                     </bk-button>
                   </section>
+                  <bk-button
+                    v-if="canOpenTxtFiles(row, item, e)"
+                    v-bk-tooltips="$t('用于验证此域名的归属权')"
+                    text
+                    theme="primary"
+                    @click="openTxtFileDrawer(row, item, e)"
+                  >
+                    {{ $t('域名验证') }}
+                  </bk-button>
+                  <span
+                    v-else-if="getTxtFileUnavailableTip(row, item, e)"
+                    v-bk-tooltips="getTxtFileUnavailableTip(row, item, e)"
+                    class="txt-file-unavailable"
+                  >
+                    {{ $t('域名不可用') }}
+                  </span>
+                  <span v-else-if="e.address.type !== 'custom'">--</span>
                 </div>
-                <div v-else>--</div>
                 <div :class="['line', { 'show-last-line': entryList.length === $index + 1 }]"></div>
               </div>
             </div>
           </template>
         </bk-table-column>
       </bk-table>
+
+      <!-- 域名验证侧栏 -->
+      <txt-file-sideslider
+        v-if="txtFileDrawer"
+        :visible="true"
+        :host="txtFileDrawer.host"
+        :origin="txtFileDrawer.origin"
+        :hosts="txtFileDrawerState.hosts"
+        :address-hosts="txtFileDrawerAddressHosts"
+        :files="txtFileDrawerState.files"
+        :loading="txtFileDrawerState.loading"
+        :saving="txtFileSaving"
+        :mutation-error="txtFileMutationError"
+        @close="closeTxtFileDrawer"
+        @upload="uploadTxtFile"
+        @delete="deleteTxtFile"
+      />
 
       <bk-dialog
         v-model="visitDialog.visiable"
@@ -426,7 +482,12 @@ import appBaseMixin from '@/mixins/app-base-mixin';
 import { ENV_ENUM } from '@/common/constants';
 import { copy } from '@/common/tools';
 import { mapState } from 'vuex';
+import TxtFileSideslider from './txt-file-sideslider.vue';
+
+const EMPTY_TXT_FILE_STATE = { hosts: [], files: [], loading: false };
+
 export default {
+  components: { TxtFileSideslider },
   mixins: [appBaseMixin],
   props: {
     // 是否为迁移状态
@@ -455,6 +516,10 @@ export default {
       rootDomainDefaultDiff: '',
       isTableLoading: false,
       entryList: [],
+      txtFileStates: {},
+      txtFileDrawer: null,
+      txtFileSaving: false,
+      txtFileMutationError: '',
       entryEnv: ENV_ENUM,
       rowIndex: '',
       tableIndex: '',
@@ -509,6 +574,27 @@ export default {
   },
   computed: {
     ...mapState(['platformFeature', 'localLanguage']),
+    // 可请求 TXT 列表接口的前置条件（平台开关 + 云原生 + 角色）
+    txtFilesEnabled() {
+      return Boolean(this.platformFeature?.DOMAIN_TXT_VERIFICATION)
+        && this.isCloudNativeApp
+        && !this.isMigrationStatus
+        && ['administrator', 'developer'].includes(this.curAppInfo.role?.name);
+    },
+    txtFileDrawerState() {
+      return this.txtFileDrawer
+        ? this.getTxtFileState(this.txtFileDrawer.moduleId, this.txtFileDrawer.env)
+        : EMPTY_TXT_FILE_STATE;
+    },
+    txtFileDrawerAddressHosts() {
+      if (!this.txtFileDrawer) return [];
+
+      const { moduleId, env } = this.txtFileDrawer;
+      const row = this.entryList.find(item => item.name === moduleId);
+      return (row?.envs[env] || [])
+        .map(entry => this.getTxtFileAddress(entry)?.hostname)
+        .filter(Boolean);
+    },
     configIpTip() {
       let displayIp = this.defaultIp;
       if (!this.isIpConsistent) {
@@ -557,6 +643,8 @@ export default {
   },
   watch: {
     $route() {
+      this.closeTxtFileDrawer();
+      this.txtFileStates = {};
       this.init();
     },
   },
@@ -601,13 +689,18 @@ export default {
           appCode: this.appCode,
         });
         this.entryList = (res || []).map((e) => {
-          if (!e.envs.prod?.length && !e.envs.stag?.length) {
+          if (!this.txtFilesEnabled && !e.envs.prod?.length && !e.envs.stag?.length) {
             e.envsData = [];
           } else {
             e.envsData = Object.keys(e.envs);
           }
           return e;
         }, []);
+        if (this.txtFilesEnabled) {
+          this.entryList.forEach((row) => {
+            row.envsData.forEach(env => this.loadTxtFiles(row.name, env));
+          });
+        }
       } catch (e) {
         this.$paasMessage({
           theme: 'error',
@@ -615,6 +708,149 @@ export default {
         });
       } finally {
         this.isTableLoading = false;
+      }
+    },
+
+    getTxtFileState(moduleId, env) {
+      return this.txtFileStates[`${moduleId}/${env}`] || EMPTY_TXT_FILE_STATE;
+    },
+
+    // 解析可用于域名验证的访问地址
+    getTxtFileAddress(entry) {
+      if (!this.txtFilesEnabled || entry.isEdit || !['subdomain', 'custom'].includes(entry.address.type)) return null;
+
+      try {
+        const url = new URL(entry.address.url);
+        return ['http:', 'https:'].includes(url.protocol) ? url : null;
+      } catch {
+        return null;
+      }
+    },
+
+    // 功能开启且域名在 hosts 中时可打开验证侧栏
+    canOpenTxtFiles(row, env, entry) {
+      if (!this.txtFilesEnabled) return false;
+      const address = this.getTxtFileAddress(entry);
+      if (!address) return false;
+
+      return this.getTxtFileState(row.name, env).hosts.includes(address.hostname);
+    },
+
+    // 列表已返回且当前域名不在可用主机中时提示
+    getTxtFileUnavailableTip(row, env, entry) {
+      if (!this.txtFilesEnabled) return '';
+      const address = this.getTxtFileAddress(entry);
+      if (!address) return '';
+
+      const state = this.getTxtFileState(row.name, env);
+      if (state.loading || state.hosts.includes(address.hostname)) return '';
+      return this.$t(entry.is_running ? '域名尚未生效，请稍后刷新页面' : '该环境未部署，无法访问');
+    },
+
+    // 功能开启后仍有残留文件时，允许清理
+    canCleanTxtFiles(row, env) {
+      const { files } = this.getTxtFileState(row.name, env);
+      return this.txtFilesEnabled
+        && files.length > 0
+        && !row.envs[env].some(entry => this.canOpenTxtFiles(row, env, entry));
+    },
+
+    // 拉取环境 TXT 校验文件列表
+    async loadTxtFiles(moduleId, env) {
+      if (!this.txtFilesEnabled) return;
+
+      const key = `${moduleId}/${env}`;
+      if (!this.txtFileStates[key]) {
+        this.$set(this.txtFileStates, key, { hosts: [], files: [], loading: false });
+      }
+      const state = this.txtFileStates[key];
+      state.loading = true;
+      try {
+        const res = await this.$store.dispatch('entryConfig/listTxtFiles', {
+          appCode: this.appCode,
+          moduleId,
+          env,
+        });
+        state.hosts = res.hosts;
+        state.files = res.files;
+      } catch (e) {
+        this.$paasMessage({
+          theme: 'error',
+          message: e.detail || e.message || this.$t('接口异常'),
+        });
+      } finally {
+        state.loading = false;
+      }
+    },
+
+    // 打开域名验证侧栏
+    openTxtFileDrawer(row, env, entry) {
+      if (entry ? !this.canOpenTxtFiles(row, env, entry) : !this.canCleanTxtFiles(row, env)) return;
+
+      const address = entry ? this.getTxtFileAddress(entry) : null;
+      this.txtFileDrawer = { moduleId: row.name, env, host: address?.hostname || '', origin: address?.origin || '' };
+      this.loadTxtFiles(row.name, env);
+    },
+
+    closeTxtFileDrawer() {
+      this.txtFileDrawer = null;
+      this.txtFileMutationError = '';
+    },
+
+    // 上传校验文件
+    async uploadTxtFile({ resolve, reject, ...data }) {
+      const drawer = this.txtFileDrawer;
+      if (!drawer || this.txtFileSaving) {
+        reject?.(new Error(this.$t('上传失败')));
+        return;
+      }
+
+      this.txtFileSaving = true;
+      try {
+        await this.$store.dispatch('entryConfig/createTxtFile', {
+          appCode: this.appCode,
+          moduleId: drawer.moduleId,
+          env: drawer.env,
+          data,
+        });
+        await this.loadTxtFiles(drawer.moduleId, drawer.env);
+        resolve?.();
+      } catch (e) {
+        const message = e.detail || e.message || this.$t('接口异常');
+        this.$paasMessage({ theme: 'error', message });
+        reject?.(Object.assign(e instanceof Error ? e : new Error(message), { message }));
+      } finally {
+        this.txtFileSaving = false;
+      }
+    },
+
+    // 删除校验文件
+    async deleteTxtFile({ file, resolve }) {
+      const drawer = this.txtFileDrawer;
+      if (!drawer || this.txtFileSaving) {
+        resolve?.(false);
+        return;
+      }
+
+      this.txtFileSaving = true;
+      this.txtFileMutationError = '';
+      try {
+        await this.$store.dispatch('entryConfig/deleteTxtFile', {
+          appCode: this.appCode,
+          moduleId: drawer.moduleId,
+          env: drawer.env,
+          id: file.id,
+        });
+        this.$paasMessage({ theme: 'success', message: this.$t('删除成功') });
+        await this.loadTxtFiles(drawer.moduleId, drawer.env);
+        resolve?.(true);
+      } catch (e) {
+        const message = e.detail || e.message || this.$t('接口异常');
+        this.txtFileMutationError = message;
+        this.$paasMessage({ theme: 'error', message });
+        resolve?.(false);
+      } finally {
+        this.txtFileSaving = false;
       }
     },
 
@@ -777,9 +1013,8 @@ export default {
       this.curInputIndex = envIndex;
       const currentProtocol = payload.envs[envType][envIndex].editProtocol || 'http';
       // 需要过滤查看状态的数据才能获取到需要校验输入框的下标
-      const readDataLength = (payload?.envs[envType] || []).filter(
-        (e, readIndex) => !e.isEdit && readIndex <= envIndex,
-      ).length;
+      const readDataLength = (payload?.envs[envType] || [])
+        .filter((e, readIndex) => !e.isEdit && readIndex <= envIndex).length;
       const validateFromIndex = envIndex - readDataLength; // 当前点击保存的输入框下标
       await this.$refs.urlInfoForm[validateFromIndex].validate(); // 校验
       const curUrlParams = {
@@ -820,6 +1055,7 @@ export default {
           }
           return e;
         });
+        this.loadTxtFiles(payload.name, envType);
       } catch (e) {
         this.$paasMessage({
           theme: 'error',
@@ -1252,6 +1488,24 @@ export default {
 
 .btn-container {
   text-align: center;
+}
+
+.entry-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  line-height: normal;
+  white-space: nowrap;
+}
+
+.txt-file-env-action {
+  height: 20px;
+  line-height: 20px;
+}
+
+.txt-file-unavailable {
+  color: #979ba5;
+  line-height: 22px;
 }
 </style>
 <style lang="scss">

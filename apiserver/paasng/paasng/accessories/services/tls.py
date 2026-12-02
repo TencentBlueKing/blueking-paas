@@ -17,6 +17,7 @@
 
 """增强服务 TLS 证书的挂载配置"""
 
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, FrozenSet, Mapping, Optional
 
@@ -77,12 +78,15 @@ class TLSConfig:
         configured_file_names = raw.get("file_names") or {}
         custom_env_var_names = {k: v for k, v in (raw.get("env_var_names") or {}).items() if v}
 
+        # 服务名允许大写与下划线, 而 Secret 名同时作为挂载卷名, 必须满足 DNS-1123 label
+        safe_name = re.sub(r"[^a-z0-9]+", "-", service_name.lower()).strip("-") or "addons"
+
         return cls(
             mount_dir=raw.get("mount_dir") or gen_addons_cert_mount_dir(service_name),
             # 未配置的项继续使用默认文件名
             file_names={kind: configured_file_names.get(kind) or DEFAULT_FILE_NAMES[kind] for kind in CERT_KINDS},
             env_var_names={**LEGACY_CREDENTIAL_KEYS, **custom_env_var_names},
-            secret_name=gen_addons_cert_secret_name(service_name),
+            secret_name=gen_addons_cert_secret_name(safe_name),
             # 只有显式配置的环境变量名才跳过 `{SERVICE_NAME}_` 前缀
             protected_keys=frozenset(custom_env_var_names.values()),
         )

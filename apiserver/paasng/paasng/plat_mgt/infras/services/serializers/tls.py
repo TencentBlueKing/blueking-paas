@@ -63,10 +63,14 @@ class TLSEnvVarNamesSLZ(serializers.Serializer):
             raise serializers.ValidationError(_("客户端证书和私钥需要同时填写"))
 
         custom = {k: v for k, v in attrs.items() if v}
+
+        merged = {**LEGACY_CREDENTIAL_KEYS, **custom}
+        if len(set(merged.values())) != len(merged):
+            raise serializers.ValidationError(_("环境变量名不能与其他证书配置项的默认名称相同"))
+
         service_name = self.context.get("service_name") or ""
         final_names = {
-            field: name if field in custom else f"{service_name}_{name}".upper()
-            for field, name in {**LEGACY_CREDENTIAL_KEYS, **custom}.items()
+            field: name if field in custom else f"{service_name}_{name}".upper() for field, name in merged.items()
         }
         if len(set(final_names.values())) != len(final_names):
             raise serializers.ValidationError(_("环境变量名不能重复"))

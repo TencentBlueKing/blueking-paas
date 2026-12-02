@@ -19,7 +19,7 @@
 
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, FrozenSet, Mapping, Optional
+from typing import Any, Mapping
 
 from paasng.accessories.services.utils import gen_addons_cert_mount_dir, gen_addons_cert_secret_name
 
@@ -29,9 +29,9 @@ CERT_KINDS = ("ca", "cert", "key")
 MOUNT_DIR_ENV_KEY = "mount_dir"
 
 # 历史默认的证书文件名, 即 k8s Secret 的 data key
-DEFAULT_FILE_NAMES: Dict[str, str] = {"ca": "ca.crt", "cert": "tls.crt", "key": "tls.key"}
-# 历史凭证 key, 会被 Service.format_credentials 追加 `{SERVICE_NAME}_` 前缀
-LEGACY_CREDENTIAL_KEYS: Dict[str, str] = {"ca": "ca", "cert": "cert", "key": "cert_key"}
+DEFAULT_FILE_NAMES: dict[str, str] = {"ca": "ca.crt", "cert": "tls.crt", "key": "tls.key"}
+# 历史凭证 key, 未自定义时会被追加 `{SERVICE_NAME}_` 前缀并转大写
+LEGACY_CREDENTIAL_KEYS: dict[str, str] = {"ca": "ca", "cert": "cert", "key": "cert_key"}
 
 
 def has_cert_contents(tls: Mapping[str, Any]) -> bool:
@@ -47,57 +47,105 @@ class TLSConfig:
     file_names: Mapping[str, str]
     env_var_names: Mapping[str, str]
     secret_name: str
-    # 不需要追加 `{SERVICE_NAME}_` 前缀的凭证 key
-    protected_keys: FrozenSet[str]
 
     @classmethod
     def build(
         cls,
-        service_config: Optional[Mapping[str, Any]],
+        service_config: Mapping[str, Any] | None,
         service_name: str,
-        provider_name: Optional[str] = None,
+        provider_name: str | None = None,
     ) -> "TLSConfig":
-        """解析增强服务的 TLS 挂载配置
+        """根据增强服务配置解析证书布局
 
         :param service_config: 增强服务 config, 可能包含 tls_config
-        :param service_name: 增强服务名称, 配置了 tls_config 时用于生成默认目录与 Secret 名
+        :param service_name: 增强服务名称, 用于生成默认目录、Secret 名与环境变量名前缀
         :param provider_name: provider 名称, 未配置 tls_config 时用于沿用历史目录与 Secret 名
         """
         raw = (service_config or {}).get("tls_config") or {}
         if not raw:
-            # 未配置 tls_config 的服务沿用历史行为
+            # 未配置 tls_config 的服务沿用历史目录与 Secret 名
             scope = provider_name or service_name
             return cls(
                 mount_dir=gen_addons_cert_mount_dir(scope),
                 file_names=dict(DEFAULT_FILE_NAMES),
-                env_var_names=dict(LEGACY_CREDENTIAL_KEYS),
+                env_var_names=cls.resolve_env_var_names(service_name, None),
                 secret_name=gen_addons_cert_secret_name(scope),
-                protected_keys=frozenset(),
             )
 
         configured_file_names = raw.get("file_names") or {}
-        custom_env_var_names = {k: v for k, v in (raw.get("env_var_names") or {}).items() if v}
+        file_names = {kind: configured_file_names.get(kind) or DEFAULT_FILE_NAMES[kind] for kind in CERT_KINDS}
 
-        # 服务名允许大写与下划线, 而 Secret 名同时作为挂载卷名, 必须满足 DNS-1123 label
-        safe_name = re.sub(r"[^a-z0-9]+", "-", service_name.lower()).strip("-") or "addons"
+        # Secret 名同时作为挂载卷名, 只接受小写字母、数字与 '-'
+        secret_name_part = re.sub(r"[^a-z0-9]+", "-", service_name.lower()).strip("-") or "addons"
 
         return cls(
             mount_dir=raw.get("mount_dir") or gen_addons_cert_mount_dir(service_name),
-            # 未配置的项继续使用默认文件名
-            file_names={kind: configured_file_names.get(kind) or DEFAULT_FILE_NAMES[kind] for kind in CERT_KINDS},
-            env_var_names={**LEGACY_CREDENTIAL_KEYS, **custom_env_var_names},
-            secret_name=gen_addons_cert_secret_name(safe_name),
-            # 只有显式配置的环境变量名才跳过 `{SERVICE_NAME}_` 前缀
-            protected_keys=frozenset(custom_env_var_names.values()),
+            file_names=file_names,
+            env_var_names=cls.resolve_env_var_names(service_name, raw.get("env_var_names")),
+            secret_name=gen_addons_cert_secret_name(secret_name_part),
         )
+
+    @classmethod
+    def resolve_env_var_names(cls, service_name: str, configured: Mapping[str, str] | None) -> dict[str, str]:
+        """解析最终注入的环境变量名
+
+        未自定义的名称按凭证 key 的历史规则追加 `{SERVICE_NAME}_` 前缀并转大写;
+        挂载目录的环境变量名缺省时不注入, 因此只有自定义时才出现.
+        校验方也复用这套规则, 保证判重与运行期注入的名称一致.
+        """
+        configured = {k: v for k, v in (configured or {}).items() if v}
+        env_var_names = {
+            kind: configured.get(kind) or f"{service_name}_{credential_key}".upper()
+            for kind, credential_key in LEGACY_CREDENTIAL_KEYS.items()
+        }
+        if dir_var_name := configured.get(MOUNT_DIR_ENV_KEY):
+            env_var_names[MOUNT_DIR_ENV_KEY] = dir_var_name
+        return env_var_names
+
+    def to_snapshot(self) -> dict[str, Any]:
+        """固化到实例 config 的布局快照, 服务后续改配置不影响已开通实例"""
+        return {
+            "mount_dir": self.mount_dir,
+            "file_names": dict(self.file_names),
+            "env_var_names": dict(self.env_var_names),
+            "secret_name": self.secret_name,
+        }
+
+    @classmethod
+    def from_snapshot(cls, snapshot: Mapping[str, Any]) -> "TLSConfig":
+        """从实例 config 的布局快照还原证书布局"""
+        return cls(
+            mount_dir=snapshot["mount_dir"],
+            file_names=dict(snapshot["file_names"]),
+            env_var_names=dict(snapshot["env_var_names"]),
+            secret_name=snapshot["secret_name"],
+        )
+
+    @classmethod
+    def resolve(
+        cls,
+        instance_config: Mapping[str, Any] | None,
+        service_config: Mapping[str, Any] | None,
+        service_name: str,
+        provider_name: str | None = None,
+    ) -> "TLSConfig":
+        """解析实例实际生效的证书布局, 已开通实例优先使用开通时的快照"""
+        if snapshot := (instance_config or {}).get("tls_layout"):
+            return cls.from_snapshot(snapshot)
+        return cls.build(service_config, service_name, provider_name)
+
+    @property
+    def env_var_keys(self) -> set[str]:
+        """这些环境变量名已是最终形态, 不能再被 Service.format_credentials 加前缀"""
+        return set(self.env_var_names.values())
 
     def cert_path(self, kind: str) -> str:
         """证书在应用容器内的绝对路径"""
         return f"{self.mount_dir}/{self.file_names[kind]}"
 
-    def build_env_vars(self, tls: Mapping[str, Any]) -> Dict[str, str]:
+    def build_env_vars(self, tls: Mapping[str, Any]) -> dict[str, str]:
         """生成写入应用环境变量的证书路径"""
-        env_vars: Dict[str, str] = {}
+        env_vars: dict[str, str] = {}
         if tls.get("ca"):
             env_vars[self.env_var_names["ca"]] = self.cert_path("ca")
         if tls.get("cert") and tls.get("key"):
@@ -109,9 +157,9 @@ class TLSConfig:
             env_vars[mount_dir_key] = self.mount_dir
         return env_vars
 
-    def build_secret_data(self, tls: Mapping[str, Any]) -> Dict[str, str]:
+    def build_secret_data(self, tls: Mapping[str, Any]) -> dict[str, str]:
         """生成 k8s Secret 的 data, key 为证书文件名"""
-        data: Dict[str, str] = {}
+        data: dict[str, str] = {}
         if tls.get("ca"):
             data[self.file_names["ca"]] = tls["ca"]
         if tls.get("cert") and tls.get("key"):
@@ -119,7 +167,7 @@ class TLSConfig:
             data[self.file_names["key"]] = tls["key"]
         return data
 
-    def as_dict(self) -> Dict[str, Any]:
+    def as_dict(self) -> dict[str, Any]:
         return {
             "mount_dir": self.mount_dir,
             "file_names": dict(self.file_names),
@@ -127,36 +175,3 @@ class TLSConfig:
             "cert_paths": {kind: self.cert_path(kind) for kind in CERT_KINDS},
             "secret_name": self.secret_name,
         }
-
-    def to_snapshot(self) -> Dict[str, Any]:
-        """固化到实例 config 的布局快照"""
-        return {
-            "mount_dir": self.mount_dir,
-            "file_names": dict(self.file_names),
-            "env_var_names": dict(self.env_var_names),
-            "secret_name": self.secret_name,
-            "protected_keys": sorted(self.protected_keys),
-        }
-
-    @classmethod
-    def from_snapshot(cls, snapshot: Mapping[str, Any]) -> "TLSConfig":
-        """从实例 config 的布局快照还原配置"""
-        return cls(
-            mount_dir=snapshot["mount_dir"],
-            file_names=dict(snapshot["file_names"]),
-            env_var_names=dict(snapshot["env_var_names"]),
-            secret_name=snapshot["secret_name"],
-            protected_keys=frozenset(snapshot.get("protected_keys") or ()),
-        )
-
-
-def resolve_tls_config(
-    instance_config: Optional[Mapping[str, Any]],
-    service_config: Optional[Mapping[str, Any]],
-    service_name: str,
-    provider_name: Optional[str] = None,
-) -> TLSConfig:
-    """解析实例实际生效的 TLS 挂载配置, 已开通实例优先使用开通时的快照"""
-    if snapshot := (instance_config or {}).get("tls_layout"):
-        return TLSConfig.from_snapshot(snapshot)
-    return TLSConfig.build(service_config, service_name, provider_name)

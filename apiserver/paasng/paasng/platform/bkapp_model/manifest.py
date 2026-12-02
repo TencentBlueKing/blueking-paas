@@ -61,7 +61,7 @@ from paasng.accessories.log.shim import get_log_collector_type
 from paasng.accessories.servicehub.manager import mixed_service_mgr
 from paasng.accessories.servicehub.sharing import ServiceSharingManager
 from paasng.accessories.servicehub.tls import list_provisioned_tls_enabled_rels
-from paasng.accessories.services.tls import resolve_tls_config
+from paasng.accessories.services.tls import TLSConfig
 from paasng.platform.applications.constants import AppFeatureFlag
 from paasng.platform.applications.models import ModuleEnvironment
 from paasng.platform.bkapp_model.constants import (
@@ -481,7 +481,7 @@ class MountsManifestConstructor(ManifestConstructor):
                 instance_config = svc_inst.config
                 service = rel.get_service()
                 # 挂载目录与 Secret 名由增强服务的 tls_config 决定
-                tls_config = resolve_tls_config(
+                tls_config = TLSConfig.resolve(
                     instance_config, service.config, service.name, instance_config.get("provider_name")
                 )
 

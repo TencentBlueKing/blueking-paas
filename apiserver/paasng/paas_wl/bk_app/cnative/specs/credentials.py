@@ -30,7 +30,7 @@ from paas_wl.workloads.images.models import AppUserCredential
 from paasng.accessories.servicehub.services import EngineAppInstanceRel
 from paasng.accessories.servicehub.tls import list_provisioned_tls_enabled_rels
 from paasng.accessories.services.models import PreCreatedInstance
-from paasng.accessories.services.tls import TLSConfig, resolve_tls_config
+from paasng.accessories.services.tls import TLSConfig
 from paasng.platform.applications.models import Application, ModuleEnvironment
 
 logger = logging.getLogger(__name__)
@@ -70,7 +70,7 @@ def get_addons_tls_config(rel: EngineAppInstanceRel) -> TLSConfig:
     """获取实例生效的 TLS 挂载配置, 已开通实例优先使用开通时的布局快照"""
     cfg = rel.get_instance().config
     service = rel.get_service()
-    return resolve_tls_config(cfg, service.config, service.name, cfg.get("provider_name"))
+    return TLSConfig.resolve(cfg, service.config, service.name, cfg.get("provider_name"))
 
 
 def get_tls_certs_from_addons_rel(rel: EngineAppInstanceRel) -> Dict[str, str] | None:

@@ -72,9 +72,9 @@ class ResourcePoolProvider(BaseProvider):
 
     @property
     def protected_keys(self) -> Set[str]:
-        """证书路径的环境变量名由增强服务配置决定, 因此不做 {SERVICE_NAME}_ 前缀改写"""
+        """证书路径的环境变量名已经是最终形态, 因此不做 {SERVICE_NAME}_ 前缀改写"""
         service = self.plan.service
-        return set(TLSConfig.build(service.config, service.name, service.provider_name).protected_keys)
+        return TLSConfig.build(service.config, service.name, service.provider_name).env_var_keys
 
     def create(self, params: Dict) -> InstanceData:
         with transaction.atomic():

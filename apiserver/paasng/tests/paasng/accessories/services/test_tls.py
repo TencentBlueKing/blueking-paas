@@ -15,7 +15,9 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-from paasng.accessories.services.tls import TLSConfig, resolve_tls_config
+import pytest
+
+from paasng.accessories.services.tls import TLSConfig
 
 # 达梦驱动要求自定义目录与文件名
 DM_TLS_CONFIG = {
@@ -34,26 +36,36 @@ class TestTLSConfigBuild:
         assert tls_config.file_names == {"ca": "ca.crt", "cert": "tls.crt", "key": "tls.key"}
 
     def test_full_custom(self):
+        """挂载目录与证书文件名完全自定义 (如达梦驱动的要求)"""
         tls_config = TLSConfig.build({"tls_config": DM_TLS_CONFIG}, "dm", provider_name="pool")
 
         assert tls_config.mount_dir == "/opt/dm-ssl"
         assert tls_config.file_names == DM_TLS_CONFIG["file_names"]
         assert tls_config.secret_name == "bkapp-addons-certs-dm"
 
-    def test_partial_file_names(self):
-        """只配置部分文件名时, 其余项继续使用默认值"""
-        tls_config = TLSConfig.build({"tls_config": {"file_names": {"ca": "custom-ca.crt"}}}, "dm")
-
-        assert tls_config.file_names == {"ca": "custom-ca.crt", "cert": "tls.crt", "key": "tls.key"}
-
-    def test_custom_mount_dir_default(self):
-        """配置了 tls_config 但未填 mount_dir 时按服务名生成, 避免本地增强服务互相覆盖"""
+    def test_partial_custom_fills_defaults(self):
+        """只配置部分项时, 其余项继续使用默认值, 目录按服务名生成避免互相覆盖"""
         tls_config = TLSConfig.build(
             {"tls_config": {"file_names": {"ca": "custom-ca.crt"}}}, "dm", provider_name="pool"
         )
 
+        assert tls_config.file_names == {"ca": "custom-ca.crt", "cert": "tls.crt", "key": "tls.key"}
         assert tls_config.mount_dir == "/opt/blueking/bkapp-addons-certs/dm"
         assert tls_config.secret_name == "bkapp-addons-certs-dm"
+
+    @pytest.mark.parametrize(
+        ("service_name", "expected"),
+        [
+            pytest.param("DM_DB", "bkapp-addons-certs-dm-db", id="uppercase_and_underscore"),
+            pytest.param("dm_db", "bkapp-addons-certs-dm-db", id="underscore"),
+            pytest.param("dmdb", "bkapp-addons-certs-dmdb", id="already_valid"),
+        ],
+    )
+    def test_secret_name_normalized_for_k8s(self, service_name, expected):
+        """服务名允许大写与下划线, 但 Secret 名同时作为挂载卷名, 需要规范化"""
+        tls_config = TLSConfig.build({"tls_config": DM_TLS_CONFIG}, service_name)
+
+        assert tls_config.secret_name == expected
 
 
 class TestTLSConfigMaterials:
@@ -62,16 +74,16 @@ class TestTLSConfigMaterials:
         tls_config = TLSConfig.build({"tls_config": DM_TLS_CONFIG}, "dm")
 
         assert tls_config.build_env_vars({"ca": "ca", "cert": "cert", "key": "key"}) == {
-            "ca": "/opt/dm-ssl/ca-cert.pem",
-            "cert": "/opt/dm-ssl/client-cert.pem",
-            "cert_key": "/opt/dm-ssl/client-key.pem",
+            "DM_CA": "/opt/dm-ssl/ca-cert.pem",
+            "DM_CERT": "/opt/dm-ssl/client-cert.pem",
+            "DM_CERT_KEY": "/opt/dm-ssl/client-key.pem",
         }
 
     def test_build_env_vars_ca_only(self):
         """单向认证只提供 ca 时, 只注入 ca 路径"""
         tls_config = TLSConfig.build({"tls_config": DM_TLS_CONFIG}, "dm")
 
-        assert tls_config.build_env_vars({"ca": "ca"}) == {"ca": "/opt/dm-ssl/ca-cert.pem"}
+        assert tls_config.build_env_vars({"ca": "ca"}) == {"DM_CA": "/opt/dm-ssl/ca-cert.pem"}
 
     def test_build_secret_data_uses_file_names(self):
         """Secret 的 data key 即证书文件名"""
@@ -90,15 +102,33 @@ class TestTLSConfigMaterials:
         assert tls_config.build_secret_data({"cert": "cert"}) == {}
 
     def test_legacy_materials(self):
-        """历史配置下凭证 key 与证书路径保持不变"""
+        """历史配置下证书路径与最终环境变量名保持不变"""
         tls_config = TLSConfig.build({"provider_name": "pool"}, "redis", provider_name="pool")
 
         assert tls_config.build_env_vars({"ca": "ca", "cert": "cert", "key": "key"}) == {
-            "ca": "/opt/blueking/bkapp-addons-certs/pool/ca.crt",
-            "cert": "/opt/blueking/bkapp-addons-certs/pool/tls.crt",
-            "cert_key": "/opt/blueking/bkapp-addons-certs/pool/tls.key",
+            "REDIS_CA": "/opt/blueking/bkapp-addons-certs/pool/ca.crt",
+            "REDIS_CERT": "/opt/blueking/bkapp-addons-certs/pool/tls.crt",
+            "REDIS_CERT_KEY": "/opt/blueking/bkapp-addons-certs/pool/tls.key",
         }
         assert tls_config.build_secret_data({"ca": "ca"}) == {"ca.crt": "ca"}
+
+    @pytest.mark.parametrize(
+        ("configured", "expected"),
+        [
+            pytest.param({}, {"ca": "DM_CA", "cert": "DM_CERT", "key": "DM_CERT_KEY"}, id="all_default"),
+            pytest.param(
+                {"ca": "DM_CA_CERT", "mount_dir": "DM_SSL_PATH"},
+                {"ca": "DM_CA_CERT", "cert": "DM_CERT", "key": "DM_CERT_KEY", "mount_dir": "DM_SSL_PATH"},
+                id="partial_custom",
+            ),
+        ],
+    )
+    def test_env_var_names_are_final(self, configured, expected):
+        """env_var_names 保存的是最终注入的名称, 接口展示与实际注入的 key 一致"""
+        tls_config = TLSConfig.build({"tls_config": {"mount_dir": "/opt/dm-ssl", "env_var_names": configured}}, "dm")
+
+        assert tls_config.env_var_names == expected
+        assert set(tls_config.as_dict()["env_var_names"].values()) == tls_config.env_var_keys
 
 
 class TestResolveTLSConfig:
@@ -111,7 +141,7 @@ class TestResolveTLSConfig:
 
         # 服务随后补配了完全不同的挂载目录
         changed_service_config = {"tls_config": {"mount_dir": "/opt/dm-ssl", "file_names": {"ca": "ca-cert.pem"}}}
-        resolved = resolve_tls_config(instance_config, changed_service_config, "redis", "pool")
+        resolved = TLSConfig.resolve(instance_config, changed_service_config, "redis", "pool")
 
         # 仍使用开通时的布局, 与凭证中的路径一致
         assert resolved.mount_dir == "/opt/blueking/bkapp-addons-certs/pool"

@@ -20,7 +20,7 @@
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
-from paasng.accessories.services.tls import DEFAULT_FILE_NAMES, LEGACY_CREDENTIAL_KEYS
+from paasng.accessories.services.tls import DEFAULT_FILE_NAMES, TLSConfig
 
 # 证书文件名会原样作为 k8s Secret 的 data key 下发
 FILE_NAME_REGEX = r"^[-._a-zA-Z0-9]{1,253}$"
@@ -62,17 +62,9 @@ class TLSEnvVarNamesSLZ(serializers.Serializer):
         if bool(attrs.get("cert")) != bool(attrs.get("key")):
             raise serializers.ValidationError(_("客户端证书和私钥需要同时填写"))
 
-        custom = {k: v for k, v in attrs.items() if v}
-
-        merged = {**LEGACY_CREDENTIAL_KEYS, **custom}
-        if len(set(merged.values())) != len(merged):
-            raise serializers.ValidationError(_("环境变量名不能与其他证书配置项的默认名称相同"))
-
         service_name = self.context.get("service_name") or ""
-        final_names = {
-            field: name if field in custom else f"{service_name}_{name}".upper() for field, name in merged.items()
-        }
-        if len(set(final_names.values())) != len(final_names):
+        env_var_names = TLSConfig.resolve_env_var_names(service_name, {k: v for k, v in attrs.items() if v})
+        if len(set(env_var_names.values())) != len(env_var_names):
             raise serializers.ValidationError(_("环境变量名不能重复"))
         return attrs
 

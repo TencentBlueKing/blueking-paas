@@ -146,12 +146,7 @@ class TLSConfig:
 
     def build_env_vars(self, tls: Mapping[str, Any]) -> dict[str, str]:
         """生成写入应用环境变量的证书路径"""
-        env_vars: dict[str, str] = {}
-        if tls.get("ca"):
-            env_vars[self.env_var_names["ca"]] = self.cert_path("ca")
-        if tls.get("cert") and tls.get("key"):
-            env_vars[self.env_var_names["cert"]] = self.cert_path("cert")
-            env_vars[self.env_var_names["key"]] = self.cert_path("key")
+        env_vars = {self.env_var_names[kind]: self.cert_path(kind) for kind in self._effective_kinds(tls)}
 
         # 只有确实下发了证书, 才注入挂载目录
         if env_vars and (mount_dir_key := self.env_var_names.get(MOUNT_DIR_ENV_KEY)):
@@ -160,19 +155,12 @@ class TLSConfig:
 
     def build_secret_data(self, tls: Mapping[str, Any]) -> dict[str, str]:
         """生成 k8s Secret 的 data, key 为证书文件名"""
-        data: dict[str, str] = {}
-        if tls.get("ca"):
-            data[self.file_names["ca"]] = tls["ca"]
-        if tls.get("cert") and tls.get("key"):
-            data[self.file_names["cert"]] = tls["cert"]
-            data[self.file_names["key"]] = tls["key"]
-        return data
+        return {self.file_names[kind]: tls[kind] for kind in self._effective_kinds(tls)}
 
     def as_dict(self) -> dict[str, Any]:
-        return {
-            "mount_dir": self.mount_dir,
-            "file_names": dict(self.file_names),
-            "env_var_names": dict(self.env_var_names),
-            "cert_paths": {kind: self.cert_path(kind) for kind in CERT_KINDS},
-            "secret_name": self.secret_name,
-        }
+        return {**self.to_snapshot(), "cert_paths": {kind: self.cert_path(kind) for kind in CERT_KINDS}}
+
+    def _effective_kinds(self, tls: Mapping[str, Any]) -> tuple[str, ...]:
+        if tls.get("cert") and tls.get("key"):
+            return ("ca", "cert", "key") if tls.get("ca") else ("cert", "key")
+        return ("ca",) if tls.get("ca") else ()

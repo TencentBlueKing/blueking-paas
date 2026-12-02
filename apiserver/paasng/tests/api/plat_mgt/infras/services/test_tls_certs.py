@@ -27,19 +27,9 @@ from rest_framework import status
 
 from paasng.accessories.services.models import Plan, PreCreatedInstance, Service, ServiceCategory
 from paasng.core.tenant.user import DEFAULT_TENANT_ID
+from tests.paasng.accessories.services.test_tls import DM_TLS_CONFIG
 
 pytestmark = pytest.mark.django_db
-
-DM_TLS_CONFIG = {
-    "mount_dir": "/opt/blueking/dm-ssl",
-    "file_names": {"ca": "ca-cert.pem", "cert": "client-cert.pem", "key": "client-key.pem"},
-    "env_var_names": {
-        "ca": "DM_CA_CERT",
-        "cert": "DM_CLIENT_CERT",
-        "key": "DM_CLIENT_KEY",
-        "mount_dir": "DM_SSL_PATH",
-    },
-}
 
 
 @pytest.fixture()
@@ -55,8 +45,9 @@ def service() -> Service:
 
 @pytest.fixture()
 def plan(service: Service) -> Plan:
-    """服务已配置自定义 TLS 布局的方案"""
-    service.config = {"provider_name": "pool", "tls": True, "tls_config": DM_TLS_CONFIG}
+    """服务已配置自定义 TLS 布局的方案, 挂载目录按平台管理侧的习惯放在 /opt/blueking 下"""
+    tls_config = {**DM_TLS_CONFIG, "mount_dir": "/opt/blueking/dm-ssl"}
+    service.config = {"provider_name": "pool", "tls": True, "tls_config": tls_config}
     service.save(update_fields=["config"])
     return G(Plan, name="default", service=service, config=json.dumps({}), tenant_id=DEFAULT_TENANT_ID)
 

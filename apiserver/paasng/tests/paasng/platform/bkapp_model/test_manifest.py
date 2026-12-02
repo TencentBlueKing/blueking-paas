@@ -78,6 +78,31 @@ from tests.utils.basic import generate_random_string
 pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
 
 
+@define
+class FakeSvcInstance:
+    """TLS 挂载测试用的增强服务实例替身"""
+
+    config: Dict[str, Any]
+
+
+@define
+class FakeService:
+    name: str
+    config: Dict
+
+
+@define
+class FakeSvcRelation:
+    instance: FakeSvcInstance
+    service: FakeService
+
+    def get_instance(self):
+        return self.instance
+
+    def get_service(self):
+        return self.service
+
+
 @pytest.fixture()
 def blank_resource() -> crd.BkAppResource:
     """A blank resource object."""
@@ -520,26 +545,6 @@ class TestMountsManifestConstructor:
         ]
 
     def test_tls_credentials(self, bk_module, blank_resource):
-        @define
-        class FakeSvcInstance:
-            config: Dict[str, str]
-
-        @define
-        class FakeService:
-            name: str
-            config: Dict
-
-        @define
-        class FakeSvcRelation:
-            instance: FakeSvcInstance
-            service: FakeService
-
-            def get_instance(self):
-                return self.instance
-
-            def get_service(self):
-                return self.service
-
         with mock.patch(
             "paasng.platform.bkapp_model.manifest.list_provisioned_tls_enabled_rels",
             new=lambda env: (
@@ -575,26 +580,6 @@ class TestMountsManifestConstructor:
 
     def test_tls_credentials_with_custom_layout(self, bk_module, blank_resource):
         """已开通实例按固化在快照里的布局挂载, 目录与 Secret 名都取自快照"""
-
-        @define
-        class FakeSvcInstance:
-            config: Dict[str, Any]
-
-        @define
-        class FakeService:
-            name: str
-            config: Dict
-
-        @define
-        class FakeSvcRelation:
-            instance: FakeSvcInstance
-            service: FakeService
-
-            def get_instance(self):
-                return self.instance
-
-            def get_service(self):
-                return self.service
 
         with mock.patch(
             "paasng.platform.bkapp_model.manifest.list_provisioned_tls_enabled_rels",

@@ -19,10 +19,11 @@ import pytest
 
 from paasng.accessories.services.tls import TLSConfig
 
-# 达梦驱动要求自定义目录与文件名
+# 达梦驱动要求自定义目录与文件名; servicehub 与 plat_mgt 的部署/接口测试共用同一份自定义布局
 DM_TLS_CONFIG = {
     "mount_dir": "/opt/dm-ssl",
     "file_names": {"ca": "ca-cert.pem", "cert": "client-cert.pem", "key": "client-key.pem"},
+    "env_var_names": {"ca": "DM_CA_CERT", "cert": "DM_CLIENT_CERT", "key": "DM_CLIENT_KEY"},
 }
 
 
@@ -74,16 +75,16 @@ class TestTLSConfigMaterials:
         tls_config = TLSConfig.build({"tls_config": DM_TLS_CONFIG}, "dm")
 
         assert tls_config.build_env_vars({"ca": "ca", "cert": "cert", "key": "key"}) == {
-            "DM_CA": "/opt/dm-ssl/ca-cert.pem",
-            "DM_CERT": "/opt/dm-ssl/client-cert.pem",
-            "DM_CERT_KEY": "/opt/dm-ssl/client-key.pem",
+            "DM_CA_CERT": "/opt/dm-ssl/ca-cert.pem",
+            "DM_CLIENT_CERT": "/opt/dm-ssl/client-cert.pem",
+            "DM_CLIENT_KEY": "/opt/dm-ssl/client-key.pem",
         }
 
     def test_build_env_vars_ca_only(self):
         """单向认证只提供 ca 时, 只注入 ca 路径"""
         tls_config = TLSConfig.build({"tls_config": DM_TLS_CONFIG}, "dm")
 
-        assert tls_config.build_env_vars({"ca": "ca"}) == {"DM_CA": "/opt/dm-ssl/ca-cert.pem"}
+        assert tls_config.build_env_vars({"ca": "ca"}) == {"DM_CA_CERT": "/opt/dm-ssl/ca-cert.pem"}
 
     def test_build_secret_data_uses_file_names(self):
         """Secret 的 data key 即证书文件名"""

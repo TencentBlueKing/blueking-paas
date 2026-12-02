@@ -28,14 +28,9 @@ from paasng.accessories.servicehub.services import EngineAppInstanceRel
 from paasng.accessories.servicehub.tls import get_tls_config
 from paasng.accessories.services.models import Plan, PreCreatedInstance, Service
 from paasng.accessories.services.tls import TLSConfig
+from tests.paasng.accessories.services.test_tls import DM_TLS_CONFIG
 
 pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
-
-DM_TLS_CONFIG = {
-    "mount_dir": "/opt/dm-ssl",
-    "file_names": {"ca": "ca-cert.pem", "cert": "client-cert.pem", "key": "client-key.pem"},
-    "env_var_names": {"ca": "DM_CA_CERT", "cert": "DM_CLIENT_CERT", "key": "DM_CLIENT_KEY"},
-}
 
 
 @dataclass

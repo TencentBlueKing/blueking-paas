@@ -123,16 +123,19 @@ class ServiceCreateSLZ(serializers.Serializer):
             _translated_field = to_translated_field(_field, language_code)
             data[_translated_field] = data.pop(_field, "")
 
-        # TLS 证书的挂载配置 (目录 / 文件名 / 环境变量名) 随服务配置保存
-        data.setdefault("config", {})
-        if (tls_config := data["config"].get("tls_config")) is not None:
-            if not isinstance(tls_config, dict):
-                raise ValidationError({"config": _("tls_config 必须是对象")})
-            slz = TLSConfigSLZ(data=tls_config, context={"service_name": data.get("name") or ""})
-            slz.is_valid(raise_exception=True)
-            data["config"]["tls_config"] = slz.validated_data
-
         return data
+
+    def validate_config(self, config: dict) -> dict:
+        """校验随服务配置保存的 TLS 证书挂载配置 (目录 / 文件名 / 环境变量名)"""
+        if (tls_config := config.get("tls_config")) is None:
+            return config
+        if not isinstance(tls_config, dict):
+            raise ValidationError(_("tls_config 必须是对象"))
+
+        slz = TLSConfigSLZ(data=tls_config, context={"service_name": self.initial_data.get("name") or ""})
+        if not slz.is_valid():
+            raise ValidationError({"tls_config": slz.errors})
+        return {**config, "tls_config": slz.validated_data}
 
     def validate(self, attrs):
         provider_name = attrs.get("provider_name")

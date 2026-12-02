@@ -20,18 +20,23 @@ from pytest_django.fixtures import SettingsWrapper
 
 from paas_wl.bk_app.cnative.specs.addresses import gen_domain_group_mapping_name
 from paas_wl.infras.resources.base.kres import KIngress
-from paas_wl.workloads.networking.ingress.constants import ANNOT_CONFIGURATION_SNIPPET
-from paas_wl.workloads.networking.ingress.models import TxtFile
+from paas_wl.workloads.networking.ingress.constants import (
+    ANNOT_CONFIGURATION_SNIPPET,
+    AppDomainSource,
+    AppSubpathSource,
+)
+from paas_wl.workloads.networking.ingress.models import AppDomain, AppSubpath, Domain, TxtFile
 from paas_wl.workloads.networking.ingress.txt_files.sync import (
     ANNOT_INGRESS_CLASS,
     LABEL_DOMAIN_GROUP_MAPPING,
     LABEL_TXT_FILE,
+    TxtFileHostNotServed,
     delete_txt_file_ingresses,
     get_served_hosts,
-    is_txt_files_supported,
     make_configuration_snippet,
     sync_txt_file_ingresses,
 )
+from tests.paas_wl.utils.release import create_release
 
 pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
 
@@ -46,9 +51,29 @@ def test_make_configuration_snippet():
     assert 'default_type "text/plain; charset=utf-8";' in snippet
 
 
-def test_is_txt_files_supported_when_disabled(settings: SettingsWrapper, bk_stag_env):
-    settings.ENABLE_DOMAIN_TXT_VERIFICATION = False
-    assert is_txt_files_supported(bk_stag_env) is False
+class TestGetServedHosts:
+    @pytest.fixture(autouse=True)
+    def _setup_addresses(self, bk_module, bk_stag_env, bk_stag_wl_app) -> None:
+        """Create the addresses of all kinds, only the sub-domains and the custom domain
+        owned from the root path can serve txt files.
+        """
+        for host in SUBDOMAINS:
+            AppDomain.objects.create(app=bk_stag_wl_app, host=host, source=AppDomainSource.AUTO_GEN)
+        AppDomain.objects.create(
+            app=bk_stag_wl_app, host="grpc.example.com", source=AppDomainSource.AUTO_GEN, protocol="grpc"
+        )
+        AppSubpath.objects.create(app=bk_stag_wl_app, subpath="/foo/", source=AppSubpathSource.DEFAULT)
+        for name, path_prefix in [(CUSTOM_DOMAIN, "/"), ("prefixed.example.com", "/foo/")]:
+            Domain.objects.create(
+                name=name, path_prefix=path_prefix, module_id=bk_module.id, environment_id=bk_stag_env.id
+            )
+
+    def test_not_running(self, bk_stag_env):
+        assert get_served_hosts(bk_stag_env) == []
+
+    def test_running(self, bk_user, bk_stag_env, bk_stag_wl_app):
+        create_release(bk_stag_wl_app, bk_user, failed=False)
+        assert get_served_hosts(bk_stag_env) == sorted([*SUBDOMAINS, CUSTOM_DOMAIN])
 
 
 @pytest.mark.auto_create_ns
@@ -108,9 +133,6 @@ class TestSyncTxtFileIngresses:
             routes.append((rule["host"], path["path"], annotations[ANNOT_INGRESS_CLASS], snippet_return))
         return sorted(routes)
 
-    def test_get_served_hosts(self, bk_stag_env):
-        assert get_served_hosts(bk_stag_env) == sorted([*SUBDOMAINS, CUSTOM_DOMAIN])
-
     def test_sync(self, kres, bk_stag_env, bk_stag_wl_app):
         env_id = bk_stag_env.id
         subdomain_file = TxtFile.objects.create(environment_id=env_id, host=SUBDOMAINS[0], path="/a.txt", content="v1")
@@ -147,3 +169,18 @@ class TestSyncTxtFileIngresses:
         settings.ENABLE_DOMAIN_TXT_VERIFICATION = False
         sync_txt_file_ingresses(bk_stag_env)
         assert self.list_txt_routes(kres, bk_stag_wl_app) == []
+
+    def test_saved_file_host_not_served(self, kres, bk_stag_env, bk_stag_wl_app):
+        txt_file = TxtFile.objects.create(
+            environment_id=bk_stag_env.id, host=SUBDOMAINS[0], path="/a.txt", content="v1"
+        )
+        sync_txt_file_ingresses(bk_stag_env, txt_file)
+        routes = self.list_txt_routes(kres, bk_stag_wl_app)
+
+        # Move the file to a host which the operator hasn't generated the Ingress for
+        txt_file.host = "new.example.com"
+        txt_file.save()
+        with pytest.raises(TxtFileHostNotServed):
+            sync_txt_file_ingresses(bk_stag_env, txt_file)
+        # Nothing is changed, so the cluster still matches the DB after the transaction is rolled back
+        assert self.list_txt_routes(kres, bk_stag_wl_app) == routes

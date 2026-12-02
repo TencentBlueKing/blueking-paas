@@ -29,14 +29,20 @@ from attrs import define
 from django.conf import settings
 
 from paas_wl.bk_app.cnative.specs.constants import BKAPP_NAME_ANNO_KEY
+from paas_wl.core.env import env_is_running
 from paas_wl.core.resource import generate_bkapp_name
 from paas_wl.infras.cluster.shim import EnvClusterService
 from paas_wl.infras.resources.base.base import EnhancedApiClient
 from paas_wl.infras.resources.base.kres import KIngress
 from paas_wl.infras.resources.utils.basic import get_client_by_app
-from paas_wl.workloads.networking.ingress.constants import ANNOT_CONFIGURATION_SNIPPET, ANNOT_SKIP_FILTER_CLB
+from paas_wl.workloads.networking.ingress.constants import (
+    ANNOT_CONFIGURATION_SNIPPET,
+    ANNOT_SKIP_FILTER_CLB,
+    AppDomainProtocol,
+    AppDomainSource,
+)
+from paas_wl.workloads.networking.ingress.models import AppDomain, TxtFile
 from paas_wl.workloads.networking.ingress.models import Domain as CustomDomain
-from paas_wl.workloads.networking.ingress.models import TxtFile
 from paasng.platform.applications.models import ModuleEnvironment
 
 logger = logging.getLogger(__name__)
@@ -62,17 +68,25 @@ class HostRoute:
     """
 
     ingress_class: str | None
-    ingress_class_name: str | None
     backend: dict
 
 
-def sync_txt_file_ingresses(env: ModuleEnvironment):
+class TxtFileHostNotServed(Exception):
+    """The host of the txt file isn't served by the operator's Ingresses, e.g. the operator
+    hasn't generated the Ingress of a newly added custom domain yet.
+    """
+
+
+def sync_txt_file_ingresses(env: ModuleEnvironment, saved_file: TxtFile | None = None):
     """Make the txt file Ingresses in the cluster match the txt files of the environment.
 
-    The files whose host isn't served by the operator's Ingresses any more are skipped, all
-    Ingresses are removed if the environment doesn't support txt files.
+    The files whose host isn't served by the operator's Ingresses (yet or any more) are skipped, all
+    Ingresses are removed if the feature is disabled.
+
+    :param saved_file: The file just created or updated, which must be mounted.
+    :raise TxtFileHostNotServed: When the host of `saved_file` isn't served, nothing is changed in the cluster.
     """
-    if not is_txt_files_supported(env):
+    if not settings.ENABLE_DOMAIN_TXT_VERIFICATION:
         delete_txt_file_ingresses(env)
         return
 
@@ -82,6 +96,9 @@ def sync_txt_file_ingresses(env: ModuleEnvironment):
     with get_client_by_app(wl_app) as client:
         kres = _make_kres(client)
         routes = _get_host_routes(kres, env)
+        if saved_file and saved_file.host not in routes:
+            raise TxtFileHostNotServed(saved_file.host)
+
         wanted: dict[str, dict] = {}
         for txt_file in TxtFile.objects.filter(environment_id=env.id):
             if route := routes.get(txt_file.host):
@@ -97,9 +114,19 @@ def sync_txt_file_ingresses(env: ModuleEnvironment):
 
 
 def get_served_hosts(env: ModuleEnvironment) -> list[str]:
-    """Get the hosts which the txt files can be served on, empty if the environment isn't deployed"""
-    with get_client_by_app(env.wl_app) as client:
-        return sorted(_get_host_routes(_make_kres(client), env))
+    """Get the hosts which the txt files can be served on, empty if the environment isn't running.
+
+    The hosts come from the same data as the operator's Ingresses (see `AddrResourceManager`): the
+    HTTP sub-domains and the custom domains owned from the root path.
+    """
+    if not env_is_running(env):
+        return []
+
+    subdomains = AppDomain.objects.filter(
+        app=env.wl_app, source=AppDomainSource.AUTO_GEN, protocol=AppDomainProtocol.HTTP
+    ).values_list("host", flat=True)
+    custom_domains = CustomDomain.objects.filter(environment_id=env.id, path_prefix="/").values_list("name", flat=True)
+    return sorted({*subdomains, *custom_domains})
 
 
 def delete_txt_file_ingresses(env: ModuleEnvironment):
@@ -136,25 +163,6 @@ def build_txt_file_ingress(bkapp_name: str, txt_file: TxtFile, route: HostRoute)
     if route.ingress_class:
         annotations[ANNOT_INGRESS_CLASS] = route.ingress_class
 
-    spec: dict = {
-        "rules": [
-            {
-                "host": txt_file.host,
-                "http": {
-                    "paths": [
-                        {
-                            "path": re.escape(txt_file.path) + "$",
-                            "pathType": "ImplementationSpecific",
-                            "backend": route.backend,
-                        }
-                    ]
-                },
-            }
-        ]
-    }
-    if route.ingress_class_name:
-        spec["ingressClassName"] = route.ingress_class_name
-
     return {
         "apiVersion": "networking.k8s.io/v1",
         "kind": "Ingress",
@@ -163,7 +171,22 @@ def build_txt_file_ingress(bkapp_name: str, txt_file: TxtFile, route: HostRoute)
             "labels": {BKAPP_NAME_ANNO_KEY: bkapp_name, LABEL_TXT_FILE: "true"},
             "annotations": annotations,
         },
-        "spec": spec,
+        "spec": {
+            "rules": [
+                {
+                    "host": txt_file.host,
+                    "http": {
+                        "paths": [
+                            {
+                                "path": re.escape(txt_file.path) + "$",
+                                "pathType": "ImplementationSpecific",
+                                "backend": route.backend,
+                            }
+                        ]
+                    },
+                }
+            ]
+        },
     }
 
 
@@ -202,9 +225,7 @@ def _get_host_routes(kres: KIngress, env: ModuleEnvironment) -> dict[str, HostRo
             for path in (rule.get("http") or {}).get("paths") or []:
                 if path.get("path") == OPERATOR_ROOT_LOCATION_PATH:
                     routes[rule["host"]] = HostRoute(
-                        ingress_class=annotations.get(ANNOT_INGRESS_CLASS),
-                        ingress_class_name=ingress["spec"].get("ingressClassName"),
-                        backend=path["backend"],
+                        ingress_class=annotations.get(ANNOT_INGRESS_CLASS), backend=path["backend"]
                     )
     return routes
 

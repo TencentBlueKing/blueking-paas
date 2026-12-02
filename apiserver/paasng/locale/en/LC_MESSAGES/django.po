@@ -5471,6 +5471,9 @@ msgstr "txt verification files are not supported in the current environment"
 msgid "txt 校验文件访问集群失败，请稍候重试"
 msgstr "Failed to access the cluster for txt verification files, please try again later"
 
+msgid "该域名尚未在集群中生效，请稍候重试"
+msgstr "The domain has not taken effect in the cluster yet, please try again later"
+
 #: paas_wl/workloads/networking/ingress/txt_files/serializers.py:36
 msgid "路径格式错误，仅支持根目录下的 .txt 文件，如 /verify.txt"
 msgstr "Invalid path, only .txt files under the root directory are supported, e.g. /verify.txt"

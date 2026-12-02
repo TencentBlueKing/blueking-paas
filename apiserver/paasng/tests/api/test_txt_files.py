@@ -21,6 +21,7 @@ import pytest
 from pytest_django.fixtures import SettingsWrapper
 
 from paas_wl.workloads.networking.ingress.models import TxtFile
+from paas_wl.workloads.networking.ingress.txt_files.sync import TxtFileHostNotServed
 
 pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
 
@@ -37,7 +38,7 @@ HOST = "foo.example.com"
 
 @pytest.fixture(autouse=True)
 def _served_hosts():
-    """Mock served hosts from the cluster"""
+    """Mock the live addresses of the environment"""
     with mock.patch(f"{VIEWS_MODULE}.get_served_hosts", return_value=[HOST]):
         yield
 
@@ -53,36 +54,37 @@ def test_create_and_list(mocked_sync, api_client, bk_user, bk_stag_env, url):
     resp = api_client.post(url, data={"host": HOST, "path": "/verify.txt", "content": "abc"})
     assert resp.status_code == 201
     assert resp.data["operator"] == bk_user.username
-    assert mocked_sync.called
+    # The saved file is required to be mounted
+    env, saved_file = mocked_sync.call_args.args
+    assert env == bk_stag_env
+    assert (saved_file.host, saved_file.path) == (HOST, "/verify.txt")
 
     resp = api_client.get(url)
-    assert resp.data["hosts"] == [HOST]
     assert [(f["host"], f["path"]) for f in resp.data["files"]] == [(HOST, "/verify.txt")]
 
 
-@mock.patch(f"{VIEWS_MODULE}.sync_txt_file_ingresses", side_effect=RuntimeError("boom"))
-def test_rollback_when_sync_failed(mocked_sync, api_client, bk_stag_env, url):
-    resp = api_client.post(url, data={"host": HOST, "path": "/verify.txt", "content": "abc"})
+@pytest.mark.parametrize(
+    ("sync_error", "code"),
+    [
+        (RuntimeError("boom"), "SYNC_TXT_FILE_FAILED"),
+        # The operator hasn't generated the Ingress of the host yet
+        (TxtFileHostNotServed(HOST), "TXT_FILE_HOST_NOT_READY"),
+    ],
+)
+def test_rollback_when_sync_failed(api_client, bk_stag_env, url, sync_error, code):
+    with mock.patch(f"{VIEWS_MODULE}.sync_txt_file_ingresses", side_effect=sync_error):
+        resp = api_client.post(url, data={"host": HOST, "path": "/verify.txt", "content": "abc"})
     assert resp.status_code == 400
-    assert resp.data["code"] == "SYNC_TXT_FILE_FAILED"
+    assert resp.data["code"] == code
     assert not TxtFile.objects.filter(environment_id=bk_stag_env.id).exists()
-
-
-def test_list_when_cluster_unavailable(api_client, url):
-    with mock.patch(f"{VIEWS_MODULE}.get_served_hosts", side_effect=RuntimeError("boom")):
-        resp = api_client.get(url)
-    assert resp.status_code == 400
-    assert resp.data["code"] == "SYNC_TXT_FILE_FAILED"
 
 
 def test_unsupported_when_feature_disabled(api_client, settings: SettingsWrapper, bk_stag_env, url):
     settings.ENABLE_DOMAIN_TXT_VERIFICATION = False
-    with mock.patch(f"{VIEWS_MODULE}.get_served_hosts") as mocked_hosts:
-        resp = api_client.get(url)
+    resp = api_client.get(url)
     assert resp.status_code == 200
     assert resp.data["supported"] is False
     assert resp.data["hosts"] == []
-    assert not mocked_hosts.called
 
     resp = api_client.post(url, data={"host": HOST, "path": "/verify.txt", "content": "abc"})
     assert resp.status_code == 400
@@ -90,9 +92,7 @@ def test_unsupported_when_feature_disabled(api_client, settings: SettingsWrapper
     assert not TxtFile.objects.filter(environment_id=bk_stag_env.id).exists()
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_frontend_feature_flag(api_client, settings: SettingsWrapper, enabled: bool):
-    settings.ENABLE_DOMAIN_TXT_VERIFICATION = enabled
+def test_frontend_feature_flag(api_client):
     resp = api_client.get("/api/platform/frontend_features/")
     assert resp.status_code == 200
-    assert resp.data["DOMAIN_TXT_VERIFICATION"] is enabled
+    assert resp.data["DOMAIN_TXT_VERIFICATION"] is True

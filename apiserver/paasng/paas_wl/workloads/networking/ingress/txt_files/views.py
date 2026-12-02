@@ -16,7 +16,6 @@
 # to the current version of the project delivered to anyone in the future.
 
 import logging
-from collections.abc import Callable
 
 from django.db import transaction
 from django.shortcuts import get_object_or_404
@@ -29,6 +28,7 @@ from rest_framework.viewsets import GenericViewSet
 from paas_wl.workloads.networking.ingress.models import TxtFile
 from paas_wl.workloads.networking.ingress.txt_files.serializers import TxtFileListSLZ, TxtFileSLZ
 from paas_wl.workloads.networking.ingress.txt_files.sync import (
+    TxtFileHostNotServed,
     get_served_hosts,
     is_txt_files_supported,
     sync_txt_file_ingresses,
@@ -58,7 +58,7 @@ class TxtFilesViewSet(GenericViewSet, ApplicationCodeInPathMixin):
         supported = is_txt_files_supported(env)
         data = {
             "supported": supported,
-            "hosts": self._call_cluster(get_served_hosts, env) if supported else [],
+            "hosts": get_served_hosts(env) if supported else [],
             "files": TxtFile.objects.filter(environment_id=env.id).order_by("id"),
         }
         return Response(TxtFileListSLZ(data).data)
@@ -68,14 +68,12 @@ class TxtFilesViewSet(GenericViewSet, ApplicationCodeInPathMixin):
         """新建 txt 校验文件，保存后立即生效"""
         env = self._get_env()
         self._ensure_supported(env)
-        slz = TxtFileSLZ(
-            data=request.data, context={"env": env, "served_hosts": self._call_cluster(get_served_hosts, env)}
-        )
+        slz = TxtFileSLZ(data=request.data, context={"env": env, "served_hosts": get_served_hosts(env)})
         slz.is_valid(raise_exception=True)
 
         with transaction.atomic(using="workloads"):
             txt_file = slz.save(environment_id=env.id, tenant_id=env.application.tenant_id, operator=request.user.pk)
-            self._call_cluster(sync_txt_file_ingresses, env)
+            self._sync_ingresses(env, txt_file)
 
         data = TxtFileSLZ(txt_file).data
         self._add_audit_record(request, env, OperationEnum.CREATE, txt_file, data_after=data)
@@ -88,16 +86,12 @@ class TxtFilesViewSet(GenericViewSet, ApplicationCodeInPathMixin):
         self._ensure_supported(env)
         txt_file = get_object_or_404(TxtFile, environment_id=env.id, pk=id)
         data_before = TxtFileSLZ(txt_file).data
-        slz = TxtFileSLZ(
-            txt_file,
-            data=request.data,
-            context={"env": env, "served_hosts": self._call_cluster(get_served_hosts, env)},
-        )
+        slz = TxtFileSLZ(txt_file, data=request.data, context={"env": env, "served_hosts": get_served_hosts(env)})
         slz.is_valid(raise_exception=True)
 
         with transaction.atomic(using="workloads"):
             txt_file = slz.save(operator=request.user.pk)
-            self._call_cluster(sync_txt_file_ingresses, env)
+            self._sync_ingresses(env, txt_file)
 
         data = TxtFileSLZ(txt_file).data
         self._add_audit_record(request, env, OperationEnum.MODIFY, txt_file, data_before=data_before, data_after=data)
@@ -112,7 +106,7 @@ class TxtFilesViewSet(GenericViewSet, ApplicationCodeInPathMixin):
 
         with transaction.atomic(using="workloads"):
             txt_file.delete()
-            self._call_cluster(sync_txt_file_ingresses, env)
+            self._sync_ingresses(env)
 
         self._add_audit_record(request, env, OperationEnum.DELETE, txt_file, data_before=data_before)
         return Response(status=status.HTTP_204_NO_CONTENT)
@@ -128,12 +122,14 @@ class TxtFilesViewSet(GenericViewSet, ApplicationCodeInPathMixin):
             raise error_codes.TXT_FILE_UNSUPPORTED_IN_ENV
 
     @staticmethod
-    def _call_cluster(func: Callable, env: ModuleEnvironment):
-        """Call the function which accesses the cluster, wrap the error for the users"""
+    def _sync_ingresses(env: ModuleEnvironment, saved_file: TxtFile | None = None):
+        """Sync the txt file Ingresses of the environment to the cluster, wrap the errors for the users"""
         try:
-            return func(env)
+            sync_txt_file_ingresses(env, saved_file)
+        except TxtFileHostNotServed:
+            raise error_codes.TXT_FILE_HOST_NOT_READY
         except Exception:
-            logger.exception("Failed to access the cluster for txt files of env %s", env)
+            logger.exception("Failed to sync the txt file ingresses of env %s", env)
             raise error_codes.SYNC_TXT_FILE_FAILED
 
     @staticmethod

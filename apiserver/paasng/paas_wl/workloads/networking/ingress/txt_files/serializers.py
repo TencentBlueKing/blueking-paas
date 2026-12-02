@@ -39,13 +39,14 @@ class TxtFileSLZ(serializers.ModelSerializer):
         error_messages={"invalid": _("路径格式错误，仅支持根目录下的 .txt 文件，如 /verify.txt")},
     )
     content = serializers.CharField(trim_whitespace=False, help_text="文件内容，原样返回")
-    remark = serializers.CharField(max_length=128, allow_blank=True, default="")
+    remark = serializers.CharField(max_length=128, allow_blank=True, default="", help_text="备注，仅用于展示")
     operator = serializers.SerializerMethodField(help_text="最近一次修改的操作人")
 
     class Meta:
         model = TxtFile
         fields = ["id", "host", "path", "content", "remark", "operator", "updated"]
         read_only_fields = ["id", "updated"]
+        extra_kwargs = {"id": {"help_text": "文件 ID"}, "updated": {"help_text": "最近一次修改的时间"}}
         # Uniqueness is validated in `validate` with a friendlier message
         validators: list = []
 
@@ -85,5 +86,8 @@ class TxtFileListSLZ(serializers.Serializer):
     supported = serializers.BooleanField(
         help_text="是否开启 txt 校验文件，且环境可能有可用的域名（子域名或根路径的独立域名）"
     )
-    hosts = serializers.ListField(child=serializers.CharField(), help_text="当前可配置的域名，环境未部署时为空")
-    files = TxtFileSLZ(many=True)
+    hosts = serializers.ListField(
+        child=serializers.CharField(),
+        help_text="当前可配置的域名，即环境已生效的子域名和路径为 / 的独立域名，环境未部署时为空",
+    )
+    files = TxtFileSLZ(many=True, help_text="环境已配置的 txt 校验文件")

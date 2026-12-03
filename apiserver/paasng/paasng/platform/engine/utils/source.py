@@ -56,6 +56,9 @@ from paasng.utils.file import validate_source_dir_str
 from paasng.utils.validators import PROC_TYPE_MAX_LENGTH, PROC_TYPE_PATTERN
 
 logger = logging.getLogger(__name__)
+
+# go.mod 只需读 module 声明 (必在文件头部), 限制读取字节数以防异常大文件占满内存
+_GO_MODULE_HEAD_LIMIT = 8 * 1024
 TypeProcesses = Dict[str, ProcessTmpl]
 
 
@@ -344,8 +347,13 @@ def read_go_module_path(source_dir: Path | str) -> str | None:
     :return: module 名; 不是 Go 应用或无法解析时返回 None
     """
     gomod = Path(source_dir) / "go.mod"
+    if not gomod.is_file() or gomod.is_symlink():
+        return None
+
     try:
-        content = gomod.read_text(encoding="utf-8", errors="ignore")
+        with gomod.open("rb") as f:
+            head = f.read(_GO_MODULE_HEAD_LIMIT)
+        content = head.decode("utf-8", errors="ignore")
     except OSError:
         return None
 

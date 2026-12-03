@@ -153,7 +153,7 @@ def set_distributors(plugin_app: Application, distributors: Collection[BkPluginD
         except PluginApiGatewayServiceError as e:
             raise RuntimeError(f"grant permissions error on {distributor}, detail: {e}")
 
-    # Perform grant, handle removed distributors
+    # Perform revoke, handle removed distributors
     for distributor in to_removed:
         try:
             logger.info("Revoking permissions on distributer: %s, plugin: %s", distributor, plugin_app)
@@ -163,6 +163,79 @@ def set_distributors(plugin_app: Application, distributors: Collection[BkPluginD
 
     # Modify records in database only when all previous actions finished
     plugin_app.distributors.set(distributors)
+
+
+def set_distributors_atomically(plugin_app: Application, distributors: Collection[BkPluginDistributor]):
+    """Set a plugin's distributors, this operation will update the related API Gateway permissions
+
+    Unlike `set_distributors` (fail-fast on error), gateway changes are
+    compensated on failure here, because gateway calls cannot join the
+    caller's DB transaction.
+
+    :raises: RuntimeError when operation fail to proceed
+    """
+    # Grant permissions: Check if plugin has related API Gateway resource first
+    profile = plugin_app.bk_plugin_profile
+    if not profile.is_synced:
+        logger.info("Syncing api-gw resource for %s, triggered by setting distributor.", plugin_app)
+        safe_sync_apigw(plugin_app)
+
+    # Sync API Gateway resource on demand
+    if not profile.api_gw_id:
+        logger.error(
+            'Unable to set distributor for "%s", no related API Gateway resource can be found', plugin_app.code
+        )
+        raise RuntimeError("no related API Gateway resource")
+
+    old_distributors = set(plugin_app.distributors.all())
+    distributors_set = set(distributors)
+    to_added, to_removed = distributors_set - old_distributors, old_distributors - distributors_set
+
+    # Perform grant, handle added distributors
+    gw_service = PluginDefaultAPIGateway(plugin_app)
+    granted: List[BkPluginDistributor] = []
+    revoked: List[BkPluginDistributor] = []
+    try:
+        for distributor in to_added:
+            logger.info("Granting permissions on distributer: %s, plugin: %s", distributor, plugin_app)
+            gw_service.grant(distributor)
+            granted.append(distributor)
+
+        for distributor in to_removed:
+            logger.info("Revoking permissions on distributer: %s, plugin: %s", distributor, plugin_app)
+            gw_service.revoke(distributor)
+            revoked.append(distributor)
+    except PluginApiGatewayServiceError as e:
+        logger.exception("Unable to set distributors for %s, compensating gateway operations", plugin_app)
+        _compensate_gateway_changes(gw_service, granted, revoked)
+        raise RuntimeError(f"set distributors error on {plugin_app.code}, detail: {e}")
+
+    # Modify records in database only when all previous actions finished
+    plugin_app.distributors.set(distributors)
+
+
+def _compensate_gateway_changes(
+    gw_service: "PluginDefaultAPIGateway",
+    granted: List[BkPluginDistributor],
+    revoked: List[BkPluginDistributor],
+):
+    """Revert executed gateway changes; only gateway side, DB is rolled back by the caller."""
+    for distributor in granted:
+        try:
+            gw_service.revoke(distributor)
+        except PluginApiGatewayServiceError:
+            logger.exception(
+                "Compensation failed: unable to revoke distributor %s, gateway permission may be inconsistent",
+                distributor.code_name,
+            )
+    for distributor in revoked:
+        try:
+            gw_service.grant(distributor)
+        except PluginApiGatewayServiceError:
+            logger.exception(
+                "Compensation failed: unable to re-grant distributor %s, gateway permission may be inconsistent",
+                distributor.code_name,
+            )
 
 
 def _handle_distributor_operation(

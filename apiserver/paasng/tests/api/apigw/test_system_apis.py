@@ -30,8 +30,7 @@ from paas_wl.infras.cluster.models import Cluster
 from paasng.accessories.servicehub.constants import Category
 from paasng.accessories.servicehub.manager import ServiceObjNotFound
 from paasng.accessories.services.models import Plan, Service, ServiceCategory
-
-# 添加以下导入
+from paasng.bk_plugins.bk_plugins.exceptions import PluginApiGatewayServiceError
 from paasng.bk_plugins.bk_plugins.models import BkPluginDistributor
 from paasng.core.tenant.user import DEFAULT_TENANT_ID
 from paasng.plat_admin.system.applications import (
@@ -382,6 +381,118 @@ def fake_good_client():
     fake_client.revoke_permissions.return_value = empty_payload
     fake_client.update_gateway_status.return_value = empty_payload
     return fake_client
+
+
+class TestSysBkPluginProfileUpdate:
+    """测试应用态接口特有的行为"""
+
+    @pytest.fixture
+    def distributor_a(self):
+        return BkPluginDistributor.objects.create(name="dis_a", code_name="dis_a", bk_app_code="dis_a")
+
+    @pytest.fixture
+    def distributor_b(self):
+        return BkPluginDistributor.objects.create(name="dis_b", code_name="dis_b", bk_app_code="dis_b")
+
+    @pytest.fixture
+    def _stubbed_gateway(self):
+        """替换网关服务, 使 grant/revoke 不发起真实的外部调用"""
+        with patch("paasng.bk_plugins.bk_plugins.apigw.PluginDefaultAPIGateway") as mock_gw_cls:
+            gw_instance = mock_gw_cls.return_value
+            gw_instance.sync.return_value = 1
+            gw_instance.gw_name = "bp-mocked"
+            gw_instance.grant.side_effect = gw_instance.plugin_app.distributors.add
+            gw_instance.revoke.side_effect = gw_instance.plugin_app.distributors.remove
+            yield mock_gw_cls
+
+    @pytest.fixture
+    def profile_app(self, bk_plugin_app, distributor_a):
+        """AIDEV 可管理的 AI Agent 插件应用, 已授权 distributor_a 且档案有初始值"""
+        bk_plugin_app.is_ai_agent_app = True
+        bk_plugin_app.save(update_fields=["is_ai_agent_app"])
+        bk_plugin_app.distributors.add(distributor_a)
+        profile = bk_plugin_app.bk_plugin_profile
+        profile.introduction = "old intro"
+        profile.contact = "old_user"
+        profile.save()
+        return bk_plugin_app
+
+    def _url(self, code: str) -> str:
+        return reverse("sys.api.bk_plugins.profile.update", kwargs={"code": code})
+
+    @pytest.mark.usefixtures("_stubbed_gateway")
+    def test_patch_updates_profile_and_replaces_distributors(self, profile_app, sys_aidev_api_client, distributor_b):
+        """一次请求同时更新档案与使用方, 全部生效"""
+        resp = sys_aidev_api_client.patch(
+            self._url(profile_app.code),
+            data={"introduction": "new intro", "tag": None, "distributors": [distributor_b.code_name]},
+            format="json",
+        )
+
+        assert resp.status_code == 200
+        profile = profile_app.bk_plugin_profile
+        profile.refresh_from_db()
+        assert profile.introduction == "new intro"
+        assert list(profile_app.distributors.values_list("code_name", flat=True)) == ["dis_b"]
+
+    def test_non_aidev_client_denied(self, profile_app, sys_api_client):
+        """持有 MANAGE_APPLICATIONS 的 BASIC_MAINTAINER 也被拒 (AC-S01);
+        各角色的动作权限矩阵见 test_roles.py, 这里只验证视图挡住非 AIDEV 请求"""
+        resp = sys_api_client.patch(self._url(profile_app.code), data={"introduction": "hacked"}, format="json")
+        assert resp.status_code == 403
+
+    def test_non_ai_agent_app_rejected(self, bk_app, sys_aidev_api_client):
+        """AIDEV 不能操作非 AI Agent 插件应用 (AC-012)"""
+        resp = sys_aidev_api_client.patch(self._url(bk_app.code), data={"introduction": "x"}, format="json")
+        assert resp.status_code == 403
+
+    def test_atomic_when_distributor_grant_fails(self, profile_app, sys_aidev_api_client):
+        """grant 失败: 档案与授权均保持调用前值 (AC-010/011), 无补偿调用"""
+        with patch("paasng.bk_plugins.bk_plugins.apigw.PluginDefaultAPIGateway") as mock_gw_cls:
+            mock_gw_cls.return_value.grant.side_effect = PluginApiGatewayServiceError("grant failed")
+            resp = sys_aidev_api_client.patch(
+                self._url(profile_app.code),
+                data={"introduction": "should-not-persist", "distributors": ["dis_b"]},
+                format="json",
+            )
+
+        assert resp.status_code != 200
+        profile = profile_app.bk_plugin_profile
+        profile.refresh_from_db()
+        assert profile.introduction == "old intro"
+        assert list(profile_app.distributors.values_list("code_name", flat=True)) == ["dis_a"]
+        # grant 第一步就失败, 无已成功操作, 不应产生补偿 revoke
+        mock_gw_cls.return_value.revoke.assert_not_called()
+
+    def test_compensate_granted_distributor_on_later_failure(self, profile_app, sys_aidev_api_client, distributor_b):
+        """grant dis_b 成功后 revoke dis_a 失败, 补偿撤销已成功的 grant (AC-011)"""
+        calls = []
+
+        def grant_side_effect(distributor):
+            calls.append(("grant", distributor.code_name))
+
+        def revoke_side_effect(distributor):
+            calls.append(("revoke", distributor.code_name))
+            raise PluginApiGatewayServiceError("revoke failed")
+
+        with patch("paasng.bk_plugins.bk_plugins.apigw.PluginDefaultAPIGateway") as mock_gw_cls:
+            gw_instance = mock_gw_cls.return_value
+            gw_instance.sync.return_value = 1
+            gw_instance.gw_name = "bp-mocked"
+            gw_instance.grant.side_effect = grant_side_effect
+            gw_instance.revoke.side_effect = revoke_side_effect
+
+            resp = sys_aidev_api_client.patch(
+                self._url(profile_app.code),
+                data={"distributors": [distributor_b.code_name]},
+                format="json",
+            )
+
+        assert resp.status_code != 200
+        assert ("grant", "dis_b") in calls
+        assert ("revoke", "dis_a") in calls
+        compensated = [call.args[0].code_name for call in gw_instance.revoke.call_args_list[1:]]
+        assert compensated == ["dis_b"]
 
 
 class TestSysBkPluginAIGrantedDistributors:

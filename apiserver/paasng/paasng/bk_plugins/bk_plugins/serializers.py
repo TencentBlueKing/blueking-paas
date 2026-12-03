@@ -128,6 +128,29 @@ class BkPluginProfileSLZ(serializers.ModelSerializer):
         ]
 
 
+class SysUpdateBkPluginProfileSLZ(serializers.ModelSerializer):
+    """应用态编辑插件档案的 serializer, 支持部分更新语义"""
+
+    distributors = serializers.SlugRelatedField(
+        help_text="插件使用方列表",
+        slug_field="code_name",
+        queryset=BkPluginDistributor.objects.all(),
+        many=True,
+        write_only=True,
+        required=False,
+        allow_empty=True,
+    )
+
+    class Meta:
+        model = BkPluginProfile
+        fields = ["introduction", "contact", "tag", "distributors"]
+
+    def validate(self, attrs):
+        if not attrs:
+            raise ValidationError("请求体中至少需要携带 introduction / contact / tag / distributors 中的一个字段")
+        return attrs
+
+
 class BkPluginDetailedSLZ(serializers.Serializer):
     """Serializer for detailed bk_plugin object, with extra deployed statuses"""
 

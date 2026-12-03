@@ -156,10 +156,21 @@ class TestBuildVersionEnvVars:
         assert "/pkg/version.AppVersion" not in env_vars["GO_LINKER_VALUE"]
 
     def test_not_given_to_runtime(self, build_proc):
-        """不得出现在内置环境变量里，否则会被注入应用运行时"""
+        """GO_LINKER_* 只进构建 metadata.extra_envs, 不得进入运行时环境变量构造"""
         from paasng.platform.applications.models import ModuleEnvironment
         from paasng.platform.engine.configurations.config_var import get_builtin_env_variables
 
+        # 构建侧: 经 generate_build_version_env_vars 注入 metadata.extra_envs
+        module_path = "example.com/runtimecheck"
+        version_env_vars = generate_build_version_env_vars(
+            VersionInfo(revision="abc", version_name="main", version_type="branch"), build_proc.created, module_path
+        )
+        metadata = BuildMetadata(image="", extra_envs=version_env_vars)
+        build_env_vars: Dict[str, str] = {}
+        update_env_vars_with_metadata(build_env_vars, metadata)
+        assert module_path in build_env_vars["GO_LINKER_SYMBOL"]
+
+        # 运行侧: 内置运行时环境变量构造不含这两个 key
         env = ModuleEnvironment.objects.get(engine_app_id=build_proc.app.uuid)
         builtin = get_builtin_env_variables(env.get_engine_app()).kv_map
 

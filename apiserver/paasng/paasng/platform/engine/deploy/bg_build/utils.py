@@ -90,9 +90,9 @@ def generate_build_version_env_vars(
     if not module_path:
         return {}
 
-    # 构建时间用不含空格的 RFC3339：该值会拼进 -ldflags，而它按空格分词；
-    build_time = dj_timezone.localtime(created).strftime("%Y-%m-%dT%H:%M:%S%z") if created else ""
-    # 框架约定：这三个变量位于 <module>/pkg/version 包
+    # 构建时间用不含空格的 RFC3339: 该值会拼进 -ldflags, 而它按空格分词
+    build_time = dj_timezone.localtime(created).strftime("%Y-%m-%dT%H:%M:%S%z")
+    # 框架 (blueapps-go) 约定：版本变量位于 <module>/pkg/version 包
     pkg = f"{module_path}/pkg/version"
     pairs = [
         (f"{pkg}.{name}", str(value))

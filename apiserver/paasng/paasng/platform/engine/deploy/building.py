@@ -323,11 +323,16 @@ class ApplicationBuilder(BaseBuilder):
         )
 
         # 固化构建版本信息进 Go 二进制 (符号路径由应用的 module 名拼出, 非 Go 应用自动跳过)
-        extra_envs.update(
-            generate_build_version_env_vars(
-                version_info=self.version_info, created=build_process.created, module_path=self.go_module_path
-            )
+        # 平台注入优先: 应用配置了同名环境变量时会被覆盖
+        version_env_vars = generate_build_version_env_vars(
+            version_info=self.version_info, created=build_process.created, module_path=self.go_module_path
         )
+        overridden = set(version_env_vars) & set(extra_envs)
+        if overridden:
+            logger.warning(
+                "platform-injected env vars override user-configured ones: %s", ", ".join(sorted(overridden))
+            )
+        extra_envs.update(version_env_vars)
 
         # Start the background build process
         build_metadata = BuildMetadata(

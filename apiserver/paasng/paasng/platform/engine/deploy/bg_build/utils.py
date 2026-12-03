@@ -93,16 +93,18 @@ def generate_build_version_env_vars(
     build_time = dj_timezone.localtime(created).strftime("%Y-%m-%dT%H:%M:%S%z")
     # 框架 (blueapps-go) 约定: 版本变量位于 <module>/pkg/version 包
     pkg = f"{module_path}/pkg/version"
-    pairs = [
-        (f"{pkg}.{name}", str(value))
-        for name, value in [
-            ("AppVersion", version_info.version_name),
-            ("GitCommit", version_info.revision),
-            ("BuildTime", build_time),
-        ]
-        # 空白字符会被 -ldflags 拆词, 导致构建失败; 跳过该条, 应用照常构建
-        if value and not re.search(r"\s", str(value))
-    ]
+    pairs = []
+    for name, raw_value in [
+        ("AppVersion", version_info.version_name),
+        ("GitCommit", version_info.revision),
+        ("BuildTime", build_time),
+    ]:
+        value = str(raw_value)
+        # 空白字符会被 -ldflags 拆词, 导致构建失败; 跳过该条, 应用照常构建.
+        if not value or re.search(r"\s", value):
+            logger.info("version env var %s skipped: value is empty or contains whitespace", name)
+            continue
+        pairs.append((f"{pkg}.{name}", value))
     if not pairs:
         return {}
 

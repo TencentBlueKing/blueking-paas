@@ -16,6 +16,7 @@
 # to the current version of the project delivered to anyone in the future.
 
 import json
+from http import HTTPStatus
 from io import StringIO
 from pathlib import Path
 from typing import Dict, List
@@ -28,7 +29,7 @@ from django.core.management.base import CommandError
 from paasng.infras.iam import utils
 from paasng.infras.iam.base.dto import UserGroup
 from paasng.infras.iam.constants import APP_DEFAULT_ROLES
-from paasng.infras.iam.exceptions import BKIAMApiError
+from paasng.infras.iam.exceptions import BKIAMApiHTTPError
 from paasng.infras.iam.members.models import ApplicationGradeManager, ApplicationUserGroup
 from paasng.platform.applications.constants import ApplicationRole
 from paasng.platform.applications.models import Application
@@ -53,6 +54,14 @@ V3_MEMBERS = {
     ApplicationRole.DEVELOPER: ["dev1", "dev2"],
     ApplicationRole.OPERATOR: ["ops1"],
 }
+
+
+def _missing_members_error(usernames: List[str]) -> BKIAMApiHTTPError:
+    """V4 对不存在的用户返回 400 INVALID_REQUEST，并整批拒绝"""
+    return BKIAMApiHTTPError(
+        f"request bkiam api failed, detail: INVALID_REQUEST: some users or departments not found {usernames}",
+        status_code=HTTPStatus.BAD_REQUEST,
+    )
 
 
 def _create_app_with_v3_perm(settings) -> Application:
@@ -288,10 +297,8 @@ class TestMemberFailureTolerance:
         """批量加成员失败时逐人重试，把影响收敛到单个失效账号"""
 
         def add_members(group_id, usernames, expired_after_days, operator=None):
-            if len(usernames) > 1:
-                raise BKIAMApiError("batch add failed")
-            if usernames[0] == "dev2":
-                raise BKIAMApiError("user not found")
+            if "dev2" in usernames:
+                raise _missing_members_error(["dev2"])
 
         v4_backend.add_user_group_members.side_effect = add_members
 
@@ -307,6 +314,18 @@ class TestMemberFailureTolerance:
 
         # 单个成员失败不影响本地 ID 改写
         assert ApplicationGradeManager.objects.get(app_code=bk_app_with_v3_perm.code).grade_manager_id == V4_SPACE_ID
+
+    def test_other_bad_request_aborts_without_one_by_one_retry(self, migrate, bk_app_with_v3_perm, v4_backend):
+        """非账号缺失导致的 400 视为系统性错误，不逐人重试，避免全部成员被记为失败却把应用记为成功"""
+        v4_backend.add_user_group_members.side_effect = BKIAMApiHTTPError(
+            "INVALID_REQUEST: invalid members", status_code=HTTPStatus.BAD_REQUEST
+        )
+
+        with pytest.raises(CommandError, match="迁移失败"):
+            migrate()
+
+        assert v4_backend.add_user_group_members.call_count == 1
+        assert ApplicationGradeManager.objects.get(app_code=bk_app_with_v3_perm.code).grade_manager_id == V3_SPACE_ID
 
 
 @pytest.mark.usefixtures("_mock_backends")
@@ -419,7 +438,7 @@ class TestManagerFailureTolerance:
 
         def create_space(app_code, app_name, bk_space_id=None, init_members=None):
             if "admin_left" in init_members:
-                raise BKIAMApiError("user admin_left not found")
+                raise _missing_members_error(["admin_left"])
             return V4_SPACE_ID
 
         v4_backend.create_management_space.side_effect = create_space
@@ -438,7 +457,13 @@ class TestManagerFailureTolerance:
         assert [item["username"] for item in record["member_failures"]] == ["admin_left"]
 
     @pytest.mark.parametrize(
-        ("valid_users", "cli_args", "expected_calls", "expected_manager", "expected_failures"),
+        (
+            "valid_users",
+            "cli_args",
+            "expected_calls",
+            "expected_manager",
+            "expected_failures",
+        ),
         [
             # 创建者在职：回退到 creator 即成功
             (
@@ -470,12 +495,12 @@ class TestManagerFailureTolerance:
         expected_manager,
         expected_failures,
     ):
-        """V3 分级管理员全部离职时，按 创建者 -> --fallback-manager 顺序依次回退"""
+        """V3 分级管理员全部离职（400）时，按 创建者 -> --fallback-manager 顺序依次回退"""
         v3_backend.fetch_management_space_members.return_value = ["admin_left"]
 
         def create_space(app_code, app_name, bk_space_id=None, init_members=None):
             if not set(init_members).issubset(valid_users):
-                raise BKIAMApiError(f"invalid users: {init_members}")
+                raise _missing_members_error(init_members)
             return V4_SPACE_ID
 
         v4_backend.create_management_space.side_effect = create_space
@@ -501,13 +526,58 @@ class TestManagerFailureTolerance:
             migrate("--exclude-users", "creator_left", "--fallback-manager", "paas_fallback")
 
         assert v4_backend.create_management_space.call_args.kwargs["init_members"] == ["paas_fallback"]
+        record = migrate.read_json("migrate_iam_v4_success_records.json")[0]
+        assert record["managers"] == ["paas_fallback"]
+
+    @pytest.mark.parametrize(
+        "status_code",
+        [HTTPStatus.FORBIDDEN, HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.INTERNAL_SERVER_ERROR],
+    )
+    def test_systemic_http_error_aborts_without_fallback_replacement(
+        self, migrate, bk_app_with_v3_perm, v3_backend, v4_backend, status_code
+    ):
+        """首次返回 403/429/500 等系统性错误时（即使后续恢复），不得触发逐人重试或静默替换为兜底管理员"""
+        v3_backend.fetch_management_space_members.return_value = ["admin1", "admin2"]
+        # 模拟间歇性系统故障：第一次抛系统错误，后续若被调用则会成功返回 V4_SPACE_ID
+        v4_backend.create_management_space.side_effect = [
+            BKIAMApiHTTPError("systemic error", status_code=status_code),
+            V4_SPACE_ID,
+        ]
+
+        with pytest.raises(CommandError, match="迁移失败"):
+            migrate("--fallback-manager", "paas_fallback")
+
+        # 第一次报错即中止，绝不多发重试请求，也不替换管理员或改写本地 ID
+        assert v4_backend.create_management_space.call_count == 1
+        assert ApplicationGradeManager.objects.get(app_code=bk_app_with_v3_perm.code).grade_manager_id == V3_SPACE_ID
+
+    def test_systemic_error_during_one_by_one_retry_aborts_app(
+        self, migrate, bk_app_with_v3_perm, v3_backend, v4_backend
+    ):
+        """逐人重试阶段遇到 500 等系统性错误时须立即中止，防止漏加有效管理员却将应用记为成功"""
+        v3_backend.fetch_management_space_members.return_value = ["admin_left", "admin_ok1", "admin_ok2"]
+
+        def create_space(app_code, app_name, bk_space_id=None, init_members=None):
+            if "admin_left" in init_members:
+                raise _missing_members_error(["admin_left"])
+            return V4_SPACE_ID
+
+        v4_backend.create_management_space.side_effect = create_space
+        v4_backend.add_management_space_members.side_effect = BKIAMApiHTTPError(
+            "iam internal error", status_code=HTTPStatus.INTERNAL_SERVER_ERROR
+        )
+
+        with pytest.raises(CommandError, match="迁移失败"):
+            migrate()
+
+        assert ApplicationGradeManager.objects.get(app_code=bk_app_with_v3_perm.code).grade_manager_id == V3_SPACE_ID
 
     def test_fails_when_all_candidates_invalid_and_no_fallback_manager(
         self, migrate, bk_app_with_v3_perm, v3_backend, v4_backend
     ):
         """所有候选管理员均不可用且未传 --fallback-manager 时，迁移报错记录失败"""
         v3_backend.fetch_management_space_members.return_value = ["admin_left"]
-        v4_backend.create_management_space.side_effect = BKIAMApiError("user not found")
+        v4_backend.create_management_space.side_effect = _missing_members_error(["admin_left"])
 
         with (
             mock.patch(f"{COMMAND_MODULE}.get_username_by_bkpaas_user_id", return_value="creator_left"),

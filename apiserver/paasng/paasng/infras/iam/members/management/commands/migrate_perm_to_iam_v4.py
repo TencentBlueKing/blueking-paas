@@ -54,6 +54,7 @@ Examples:
 
 import json
 import traceback
+from http import HTTPStatus
 from pathlib import Path
 from typing import Dict, List
 
@@ -65,7 +66,7 @@ from paasng.core.tenant.user import DEFAULT_TENANT_ID
 from paasng.infras.bkmonitorv3.shim import get_or_create_bk_monitor_space
 from paasng.infras.iam.base.constants import IAMVersion
 from paasng.infras.iam.constants import APP_DEFAULT_ROLES, NEVER_EXPIRE_DAYS
-from paasng.infras.iam.exceptions import BKIAMApiError
+from paasng.infras.iam.exceptions import BKIAMApiError, BKIAMApiHTTPError
 from paasng.infras.iam.members.models import ApplicationGradeManager, ApplicationUserGroup
 from paasng.infras.iam.shim import get_iam_version
 from paasng.infras.iam.v3.management import BKIAMV3ManagementBackend
@@ -84,6 +85,9 @@ FAILED_RECORDS_FILENAME = "migrate_iam_v4_failed_records.json"
 
 # 迁移过程中每完成多少个应用增量落盘一次映射文件，兼顾中断恢复与海量应用下的磁盘写入开销
 MAPPING_FLUSH_INTERVAL = 20
+
+# V4 对不存在的用户/部门返回的错误信息
+MISSING_MEMBERS_ERROR_MESSAGE = "some users or departments not found"
 
 
 class Command(BaseCommand):
@@ -415,6 +419,19 @@ class Command(BaseCommand):
             return None
         return creator
 
+    @staticmethod
+    def _is_member_error(exc: BKIAMApiError) -> bool:
+        """判断是否为成员账号不存在导致的失败，仅此类错误可逐人隔离或回退，其余一律视为系统性错误直接抛出
+
+        V4 对不存在的用户/部门返回 400 INVALID_REQUEST 并带 missing_users，且整批拒绝；
+        INVALID_REQUEST 也用于其他请求体校验失败，因此须再匹配错误信息。
+        """
+        return (
+            isinstance(exc, BKIAMApiHTTPError)
+            and exc.status_code == HTTPStatus.BAD_REQUEST
+            and MISSING_MEMBERS_ERROR_MESSAGE in str(exc.message)
+        )
+
     def _ensure_management_space(
         self,
         v4_backend: BKIAMV4ManagementBackend,
@@ -432,7 +449,7 @@ class Command(BaseCommand):
                 init_members=managers,
             )
         except BKIAMApiError as first_err:
-            if len(managers) == 1 and managers[0] == self.fallback_manager:
+            if not self._is_member_error(first_err) or (len(managers) == 1 and managers[0] == self.fallback_manager):
                 raise
             last_err: Exception = first_err
         else:
@@ -448,19 +465,18 @@ class Command(BaseCommand):
             if fallback_mgr:
                 effective_managers.append(fallback_mgr)
 
-        if failures:
-            target_desc = f"管理空间 {space_id}" if space_id is not None else f"应用 {app_code} 管理空间"
-            self.stderr.write(
-                self.style.ERROR(
-                    f"  {target_desc} 有 {len(failures)} 个管理员未能添加: {[item['username'] for item in failures]}"
-                )
-            )
-
         if space_id is None:
             raise RuntimeError(
                 f"应用 {app_code} 的候选管理员均无法写入权限中心 V4，"
                 f"请通过 --fallback-manager 指定有效的兜底管理员: {last_err}"
             ) from last_err
+
+        if failures:
+            self.stderr.write(
+                self.style.ERROR(
+                    f"  管理空间 {space_id} 有 {len(failures)} 个管理员未能添加: {[item['username'] for item in failures]}"
+                )
+            )
 
         return space_id, effective_managers, failures
 
@@ -499,6 +515,8 @@ class Command(BaseCommand):
                 else:
                     v4_backend.add_management_space_members(space_id, [username], operator=self.operator)
             except BKIAMApiError as exc:
+                if not self._is_member_error(exc):
+                    raise
                 last_err = exc
                 failures.append(
                     {"role": "GRADE_MANAGER", "group_id": space_id, "username": username, "reason": str(exc)}
@@ -527,6 +545,8 @@ class Command(BaseCommand):
                     app_code, application.name, bk_space_id=bk_space_id, init_members=[creator]
                 )
             except BKIAMApiError as exc:
+                if not self._is_member_error(exc):
+                    raise
                 last_err = exc
                 failures.append({"role": "GRADE_MANAGER", "group_id": None, "username": creator, "reason": str(exc)})
             else:
@@ -561,17 +581,19 @@ class Command(BaseCommand):
     def _add_members(
         self, v4_backend: BKIAMV4ManagementBackend, group_id: int, members: List[str], role: ApplicationRole
     ) -> List[Dict]:
-        """把成员加进 V4 用户组，批量失败时降级为逐人重试
+        """把成员加进 V4 用户组，批量因单个失效账号报 400 时降级为逐人重试
 
         存量数据里会有已离职等无法授权的账号，批量提交时它们会让整批失败。逐人重试能把影响
-        收敛到单个用户，其余成员照常迁移。
+        收敛到单个用户，其余成员照常迁移；5xx/403/429/网络超时等系统性错误则直接向上抛出。
         """
         if not members:
             return []
 
         try:
             v4_backend.add_user_group_members(group_id, members, NEVER_EXPIRE_DAYS, operator=self.operator)
-        except Exception as e:  # noqa: BLE001
+        except BKIAMApiError as e:
+            if not self._is_member_error(e):
+                raise
             self.stdout.write(self.style.WARNING(f"  用户组 {group_id} 批量加成员失败，改为逐人添加: {e}"))
         else:
             return []
@@ -580,7 +602,9 @@ class Command(BaseCommand):
         for username in members:
             try:
                 v4_backend.add_user_group_members(group_id, [username], NEVER_EXPIRE_DAYS, operator=self.operator)
-            except Exception as e:  # noqa: BLE001
+            except BKIAMApiError as e:
+                if not self._is_member_error(e):
+                    raise
                 failures.append({"role": role.name, "group_id": group_id, "username": username, "reason": str(e)})
 
         if failures:
@@ -697,10 +721,11 @@ class Command(BaseCommand):
     def _exclude(self, usernames: List[str]) -> List[str]:
         return [username for username in usernames if username not in self.exclude_users]
 
-    @staticmethod
-    def _summarize(record: Dict) -> str:
+    def _summarize(self, record: Dict) -> str:
         members = ", ".join(f"{role}={len(usernames)}" for role, usernames in record["members"].items())
         summary = f"管理员 {len(record['managers'])} 人, 成员 {members}"
+        if self.fallback_manager and record["managers"] == [self.fallback_manager]:
+            summary = f"{summary}, 使用兜底管理员"
         if failures := record["member_failures"]:
             summary = f"{summary}, {len(failures)} 个成员添加失败"
         return summary

@@ -75,24 +75,23 @@ def generate_build_version_env_vars(
 ) -> Dict[str, str]:
     """把本次构建的版本信息固化进 Go 二进制
 
-    符号路径为 `<module>/pkg/version.<变量名>`，由 buildpack 原生支持的
-    GO_LINKER_SYMBOL / GO_LINKER_VALUE 传给 `go install -ldflags -X`，在编译期写入。
-    只有 `-X` 能把值烧进二进制——运行时读环境变量做不到，因为构建容器结束即销毁。
+    符号路径为 `<module>/pkg/version.<变量名>`, 由 buildpack 原生支持的
+    GO_LINKER_SYMBOL / GO_LINKER_VALUE 传给 `go install -ldflags -X`, 在编译期写.
+    只有 `-X` 能把值烧进二进制 -- 运行时读环境变量做不到, 因为构建容器结束即销毁.
 
-    `-X` 指向不存在的包时链接器会静默忽略，因此不使用该框架的 Go 应用不受影响。
-    值不能含空白字符：`-ldflags` 按空格分词且无转义手段，含空格的值（如 SVN
-    目录名）会导致构建失败，此处直接跳过该条注入。
+    `-X` 指向不存在的包时链接器会静默忽略, 因此不使用该框架的 Go 应用不受影响.
+    值不能含空白字符: `-ldflags` 按空白分词, 值里带空格会把一条 `-X sym=val` 拆成两半,
+    拼进多余 token 导致 `go install` 直接失败, 此处跳过该条注入.
 
     :param version_info: 本次构建的代码版本
     :param created: 构建创建时间
-    :param module_path: go.mod 中声明的 module 名，为空（非 Go 应用）时不注入
+    :param module_path: go.mod 中声明的 module 名, 为空（非 Go 应用）时不注入
     """
     if not module_path:
         return {}
 
-    # 构建时间用不含空格的 RFC3339: 该值会拼进 -ldflags, 而它按空格分词
     build_time = dj_timezone.localtime(created).strftime("%Y-%m-%dT%H:%M:%S%z")
-    # 框架 (blueapps-go) 约定：版本变量位于 <module>/pkg/version 包
+    # 框架 (blueapps-go) 约定: 版本变量位于 <module>/pkg/version 包
     pkg = f"{module_path}/pkg/version"
     pairs = [
         (f"{pkg}.{name}", str(value))
@@ -107,8 +106,7 @@ def generate_build_version_env_vars(
     if not pairs:
         return {}
 
-    # GO_LINKER_SYMBOL 只能承载一个符号，第一个直接放入，其余以 ` -X sym=val` 追加，
-    # 由 go 按空格拆成多个注入项
+    # GO_LINKER_SYMBOL 只能承载一个符号, 第一个直接放入, 其余以 ` -X sym=val` 追加, 由 go 按空格拆成多个注入项
     first_symbol, first_value = pairs[0]
     linker_value = " ".join([first_value] + [f"-X {symbol}={value}" for symbol, value in pairs[1:]])
     return {"GO_LINKER_SYMBOL": first_symbol, "GO_LINKER_VALUE": linker_value}

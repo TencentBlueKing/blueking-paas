@@ -358,8 +358,30 @@ def read_go_module_path(source_dir: Path | str) -> str | None:
         return None
 
     for line in content.splitlines():
-        # 形如 `module example.com/app` 或 `module "example.com/app"`
-        parts = line.split()
-        if len(parts) >= 2 and parts[0] == "module":
-            return parts[1].strip('"')
+        name = _parse_module_line(line)
+        if name:
+            return name
     return None
+
+
+def _parse_module_line(line: str) -> str | None:
+    """解析 go.mod 中的 module 声明行, 不是该声明或无法解析时返回 None
+
+    合法写法有 `module path`, `module "path"`, 两者都可以跟行注释.
+    """
+    # 截断行注释
+    tokens = line.split("//", maxsplit=1)[0].split()
+    if len(tokens) != 2 or tokens[0] != "module":
+        return None
+
+    word = tokens[1]
+    if word.startswith('"'):
+        if len(word) < 2 or not word.endswith('"'):
+            return None
+        return word[1:-1] or None
+
+    # 不以引号开头, path 中也不应该再出现引号
+    if '"' in word:
+        return None
+
+    return word

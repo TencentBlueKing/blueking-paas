@@ -322,7 +322,7 @@ class ApplicationBuilder(BaseBuilder):
             buildpacks_info=build_info.buildpacks_info,
         )
 
-        # 固化构建版本信息进 Go 二进制 (符号路径由应用的 module 名拼出，非 Go 应用自动跳过)
+        # 固化构建版本信息进 Go 二进制 (符号路径由应用的 module 名拼出, 非 Go 应用自动跳过)
         extra_envs.update(
             generate_build_version_env_vars(
                 version_info=self.version_info, created=build_process.created, module_path=self.go_module_path

@@ -431,162 +431,53 @@ class TestMappingSnapshotAndCrashRecovery:
 
 
 @pytest.mark.usefixtures("_mock_backends")
-class TestManagerFailureTolerance:
-    def test_falls_back_to_adding_managers_one_by_one(self, migrate, bk_app_with_v3_perm, v3_backend, v4_backend):
-        """管理空间含离职管理员时，降级逐人创建并补加其余有效管理员"""
-        v3_backend.fetch_management_space_members.return_value = ["admin_left", "admin_ok1", "admin_ok2"]
+class TestManagerFallback:
+    def test_writes_all_v3_managers_in_one_call(self, migrate, bk_app_with_v3_perm, v3_backend, v4_backend):
+        """V4 不校验空间管理员，V3 管理员（含离职账号）一次性写入，不做逐人降级"""
+        v3_backend.fetch_management_space_members.return_value = ["admin_left", "admin_ok"]
 
-        def create_space(app_code, app_name, bk_space_id=None, init_members=None):
-            if "admin_left" in init_members:
-                raise _missing_members_error(["admin_left"])
-            return V4_SPACE_ID
+        migrate()
 
-        v4_backend.create_management_space.side_effect = create_space
-
-        migrate("--operator", "op_user")
-
-        # 首次批量失败 -> admin_left 单人失败 -> admin_ok1 单人创建成功 -> admin_ok2 通过 add_management_space_members 补加
-        init_members_calls = [
-            call.kwargs["init_members"] for call in v4_backend.create_management_space.call_args_list
-        ]
-        assert init_members_calls == [["admin_left", "admin_ok1", "admin_ok2"], ["admin_left"], ["admin_ok1"]]
-        v4_backend.add_management_space_members.assert_called_once_with(V4_SPACE_ID, ["admin_ok2"], operator="op_user")
-
-        record = migrate.read_json("migrate_iam_v4_success_records.json")[0]
-        assert record["managers"] == ["admin_ok1", "admin_ok2"]
-        assert [item["username"] for item in record["member_failures"]] == ["admin_left"]
+        v4_backend.create_management_space.assert_called_once()
+        assert v4_backend.create_management_space.call_args.kwargs["init_members"] == ["admin_left", "admin_ok"]
+        v4_backend.add_management_space_members.assert_not_called()
 
     @pytest.mark.parametrize(
-        (
-            "valid_users",
-            "cli_args",
-            "expected_calls",
-            "expected_manager",
-            "expected_failures",
-        ),
+        ("cli_args", "expected_managers"),
         [
-            # 创建者在职：回退到 creator 即成功
-            (
-                {"creator_user"},
-                (),
-                [["admin_left"], ["creator_user"]],
-                "creator_user",
-                ["admin_left"],
-            ),
-            # 创建者也已离职：继续回退到 --fallback-manager
-            (
-                {"paas_fallback"},
-                ("--fallback-manager", "paas_fallback"),
-                [["admin_left"], ["creator_user"], ["paas_fallback"]],
-                "paas_fallback",
-                ["admin_left", "creator_user"],
-            ),
+            # 创建者可用：回退为创建者
+            ((), ["creator_user"]),
+            # 创建者被排除：回退为 --fallback-manager
+            (("--exclude-users", "creator_user", "--fallback-manager", "paas_fallback"), ["paas_fallback"]),
         ],
     )
-    def test_falls_back_chain_when_all_v3_managers_left(
-        self,
-        migrate,
-        bk_app_with_v3_perm,
-        v3_backend,
-        v4_backend,
-        valid_users,
-        cli_args,
-        expected_calls,
-        expected_manager,
-        expected_failures,
+    def test_falls_back_when_no_v3_managers(
+        self, migrate, bk_app_with_v3_perm, v3_backend, v4_backend, cli_args, expected_managers
     ):
-        """V3 分级管理员全部离职（400）时，按 创建者 -> --fallback-manager 顺序依次回退"""
-        v3_backend.fetch_management_space_members.return_value = ["admin_left"]
-
-        def create_space(app_code, app_name, bk_space_id=None, init_members=None):
-            if not set(init_members).issubset(valid_users):
-                raise _missing_members_error(init_members)
-            return V4_SPACE_ID
-
-        v4_backend.create_management_space.side_effect = create_space
+        """V3 无可用分级管理员时，按 创建者 -> --fallback-manager 顺序回退"""
+        v3_backend.fetch_management_space_members.return_value = []
 
         with mock.patch(f"{COMMAND_MODULE}.get_username_by_bkpaas_user_id", return_value="creator_user"):
             migrate(*cli_args)
 
-        init_members_calls = [
-            call.kwargs["init_members"] for call in v4_backend.create_management_space.call_args_list
-        ]
-        assert init_members_calls == expected_calls
+        assert v4_backend.create_management_space.call_args.kwargs["init_members"] == expected_managers
         record = migrate.read_json("migrate_iam_v4_success_records.json")[0]
-        assert record["managers"] == [expected_manager]
-        assert [item["username"] for item in record["member_failures"]] == expected_failures
+        assert record["managers"] == expected_managers
 
-    def test_uses_fallback_manager_when_no_v3_managers_and_creator_excluded(
+    def test_fails_when_no_manager_candidate_and_no_fallback_manager(
         self, migrate, bk_app_with_v3_perm, v3_backend, v4_backend
     ):
-        """V3 无分级管理员且创建者在排除名单中时，直接使用 --fallback-manager"""
+        """V3 无可用分级管理员、创建者不可用且未传 --fallback-manager 时，迁移报错且不发起任何 V4 写请求"""
         v3_backend.fetch_management_space_members.return_value = []
-
-        with mock.patch(f"{COMMAND_MODULE}.get_username_by_bkpaas_user_id", return_value="creator_left"):
-            migrate("--exclude-users", "creator_left", "--fallback-manager", "paas_fallback")
-
-        assert v4_backend.create_management_space.call_args.kwargs["init_members"] == ["paas_fallback"]
-        record = migrate.read_json("migrate_iam_v4_success_records.json")[0]
-        assert record["managers"] == ["paas_fallback"]
-
-    @pytest.mark.parametrize(
-        "status_code",
-        [HTTPStatus.FORBIDDEN, HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.INTERNAL_SERVER_ERROR],
-    )
-    def test_systemic_http_error_aborts_without_fallback_replacement(
-        self, migrate, bk_app_with_v3_perm, v3_backend, v4_backend, status_code
-    ):
-        """首次返回 403/429/500 等系统性错误时（即使后续恢复），不得触发逐人重试或静默替换为兜底管理员"""
-        v3_backend.fetch_management_space_members.return_value = ["admin1", "admin2"]
-        # 模拟间歇性系统故障：第一次抛系统错误，后续若被调用则会成功返回 V4_SPACE_ID
-        v4_backend.create_management_space.side_effect = [
-            BKIAMApiHTTPError("systemic error", status_code=status_code),
-            V4_SPACE_ID,
-        ]
-
-        with pytest.raises(CommandError, match="迁移失败"):
-            migrate("--fallback-manager", "paas_fallback")
-
-        # 第一次报错即中止，绝不多发重试请求，也不替换管理员或改写本地 ID
-        assert v4_backend.create_management_space.call_count == 1
-        assert ApplicationGradeManager.objects.get(app_code=bk_app_with_v3_perm.code).grade_manager_id == V3_SPACE_ID
-
-    def test_systemic_error_during_one_by_one_retry_aborts_app(
-        self, migrate, bk_app_with_v3_perm, v3_backend, v4_backend
-    ):
-        """逐人重试阶段遇到 500 等系统性错误时须立即中止，防止漏加有效管理员却将应用记为成功"""
-        v3_backend.fetch_management_space_members.return_value = ["admin_left", "admin_ok1", "admin_ok2"]
-
-        def create_space(app_code, app_name, bk_space_id=None, init_members=None):
-            if "admin_left" in init_members:
-                raise _missing_members_error(["admin_left"])
-            return V4_SPACE_ID
-
-        v4_backend.create_management_space.side_effect = create_space
-        v4_backend.add_management_space_members.side_effect = BKIAMApiHTTPError(
-            "iam internal error", status_code=HTTPStatus.INTERNAL_SERVER_ERROR
-        )
-
-        with pytest.raises(CommandError, match="迁移失败"):
-            migrate()
-
-        assert ApplicationGradeManager.objects.get(app_code=bk_app_with_v3_perm.code).grade_manager_id == V3_SPACE_ID
-
-    def test_fails_when_all_candidates_invalid_and_no_fallback_manager(
-        self, migrate, bk_app_with_v3_perm, v3_backend, v4_backend
-    ):
-        """所有候选管理员均不可用且未传 --fallback-manager 时，迁移报错记录失败"""
-        v3_backend.fetch_management_space_members.return_value = ["admin_left"]
-        v4_backend.create_management_space.side_effect = _missing_members_error(["admin_left"])
 
         with (
             mock.patch(f"{COMMAND_MODULE}.get_username_by_bkpaas_user_id", return_value="creator_left"),
             pytest.raises(CommandError, match="迁移失败"),
         ):
-            migrate()
+            migrate("--exclude-users", "creator_left")
 
+        v4_backend.create_management_space.assert_not_called()
         failed = migrate.read_json("migrate_iam_v4_failed_records.json")
-        assert len(failed) == 1
         assert "--fallback-manager" in failed[0]["exception"]
 
     def test_rejects_excluded_fallback_manager(self, migrate, bk_app_with_v3_perm):

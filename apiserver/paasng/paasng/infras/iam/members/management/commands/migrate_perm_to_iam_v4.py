@@ -48,7 +48,7 @@ Examples:
     # 监控/日志尚未接入 V4 的环境，跳过这两个系统的权限范围
     python manage.py migrate_perm_to_iam_v4 --skip-observability-scope
 
-    # 指定存量管理员与创建者均已离职时的兜底空间管理员
+    # 指定 V3 无可用分级管理员且创建者不可用时的兜底空间管理员
     python manage.py migrate_perm_to_iam_v4 --fallback-manager paas_admin
 """
 
@@ -108,7 +108,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--fallback-manager",
             default="",
-            help="存量分级管理员与创建者均不可用（如为空或已离职）时，统一使用的兜底空间管理员用户名",
+            help="V3 无可用分级管理员（为空或均被排除）且创建者不可用时，使用的兜底空间管理员用户名",
         )
 
     def handle(
@@ -305,16 +305,17 @@ class Command(BaseCommand):
                 "member_failures": [],
             }
 
-        # 2. 管理空间创建时一次性写齐权限范围与管理员（含离职账号逐人降级与兜底管理员容错）
+        # 2. 管理空间创建时一次性写齐权限范围与管理员。V4 不校验管理员账号，离职账号也会原样写入，
+        #    因此空间要么带全部管理员建成，要么整体失败，重跑时 409 复用的空间管理员必然已写齐
         bk_space_id = None if self.skip_observability_scope else self._resolve_bk_space_id(application)
         v4_backend = BKIAMV4ManagementBackend(tenant_id, self.operator)
-        space_id, effective_managers, manager_failures = self._ensure_management_space(
-            v4_backend, application, bk_space_id, managers
+        space_id = v4_backend.create_management_space(
+            app_code, application.name, bk_space_id=bk_space_id, init_members=managers
         )
 
         # 3. 建用户组后逐角色加成员。创建时不带成员，三个角色统一走加成员的链路
         user_groups = v4_backend.create_builtin_user_groups(space_id, app_code, app_name=application.name)
-        member_failures = list(manager_failures)
+        member_failures: List[Dict] = []
         for group in user_groups:
             members = role_members.get(ApplicationRole(group.role), [])
             member_failures.extend(self._add_members(v4_backend, group.id, members, ApplicationRole(group.role)))
@@ -334,7 +335,7 @@ class Command(BaseCommand):
 
         return {
             "app_code": app_code,
-            "managers": effective_managers,
+            "managers": managers,
             "members": {ApplicationRole(role).name: members for role, members in role_members.items()},
             "member_failures": member_failures,
             "mapping": {
@@ -421,7 +422,7 @@ class Command(BaseCommand):
 
     @staticmethod
     def _is_member_error(exc: BKIAMApiError) -> bool:
-        """判断是否为成员账号不存在导致的失败，仅此类错误可逐人隔离或回退，其余一律视为系统性错误直接抛出
+        """判断是否为成员账号不存在导致的失败，仅此类错误可逐人隔离，其余一律视为系统性错误直接抛出
 
         V4 对不存在的用户/部门返回 400 INVALID_REQUEST 并带 missing_users，且整批拒绝；
         INVALID_REQUEST 也用于其他请求体校验失败，因此须再匹配错误信息。
@@ -431,139 +432,6 @@ class Command(BaseCommand):
             and exc.status_code == HTTPStatus.BAD_REQUEST
             and MISSING_MEMBERS_ERROR_MESSAGE in str(exc.message)
         )
-
-    def _ensure_management_space(
-        self,
-        v4_backend: BKIAMV4ManagementBackend,
-        application: Application,
-        bk_space_id: str | None,
-        managers: List[str],
-    ) -> tuple[int, List[str], List[Dict]]:
-        """创建 V4 管理空间并写入空间管理员，对离职账号逐人降级并在全员失效时回退兜底管理员"""
-        app_code = application.code
-        try:
-            init_space_id = v4_backend.create_management_space(
-                app_code,
-                application.name,
-                bk_space_id=bk_space_id,
-                init_members=managers,
-            )
-        except BKIAMApiError as first_err:
-            if not self._is_member_error(first_err) or (len(managers) == 1 and managers[0] == self.fallback_manager):
-                raise
-            last_err: Exception = first_err
-        else:
-            return init_space_id, managers, []
-
-        space_id, effective_managers, failures, tried, last_err = self._retry_management_space_managers(
-            v4_backend, application, bk_space_id, managers, last_err
-        )
-        if space_id is None:
-            space_id, fallback_mgr, last_err = self._create_space_with_fallback(
-                v4_backend, application, bk_space_id, tried, failures, last_err
-            )
-            if fallback_mgr:
-                effective_managers.append(fallback_mgr)
-
-        if space_id is None:
-            raise RuntimeError(
-                f"应用 {app_code} 的候选管理员均无法写入权限中心 V4，"
-                f"请通过 --fallback-manager 指定有效的兜底管理员: {last_err}"
-            ) from last_err
-
-        if failures:
-            self.stderr.write(
-                self.style.ERROR(
-                    f"  管理空间 {space_id} 有 {len(failures)} 个管理员未能添加: {[item['username'] for item in failures]}"
-                )
-            )
-
-        return space_id, effective_managers, failures
-
-    def _retry_management_space_managers(
-        self,
-        v4_backend: BKIAMV4ManagementBackend,
-        application: Application,
-        bk_space_id: str | None,
-        managers: List[str],
-        first_err: Exception,
-    ) -> tuple[int | None, List[str], List[Dict], set[str], Exception]:
-        """批量写入空间管理员失败后，逐人重试创建或补加管理员"""
-        if len(managers) == 1:
-            return (
-                None,
-                [],
-                [{"role": "GRADE_MANAGER", "group_id": None, "username": managers[0], "reason": str(first_err)}],
-                {managers[0]},
-                first_err,
-            )
-
-        app_code = application.code
-        self.stdout.write(self.style.WARNING(f"  管理空间 {app_code} 批量设置管理员失败，改为逐人尝试: {first_err}"))
-
-        space_id: int | None = None
-        effective_managers: List[str] = []
-        failures: List[Dict] = []
-        last_err: Exception = first_err
-
-        for username in managers:
-            try:
-                if space_id is None:
-                    space_id = v4_backend.create_management_space(
-                        app_code, application.name, bk_space_id=bk_space_id, init_members=[username]
-                    )
-                else:
-                    v4_backend.add_management_space_members(space_id, [username], operator=self.operator)
-            except BKIAMApiError as exc:
-                if not self._is_member_error(exc):
-                    raise
-                last_err = exc
-                failures.append(
-                    {"role": "GRADE_MANAGER", "group_id": space_id, "username": username, "reason": str(exc)}
-                )
-            else:
-                effective_managers.append(username)
-
-        return space_id, effective_managers, failures, set(managers), last_err
-
-    def _create_space_with_fallback(
-        self,
-        v4_backend: BKIAMV4ManagementBackend,
-        application: Application,
-        bk_space_id: str | None,
-        tried: set[str],
-        failures: List[Dict],
-        last_err: Exception,
-    ) -> tuple[int | None, str | None, Exception]:
-        """存量分级管理员均不可用时，依次尝试回退到创建者与 --fallback-manager"""
-        app_code = application.code
-        if (creator := self._get_valid_creator(application)) and creator not in tried:
-            tried.add(creator)
-            self.stdout.write(self.style.WARNING(f"  {app_code} 的存量分级管理员均不可用，尝试回退为创建者 {creator}"))
-            try:
-                space_id = v4_backend.create_management_space(
-                    app_code, application.name, bk_space_id=bk_space_id, init_members=[creator]
-                )
-            except BKIAMApiError as exc:
-                if not self._is_member_error(exc):
-                    raise
-                last_err = exc
-                failures.append({"role": "GRADE_MANAGER", "group_id": None, "username": creator, "reason": str(exc)})
-            else:
-                return space_id, creator, last_err
-
-        if self.fallback_manager and self.fallback_manager not in tried:
-            self.stdout.write(
-                self.style.WARNING(
-                    f"  {app_code} 的存量管理员与创建者均不可用，使用兜底管理员 {self.fallback_manager} 创建管理空间"
-                )
-            )
-            space_id = v4_backend.create_management_space(
-                app_code, application.name, bk_space_id=bk_space_id, init_members=[self.fallback_manager]
-            )
-            return space_id, self.fallback_manager, last_err
-
-        return None, None, last_err
 
     def _resolve_bk_space_id(self, application: Application) -> str:
         """取监控空间的资源 ID，用于把监控/日志的权限范围一次写进管理空间"""

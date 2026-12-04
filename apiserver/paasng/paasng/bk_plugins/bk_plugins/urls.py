@@ -59,6 +59,12 @@ urlpatterns += [
         views.SysBkPluginLogsViewset.as_view({"get": "list", "post": "list"}),
         name="sys.api.bk_plugins.logs.list",
     ),
+    # AIDEV 编辑插件档案 (简介, 联系人, 分类, 使用方), 仅限 AIDEV 系统角色调用
+    re_path(
+        r"^sys/api/bk_plugins/(?P<code>[^/]+)/profile/$",
+        views.SysBkPluginProfileViewSet.as_view({"patch": "patch"}),
+        name="sys.api.bk_plugins.profile.update",
+    ),
     re_path(
         r"^sys/api/bk_plugin_tags/$",
         views.SysBkPluginTagsViewSet.as_view({"get": "list"}),

@@ -1433,6 +1433,30 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn:
+  /system/bk_plugins/{code}/profile/:
+    patch:
+      operationId: patch_bk_plugin_profile
+      description: 编辑蓝鲸插件档案信息 (简介, 联系人, 分类, 使用方), 仅限 AIDEV 系统角色调用
+      tags:
+      - 蓝鲸应用插件
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: patch
+          path: /{env.BKPAAS_SUB_PATH}backend/sys/api/bk_plugins/{code}/profile/
+          matchSubpath: false
+          timeout: 10
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Partially update a bk_plugin's profile (introduction, contact, tag and distributors),
+          only the AIDEV system role is allowed to call this API
   /system/applications/{code}/modules/{module_name}/log/structured/list/:
     get:
       operationId: search_structured_log

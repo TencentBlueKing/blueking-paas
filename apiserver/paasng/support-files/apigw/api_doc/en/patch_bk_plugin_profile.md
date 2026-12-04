@@ -2,7 +2,7 @@
 
 Partially update a bk_plugin's profile (introduction, contact, tag and distributors). Only the AIDEV system role is allowed to call this API.
 
-Fields not present in the request body keep their current values; explicit null or empty string clears the corresponding field. All changes in a single request are applied atomically: if any field fails, the whole request is rolled back.
+Fields not present in the request body keep their current values; explicit null or empty string clears the corresponding field.
 
 ### Request Parameters
 

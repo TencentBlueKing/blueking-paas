@@ -171,6 +171,22 @@ def delete_custom_templates_of(application: Application) -> None:
         delete_template(template, force=True)
 
 
+def resync_custom_templates_of(application: Application) -> None:
+    """应用可调度的集群变化后（如修改了指定的 e2b 集群），把它的自定义模板下发到新的目标集群。
+
+    原集群上的 CR 不清理，那里可能还有未终止的沙箱
+    """
+    templates = list(E2BSandboxTemplate.objects.filter(application=application))
+    if not templates:
+        return
+
+    with transaction.atomic():
+        for template in templates:
+            mark_pending(template)
+        resource_names = [t.resource_name for t in templates]
+        transaction.on_commit(lambda: sync_e2b_templates_task.delay(resource_names=resource_names))
+
+
 def has_active_sandboxes(template: E2BSandboxTemplate) -> bool:
     return E2BSandbox.objects.filter(
         template_id=template.resource_name, status__in=E2BSandboxStatus.active_values()

@@ -250,3 +250,27 @@ class TestDeleteCustomTemplatesOf:
             f"{bk_app.code}--a",
             f"{bk_app.code}--b",
         ]
+
+
+class TestResyncCustomTemplatesOf:
+    @pytest.mark.usefixtures("e2b_config")
+    def test_marks_new_targets_pending_and_schedules_sync(
+        self, bk_app, bk_app_full, sync_task, django_capture_on_commit_callbacks
+    ):
+        mine = make_custom_template(bk_app, "a")
+        make_custom_template(bk_app_full, "a")
+        make_builtin_template("e2b-envd")
+
+        with django_capture_on_commit_callbacks(execute=True):
+            templates.resync_custom_templates_of(bk_app)
+
+        assert [(r.cluster_name, r.status) for r in mine.sync_states.all()] == [
+            (CLUSTER_NAME_FOR_TESTING, E2BTemplateSyncStatus.PENDING.value)
+        ]
+        sync_task.delay.assert_called_once_with(resource_names=[mine.resource_name])
+
+    def test_app_without_custom_templates_is_noop(self, bk_app, sync_task, django_capture_on_commit_callbacks):
+        with django_capture_on_commit_callbacks(execute=True):
+            templates.resync_custom_templates_of(bk_app)
+
+        sync_task.delay.assert_not_called()

@@ -24,7 +24,6 @@ import logging
 from typing import TYPE_CHECKING, List, Tuple
 
 import cattr
-from django.db.transaction import atomic
 from django.http import HttpRequest
 from django.shortcuts import get_object_or_404
 from drf_yasg.utils import swagger_auto_schema
@@ -33,13 +32,14 @@ from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.response import Response
 
 from paasng.bk_plugins.bk_plugins import serializers
-from paasng.bk_plugins.bk_plugins.apigw import grant_distributor, revoke_distributor, set_distributors_atomically
+from paasng.bk_plugins.bk_plugins.apigw import grant_distributor, revoke_distributor, set_distributors
 from paasng.bk_plugins.bk_plugins.logging import PluginLoggingClient
 from paasng.bk_plugins.bk_plugins.models import (
     BkPlugin,
     BkPluginAppQuerySet,
     BkPluginDistributor,
     BkPluginTag,
+    is_bk_plugin,
     make_bk_plugins,
     plugin_to_detailed,
 )
@@ -139,19 +139,20 @@ class SysBkPluginProfileViewSet(SysManagedAppInPathMixin, viewsets.ViewSet):
         request_body=serializers.SysUpdateBkPluginProfileSLZ,
         responses={200: serializers.BkPluginProfileSLZ},
     )
-    @atomic
     def patch(self, request, code):
         """部分更新指定插件的档案信息"""
         plugin_app = self.get_managed_application_via_path()
+        if not is_bk_plugin(plugin_app):
+            raise error_codes.APP_IS_NOT_BK_PLUGIN
         profile = plugin_app.bk_plugin_profile
         serializer = serializers.SysUpdateBkPluginProfileSLZ(data=request.data, instance=profile, partial=True)
         serializer.is_valid(raise_exception=True)
         validated_data = serializer.validated_data
 
-        # 使用 set_distributors_atomically 保证 patch 的四项信息及使用方授权原子更新
+        # 插件使用方，传了才更新
         if "distributors" in validated_data:
             try:
-                set_distributors_atomically(plugin_app, validated_data["distributors"])
+                set_distributors(plugin_app, validated_data["distributors"])
             except RuntimeError:
                 logger.exception(f"Unable to set distributor for {plugin_app}")
                 raise error_codes.UNABLE_TO_SET_DISTRIBUTORS

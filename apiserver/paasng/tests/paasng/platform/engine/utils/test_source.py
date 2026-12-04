@@ -36,6 +36,7 @@ from paasng.platform.engine.utils.source import (
     download_source_to_dir,
     get_source_dir,
     get_source_package_path,
+    read_go_module_path,
 )
 from paasng.platform.modules.constants import SourceOrigin
 from paasng.platform.sourcectl.exceptions import GetAppYamlError
@@ -210,3 +211,34 @@ class Test__get_source_dir:
             source_dir = get_source_dir(bk_module, "admin", self.version_info)
 
         assert source_dir == ""
+
+
+class TestReadGoModulePath:
+    """从 go.mod 读取 module 名"""
+
+    @pytest.mark.parametrize(
+        ("content", "expected"),
+        [
+            ("module example.com/app\n\ngo 1.21\n", "example.com/app"),
+            ("module example.com/app//注释\n", "example.com/app"),
+            ('module "example.com/app"// 应用模块\n', "example.com/app"),
+            ('module example.com/app // 注释里有 "引号"\n', "example.com/app"),
+        ],
+    )
+    def test_normal(self, tmp_path: pathlib.Path, content: str, expected: str):
+        (tmp_path / "go.mod").write_text(content)
+        assert read_go_module_path(tmp_path) == expected
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "go 1.21\n",
+            'module "example.com/app\n',
+            "module example.com/app extra\n",
+            "moduleX foo\n",
+        ],
+    )
+    def test_returns_none(self, tmp_path: pathlib.Path, content: str):
+        """无法完整解析时返回 None, 避免拼出错误的符号路径"""
+        (tmp_path / "go.mod").write_text(content)
+        assert read_go_module_path(tmp_path) is None

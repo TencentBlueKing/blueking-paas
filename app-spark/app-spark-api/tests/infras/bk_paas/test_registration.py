@@ -58,17 +58,21 @@ def recording_transport(status: int, body) -> tuple[httpx2.MockTransport, list[h
 
 async def test_a_logged_in_user_is_registered_with_the_exchanged_token(settings):
     configure(settings)
+    settings.ENABLE_MULTI_TENANT_MODE = True
     token_transport, token_requests = recording_transport(200, {"data": {"access_token": "user-token"}})
-    paas_transport, paas_requests = recording_transport(200, {"username": "alice", "tenant_id": "default", "role": 2})
+    paas_transport, paas_requests = recording_transport(
+        200, {"username": "alice", "tenant_id": "tenant-alice", "role": 2}
+    )
 
     await aregister_user_profile(
-        make_request(create_user(username="alice"), cookies={"bk_token": "login-cookie"}),
+        make_request(create_user(username="alice", tenant_id="tenant-alice"), cookies={"bk_token": "login-cookie"}),
         token_transport=token_transport,
         paas_transport=paas_transport,
     )
 
     assert json.loads(token_requests[0].content)["bk_token"] == "login-cookie"
     assert paas_requests[0].url.path == "/api/bkpaas3/prod/accounts/user_profile/"
+    assert paas_requests[0].headers["X-Bk-Tenant-Id"] == "tenant-alice"
     assert json.loads(paas_requests[0].headers[BKAPI_AUTHORIZATION_HEADER]) == {
         "bk_app_code": "app-spark",
         "bk_app_secret": "app-secret-value",

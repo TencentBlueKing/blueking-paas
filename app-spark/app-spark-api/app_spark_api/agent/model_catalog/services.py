@@ -97,7 +97,7 @@ class ModelCatalog:
 
 
 class GatewayModelsCache:
-    """Keep the gateway's model list for a while, shared by every user of the same token app.
+    """Keep the gateway's model list for a while, shared by users of the same token app and tenant.
 
     Example::
 
@@ -117,9 +117,9 @@ class GatewayModelsCache:
     ) -> None:
         self._ttl_seconds = ttl_seconds
         self._clock = clock
-        self._entries: dict[tuple[str, str], tuple[float, tuple[GatewayModel, ...]]] = {}
+        self._entries: dict[tuple[str, str, str], tuple[float, tuple[GatewayModel, ...]]] = {}
 
-    def get(self, key: tuple[str, str]) -> list[GatewayModel] | None:
+    def get(self, key: tuple[str, str, str]) -> list[GatewayModel] | None:
         """Return the list cached under key, or None when there is none or it has expired."""
         entry = self._entries.get(key)
         if entry is None:
@@ -131,7 +131,7 @@ class GatewayModelsCache:
 
         return list(models)
 
-    def put(self, key: tuple[str, str], models: list[GatewayModel]) -> None:
+    def put(self, key: tuple[str, str, str], models: list[GatewayModel]) -> None:
         """Cache models under key for the configured time."""
         self._entries[key] = (self._clock() + self._ttl_seconds, tuple(models))
 
@@ -247,6 +247,10 @@ async def resolve_model_access(
     if get_model_source() == ModelSource.DIRECT:
         return structure_direct_model_config(settings.AGENT_DIRECT_MODEL_CONFIG).to_access()
 
+    # 沙箱需要跟 token 一起收到用户租户，不能从项目归属推断。
+    if credential is None:
+        raise ModelCredentialMissingError("Calling bkaidev needs the user's BlueKing login, and the request has none")
+
     # 沙箱的 MODEL_ID 取模型列表的默认模型，前端标成「默认」的就是不选时真正跑的那个。
     # token 本来就要交给 Runtime，先换好再拿去取列表，缓存冷时省一次换票。
     access_token = await fetch_bkaidev_access_token(credential, transport=transport)
@@ -255,6 +259,7 @@ async def resolve_model_access(
         base_url=build_bkaidev_llm_base_url(),
         access_token=access_token,
         model_id=catalog.default_model_id,
+        tenant_id=credential.tenant_id,
     )
 
 
@@ -277,15 +282,13 @@ async def _fetch_gateway_models(
     access_token: str | None = None,
 ) -> list[GatewayModel]:
     """Return the models the gateway offers this app, from the cache while it is fresh."""
-    # 网关按「签发 token 的应用」决定开放哪些模型，和是哪个用户无关，所以按应用缓存、所有用户共用。
-    # 命中时连换票都省了。
-    base_url = build_bkaidev_llm_base_url()
-    key = (base_url, build_access_token_backend_config().app_code)
-
     # 登录态在查缓存之前就检查：否则同一个请求会不会 401，取决于别人刚才有没有把缓存填上。
     if credential is None:
         raise ModelCredentialMissingError("Calling bkaidev needs the user's BlueKing login, and the request has none")
 
+    # 网关请求按应用和租户限定范围，只在同一个租户内共享模型列表。
+    base_url = build_bkaidev_llm_base_url()
+    key = (base_url, build_access_token_backend_config().app_code, credential.tenant_id)
     cached = gateway_models_cache.get(key)
     if cached is not None:
         return cached
@@ -294,7 +297,9 @@ async def _fetch_gateway_models(
     if access_token is None:
         access_token = await fetch_bkaidev_access_token(credential, transport=transport)
 
-    client = BkAidevGatewayClient(base_url=base_url, access_token=access_token, transport=transport)
+    client = BkAidevGatewayClient(
+        base_url=base_url, access_token=access_token, tenant_id=credential.tenant_id, transport=transport
+    )
     models = await client.list_models()
 
     # 只缓存成功的结果：失败原样报给这一次的用户，下一个请求接着去问网关。

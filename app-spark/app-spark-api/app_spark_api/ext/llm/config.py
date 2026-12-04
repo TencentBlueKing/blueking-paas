@@ -72,10 +72,11 @@ def requires_access_token() -> bool:
     return get_llm_source() == LLMSource.BKAIDEV
 
 
-def get_llm_config(*, access_token: str | None = None) -> LLMConfig:
+def get_llm_config(*, access_token: str | None = None, tenant_id: str | None = None) -> LLMConfig:
     """按 settings 构造本服务调模型的配置。
 
     :param access_token: 用户态 access_token，LLM_SOURCE 为 bkaidev 时必填，其它来源忽略。
+    :param tenant_id: access_token 所属用户的租户，其它来源忽略。
     :raises LLMConfigurationError: LLM_* 配置不完整或不合法。
     :raises ValueError: LLM_SOURCE 为 bkaidev，却没有给 access_token。这是调用方的问题：应该先用
         requires_access_token 判断，再在有用户态时换好 token。
@@ -93,13 +94,18 @@ def get_llm_config(*, access_token: str | None = None) -> LLMConfig:
             except ModelAccessConfigurationError as exc:
                 raise LLMConfigurationError(str(exc)) from exc
             return structure_config(
-                {"base_url": base_url, "access_token": access_token, "model_id": settings.LLM_BKAIDEV_MODEL_ID},
+                {
+                    "base_url": base_url,
+                    "access_token": access_token,
+                    "tenant_id": tenant_id,
+                    "model_id": settings.LLM_BKAIDEV_MODEL_ID,
+                },
                 GatewayLLMConfig,
                 error_cls=LLMConfigurationError,
             )
 
 
-def build_llm_client(*, access_token: str | None = None) -> LLMClient:
+def build_llm_client(*, access_token: str | None = None, tenant_id: str | None = None) -> LLMClient:
     """按 settings 构造本服务调模型用的客户端。
 
     Example::
@@ -107,10 +113,14 @@ def build_llm_client(*, access_token: str | None = None) -> LLMClient:
         # 在有用户态的请求里
         token = await fetch_bkaidev_access_token(credential) if requires_access_token() else None
         # 在后台任务里
-        name = await generate_project_name(prompt, llm=build_llm_client(access_token=token))
+        name = await generate_project_name(prompt, llm=build_llm_client(access_token=token, tenant_id=tenant_id))
 
     :param access_token: 用户态 access_token，LLM_SOURCE 为 bkaidev 时必填。
+    :param tenant_id: access_token 所属用户的租户。
     :raises LLMConfigurationError: LLM_* 配置不完整或不合法。
     :raises ValueError: LLM_SOURCE 为 bkaidev，却没有给 access_token。
     """
-    return LLMClient(get_llm_config(access_token=access_token), timeout_seconds=float(settings.LLM_TIMEOUT_SECONDS))
+    return LLMClient(
+        get_llm_config(access_token=access_token, tenant_id=tenant_id),
+        timeout_seconds=float(settings.LLM_TIMEOUT_SECONDS),
+    )

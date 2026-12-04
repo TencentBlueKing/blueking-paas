@@ -30,14 +30,21 @@ def authorization_payload(access_token: str) -> dict[str, str]:
     return {"access_token": token}
 
 
-def authorization_headers(access_token: str) -> dict[str, str]:
-    """返回出站 HTTP 头。JSON 用紧凑分隔符，避免空白差异干扰对照。"""
-    return {
+def authorization_headers(access_token: str, *, tenant_id: str | None = None) -> dict[str, str]:
+    """构造带用户票据和租户的网关请求头。"""
+
+    headers = {
         BKAPI_AUTHORIZATION_HEADER: json.dumps(
             authorization_payload(access_token),
             separators=(",", ":"),
         )
     }
+
+    # 旧沙箱和独立运行可能没有配置租户，不能把它们的 token 绑定到猜测的租户。
+    if tenant_id is not None:
+        headers["X-Bk-Tenant-Id"] = tenant_id
+
+    return headers
 
 
 class WithoutAuthorization(httpx2.AsyncBaseTransport):

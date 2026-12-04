@@ -49,7 +49,9 @@ HY3_CARD = {
 
 
 def make_client(handler) -> BkAidevGatewayClient:
-    return BkAidevGatewayClient(base_url=BASE_URL, access_token=ACCESS_TOKEN, transport=httpx2.MockTransport(handler))
+    return BkAidevGatewayClient(
+        base_url=BASE_URL, access_token=ACCESS_TOKEN, tenant_id="tenant-alice", transport=httpx2.MockTransport(handler)
+    )
 
 
 def make_answer(status: int = 200, **kwargs):
@@ -82,6 +84,7 @@ async def test_the_users_token_is_the_only_credential_sent():
     (request,) = requests
     assert str(request.url) == f"{BASE_URL}/models"
     assert json.loads(request.headers["X-Bkapi-Authorization"]) == {"access_token": ACCESS_TOKEN}
+    assert request.headers["X-Bk-Tenant-Id"] == "tenant-alice"
     assert "Authorization" not in request.headers
 
 

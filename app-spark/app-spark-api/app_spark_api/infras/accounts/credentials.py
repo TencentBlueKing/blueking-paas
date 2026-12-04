@@ -18,7 +18,8 @@
 
 from typing import TYPE_CHECKING
 
-from app_spark_api.infras.accounts.auth import get_authenticated_username
+from app_spark_api.core.tenant.user import get_tenant
+from app_spark_api.infras.accounts.auth import get_authenticated_user
 from app_spark_api.infras.bk_access_token import UserCredential, UserCredentialType, get_access_token_backend_cls
 
 if TYPE_CHECKING:
@@ -44,7 +45,9 @@ def get_user_credential(request: HttpRequest) -> UserCredential | None:
     value = request.COOKIES.get(credential_type.value) or request.META.get(_CREDENTIAL_HEADERS[credential_type])
 
     # bk_ticket 换票要带用户名（rtx），缺了它这份登录态换不出 token，与没有登录态同等处理。
-    username = get_authenticated_username(request)
+    user = get_authenticated_user(request)
+    username = user.username
     if not value or not username:
         return None
-    return UserCredential(type=credential_type, value=value, username=username)
+
+    return UserCredential(type=credential_type, value=value, username=username, tenant_id=get_tenant(user).id)

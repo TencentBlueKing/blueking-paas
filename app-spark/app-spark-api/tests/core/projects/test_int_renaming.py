@@ -27,6 +27,7 @@ from app_spark_api.agent.runtime.exceptions import ModelCredentialMissingError
 from app_spark_api.core.projects import int_renaming, tasks
 from app_spark_api.core.projects.constants import INT_RENAMING_TIMEOUT, IntRenamingStatus
 from app_spark_api.core.projects.models import Project, ProjIntRenaming
+from app_spark_api.infras.bk_access_token import UserCredential, UserCredentialType
 from app_spark_api.infras.llm import FakeLLMConfig, LLMCallError, LLMClient
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -160,19 +161,33 @@ class TestRun:
 
 
 class TestStart:
-    async def test_records_the_task_and_enqueues_it(self, settings, monkeypatch):
-        settings.LLM_SOURCE = "fake"
+    @pytest.mark.parametrize("source", ["fake", "bkaidev"])
+    async def test_records_the_task_and_enqueues_it(self, settings, monkeypatch, source):
+        settings.LLM_SOURCE = source
         project = await make_project()
         enqueued = []
+        credential = UserCredential(
+            type=UserCredentialType.BK_TOKEN, value="login-cookie", username="alice", tenant_id="tenant-alice"
+        )
+
+        async def exchange_token(user_credential):
+            assert user_credential == credential
+            return "user-token"
+
+        monkeypatch.setattr(tasks, "fetch_bkaidev_access_token", exchange_token)
         monkeypatch.setattr(
             tasks.rename_project_from_prompt,
             "apply_async",
-            lambda *, args: enqueued.append(args),
+            lambda **message: enqueued.append(message),
         )
 
-        await tasks.start_int_renaming(project, credential=None)
+        await tasks.start_int_renaming(project, credential=credential)
 
-        assert enqueued == [(project.pk, None)]
+        if source == "bkaidev":
+            assert enqueued == [{"args": (project.pk, "user-token"), "kwargs": {"tenant_id": "tenant-alice"}}]
+        else:
+            assert enqueued == [{"args": (project.pk, None)}]
+
         record = await ProjIntRenaming.objects.aget(project_id=project.pk)
         assert record.status == IntRenamingStatus.PENDING
 

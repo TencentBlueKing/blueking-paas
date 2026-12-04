@@ -30,12 +30,18 @@ from app_spark_api.infras.bkaidev.exceptions import BkAidevGatewayError
 BKAPI_AUTHORIZATION_HEADER = "X-Bkapi-Authorization"
 
 
-def build_authorization_headers(access_token: str) -> dict[str, str]:
+def build_authorization_headers(access_token: str, *, tenant_id: str | None = None) -> dict[str, str]:
     """Build the headers that authenticate one user to the gateway.
 
     :param access_token: The user's access_token for this service's app.
+    :param tenant_id: The authenticated user's tenant, if supplied by the caller.
     """
-    return {BKAPI_AUTHORIZATION_HEADER: json.dumps({"access_token": access_token}, separators=(",", ":"))}
+    headers = {BKAPI_AUTHORIZATION_HEADER: json.dumps({"access_token": access_token}, separators=(",", ":"))}
+    # 独立探针可能只有手工提供的 token，不能替它猜租户。
+    if tenant_id is not None:
+        headers["X-Bk-Tenant-Id"] = tenant_id
+
+    return headers
 
 
 class BkAidevGatewayClient:
@@ -43,11 +49,14 @@ class BkAidevGatewayClient:
 
     Example::
 
-        client = BkAidevGatewayClient(base_url=access.base_url, access_token=access.access_token)
+        client = BkAidevGatewayClient(
+            base_url=access.base_url, access_token=access.access_token, tenant_id=access.tenant_id
+        )
         models = await client.list_models()
 
     :param base_url: The gateway's OpenAI-compatible v1 root, as given to a Runtime.
     :param access_token: The user's access_token for this service's app.
+    :param tenant_id: The tenant of the user whose access_token is used.
     :param timeout_seconds: Timeout of each request.
     :param transport: httpx transport; tests inject MockTransport.
     """
@@ -57,11 +66,13 @@ class BkAidevGatewayClient:
         *,
         base_url: str,
         access_token: str,
+        tenant_id: str,
         timeout_seconds: float = 10.0,
         transport: httpx2.AsyncBaseTransport | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._access_token = access_token
+        self._tenant_id = tenant_id
         self._timeout_seconds = timeout_seconds
         self._transport = transport
 
@@ -75,7 +86,9 @@ class BkAidevGatewayClient:
         url = f"{self._base_url}/models"
         async with httpx2.AsyncClient(timeout=self._timeout_seconds, transport=self._transport) as client:
             try:
-                response = await client.get(url, headers=build_authorization_headers(self._access_token))
+                response = await client.get(
+                    url, headers=build_authorization_headers(self._access_token, tenant_id=self._tenant_id)
+                )
             except httpx2.HTTPError as exc:
                 # 只带异常类型：httpx 的消息里可能带着请求细节，这里不冒把 token 写进日志的险。
                 raise BkAidevGatewayError(f"Requesting {url} failed: {type(exc).__name__}") from exc

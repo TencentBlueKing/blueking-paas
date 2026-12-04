@@ -56,11 +56,15 @@ async def start_int_renaming(project: Project, *, credential: UserCredential | N
     try:
         await ProjIntRenaming.objects.aget_or_create(project_id=project.pk)
         access_token = await fetch_bkaidev_access_token(credential) if requires_access_token() else None
+        # worker 没有登录态，必须把换票用户的租户跟 token 一起交给它。
+        tenant_id = credential.tenant_id if access_token and credential is not None else None
+
         # Celery 的投递是同步网络操作，在事件循环里直接调用会占住 worker。
         # TODO: access_token 是用户登录态凭据，现在明文随任务参数进了 broker 和监控面板。有了缓存后改成
         # 加密写入带 TTL 的缓存，任务只传引用、用完即删。
         await sync_to_async(rename_project_from_prompt.apply_async, thread_sensitive=False)(
             args=(project.pk, access_token),
+            **({"kwargs": {"tenant_id": tenant_id}} if tenant_id is not None else {}),
         )
     except Exception:
         logger.exception("Starting int renaming for project %s failed", project.pk)
@@ -68,18 +72,25 @@ async def start_int_renaming(project: Project, *, credential: UserCredential | N
 
 
 @shared_task(name="projects.rename_project_from_prompt")
-def rename_project_from_prompt(project_id: str, access_token: str | None = None) -> None:
+def rename_project_from_prompt(
+    project_id: str, access_token: str | None = None, *, tenant_id: str | None = None
+) -> None:
     """Celery 任务入口：在 worker 里构造模型客户端，然后执行命名。
 
     :param project_id: 要命名的项目。
     :param access_token: 走 bkaidev 网关时需要，由建项目的请求换好；其它来源为 None。
+    :param tenant_id: 换票用户的租户，旧任务消息可能没有此参数。
     """
-    async_to_sync(arename_project_from_prompt)(project_id, access_token=access_token)
+    async_to_sync(arename_project_from_prompt)(project_id, access_token=access_token, tenant_id=tenant_id)
 
 
-async def arename_project_from_prompt(project_id: str, *, access_token: str | None) -> None:
+async def arename_project_from_prompt(
+    project_id: str, *, access_token: str | None, tenant_id: str | None = None
+) -> None:
+    """Run project naming with the model configured for the worker."""
+
     try:
-        llm = build_llm_client(access_token=access_token)
+        llm = build_llm_client(access_token=access_token, tenant_id=tenant_id)
     except Exception:
         logger.exception("Building the LLM client for naming project %s failed", project_id)
         await _record_failure(project_id, START_FAILED_MESSAGE)

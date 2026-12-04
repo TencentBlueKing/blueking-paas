@@ -70,11 +70,13 @@ class GatewayLLMConfig:
     :param base_url: The gateway's OpenAI-compatible v1 root, without /chat/completions.
     :param access_token: The user's access_token for this service's app.
     :param model_id: The gateway's llm_code, without a vendor prefix, e.g. deepseek-v4-flash.
+    :param tenant_id: The authenticated user's tenant, if supplied with the token.
     """
 
     base_url: str = attrs.field(validator=validate_non_empty_string)
     access_token: str = attrs.field(validator=validate_non_empty_string, repr=False)
     model_id: str = attrs.field(validator=validate_non_empty_string)
+    tenant_id: str | None = attrs.field(default=None, validator=attrs.validators.optional(validate_non_empty_string))
 
 
 LLMConfig = FakeLLMConfig | DirectLLMConfig | GatewayLLMConfig

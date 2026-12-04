@@ -102,6 +102,11 @@ Agent 进程的监听端口。
 `X-Bkapi-Authorization` 的 `access_token` 字段，不带 `bk_app_code` / `bk_app_secret`。
 本组件不调创建空间 / 智能体的 API。
 
+### `APP_SPARK_AGENT_BK_AIDEV_TENANT_ID`
+
+AppSpark 启动 Runtime 时注入用户态 token 对应的租户，出站写入 `X-Bk-Tenant-Id`。独立运行时，
+如果网关启用了多租户校验，需要同时配置此值和 token；未配置时 Agent 不猜测租户。
+
 ### `APP_SPARK_AGENT_MODEL_ID`
 
 缺省为空。

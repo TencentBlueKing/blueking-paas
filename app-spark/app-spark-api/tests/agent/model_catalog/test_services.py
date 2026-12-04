@@ -35,7 +35,9 @@ from app_spark_api.infras.bk_access_token import UserCredential, UserCredentialT
 SSM_URL = "https://bkssm.example.com/api/v1/auth/access-tokens"
 LLM_BASE_URL = "https://bkaidev.apigw.example.com/prod/openapi/aidev/gateway/llm/v1"
 ACCESS_TOKEN = "user-access-token"
-CREDENTIAL = UserCredential(type=UserCredentialType.BK_TOKEN, value="login-cookie", username="alice")
+CREDENTIAL = UserCredential(
+    type=UserCredentialType.BK_TOKEN, value="login-cookie", username="alice", tenant_id="tenant-alice"
+)
 
 
 class FakeUpstream:
@@ -106,9 +108,26 @@ async def test_a_runtime_starts_on_the_configured_default_when_it_is_offered(bka
 
     access = await resolve_model_access(CREDENTIAL, transport=upstream.transport)
 
-    assert access == BkAidevModelAccess(base_url=LLM_BASE_URL, access_token=ACCESS_TOKEN, model_id="deepseek-v4-pro")
+    assert access == BkAidevModelAccess(
+        base_url=LLM_BASE_URL, access_token=ACCESS_TOKEN, model_id="deepseek-v4-pro", tenant_id=CREDENTIAL.tenant_id
+    )
     # 换来的 token 既交给 Runtime 也拿去取列表，缓存冷时也只换一次票。
     assert upstream.collect_urls() == [SSM_URL, f"{LLM_BASE_URL}/models"]
+    assert upstream.requests[-1].headers["X-Bk-Tenant-Id"] == CREDENTIAL.tenant_id
+
+
+async def test_gateway_catalog_cache_does_not_cross_tenants(bkaidev_settings, upstream):
+    upstream.model_ids = ["hy3"]
+    await services.list_models(CREDENTIAL, transport=upstream.transport)
+
+    other_user = UserCredential(
+        type=UserCredentialType.BK_TOKEN, value="other-cookie", username="bob", tenant_id="tenant-bob"
+    )
+    upstream.model_ids = ["deepseek-v4-pro"]
+    result = await services.list_models(other_user, transport=upstream.transport)
+
+    assert [model.id for model in result.models] == ["deepseek-v4-pro"]
+    assert upstream.requests[-1].headers["X-Bk-Tenant-Id"] == "tenant-bob"
 
 
 async def test_an_unset_default_model_id_falls_back_to_deepseek_v4_flash(bkaidev_settings, upstream):

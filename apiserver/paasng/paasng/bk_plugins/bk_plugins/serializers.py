@@ -17,6 +17,7 @@
 
 """Serializers for bk_plugins"""
 
+from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
@@ -147,7 +148,7 @@ class SysUpdateBkPluginProfileSLZ(serializers.ModelSerializer):
 
     def validate(self, attrs):
         if not attrs:
-            raise ValidationError("请求体中至少需要携带 introduction / contact / tag / distributors 中的一个字段")
+            raise ValidationError(_("请求体中至少需要携带 introduction / contact / tag / distributors 中的一个字段"))
         return attrs
 
 

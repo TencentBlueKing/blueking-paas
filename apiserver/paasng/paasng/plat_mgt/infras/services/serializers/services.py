@@ -28,6 +28,8 @@ from paasng.accessories.servicehub.manager import mixed_service_mgr
 from paasng.accessories.servicehub.remote.manager import RemoteServiceObj
 from paasng.utils.i18n import to_translated_field
 
+from .tls import TLSConfigSLZ
+
 # 增强服务名称规范
 ADDONS_SERVICE_NAME_REGEX = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]{1,30}[a-zA-Z0-9]$")
 
@@ -122,6 +124,18 @@ class ServiceCreateSLZ(serializers.Serializer):
             data[_translated_field] = data.pop(_field, "")
 
         return data
+
+    def validate_config(self, config: dict) -> dict:
+        """校验随服务配置保存的 TLS 证书挂载配置 (目录 / 文件名 / 环境变量名)"""
+        if (tls_config := config.get("tls_config")) is None:
+            return config
+        if not isinstance(tls_config, dict):
+            raise ValidationError(_("tls_config 必须是对象"))
+
+        slz = TLSConfigSLZ(data=tls_config, context={"service_name": self.initial_data.get("name") or ""})
+        if not slz.is_valid():
+            raise ValidationError({"tls_config": slz.errors})
+        return {**config, "tls_config": slz.validated_data}
 
     def validate(self, attrs):
         provider_name = attrs.get("provider_name")

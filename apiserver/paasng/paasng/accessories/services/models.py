@@ -17,10 +17,11 @@
 
 import json
 import logging
-from typing import TYPE_CHECKING, Dict, NamedTuple, Optional, Set
+from typing import TYPE_CHECKING, Any, Dict, NamedTuple, Optional, Set
 
 from blue_krill.models.fields import EncryptField
 from django.db import models
+from django.utils.translation import gettext as _
 from jsonfield import JSONField
 from translated_fields import TranslatedField, TranslatedFieldWithFallback
 
@@ -110,24 +111,35 @@ class Service(UuidAuditedModel):
             credentials[key] = value
         return credentials
 
+    @staticmethod
+    def merge_credentials(credentials: Dict[str, Any], tls_env_vars: Dict[str, str]) -> Dict[str, Any]:
+        """合并业务凭证与 TLS 证书路径的环境变量"""
+        if conflicting_keys := credentials.keys() & tls_env_vars.keys():
+            raise ValueError(
+                _("环境变量名冲突: {keys}, 请修改服务的 TLS 环境变量名配置").format(
+                    keys=", ".join(sorted(conflicting_keys))
+                )
+            )
+        return {**credentials, **tls_env_vars}
+
     def create_service_instance_by_plan(self, plan, params: Dict) -> "ServiceInstance":
         """provision service instance"""
         # handler load config
         service_handler_instance = self._get_service_vendor_instance(plan)
 
         # provision
-        raw_credentials, config = service_handler_instance.create(params=params)
+        instance_data = service_handler_instance.create(params=params)
 
-        credentials = self.format_credentials(
-            raw_credentials, prefix=self.name, protected_keys=service_handler_instance.protected_keys
-        )
+        credentials = self.format_credentials(instance_data.credentials, prefix=self.name)
+        credentials = self.merge_credentials(credentials, instance_data.tls_env_vars or {})
+
         service_instance_param = {
             "service": self,
             "credentials": json.dumps(credentials),
             "plan": plan,
             "tenant_id": plan.tenant_id,
         }
-        if config:
+        if config := instance_data.config:
             service_instance_param["config"] = config
 
         service_instance, _ = ServiceInstance.objects.get_or_create(**service_instance_param)
@@ -338,6 +350,8 @@ class ResourceId(models.Model):
 
 class InstanceData(NamedTuple):
     credentials: Dict
+    # TLS 证书路径的环境变量, 名为最终形态, 与业务凭证分开携带, 落库前合并
+    tls_env_vars: Optional[Dict] = None
     # NOTE: config
     # admin_url: will show admin entrance to developer
     # is_pre_created: whether this instance is pre-created（PreCreatedInstance）

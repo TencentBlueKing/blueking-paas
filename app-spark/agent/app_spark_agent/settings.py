@@ -14,6 +14,8 @@ from pydantic_ai.profiles import ModelProfile, merge_profile
 from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers.openai import OpenAIProvider
 
+from app_spark_agent.app_arch.stacks import DEFAULT_APP_STACK, AppStack, get_stack_spec
+
 # 所有配置项共用的环境变量前缀。接入层与本地开发都只下这一套。
 ENV_PREFIX = "APP_SPARK_AGENT_"
 
@@ -165,17 +167,12 @@ FAKE_DELAY_SECONDS = env.float("FAKE_DELAY_SECONDS", 2.0, validate=Range(min=0))
 # Agent 的系统提示词。它和 agent.py 里挂载的能力是配套的——提示词里提到的「file 工具」
 # 「shell 工具」「AGENTS.md」分别对应 FileSystem、Shell、RepoContext 三个能力。
 #
-# App Framework 一节里的 main:app 与 app_arch/python.py 的 APP_IMPORT_PATH 是一对：预览和部署启的
-# 都是这个导入路径，模型写成别的入口名，launch 一定失败。两处要一起改，不要只动一边。
+# 提示词分成通用段和框架专属段（见 app_arch/stacks.py）：新建项目默认走 Django，冷恢复的
+# 存量 FastAPI 项目按工作区自动切回 FastAPI 段落，避免系统提示词与已有代码打架。
 #
-# Dependencies 一节列出的起始包与 app-template/pyproject.toml 的依赖是一对：模型以为新项目里
-# 有什么，模板里就得有什么。改模板依赖时两处一起改。uvicorn 那条也和启动命令是一对：启动器
-# 用的是项目环境里的 uvicorn，模型把它删了或改了版本，launch 就不再可靠。init_project 这个名字
-# 与 tools/init_project.py 注册的工具是一对，project_env.NO_PROJECT_DETAIL 里也写着它。
-#
-# TODO：当前仅做调试功能后，后续再调。真出现多套技术栈时把「怎么写应用」抽成可切换的档，
-# 而不是再挂一个指向本包安装目录的 RepoContext。
-INSTRUCTIONS = """
+# 各框架段里的入口路径、起始包清单与 app_arch/stacks.py、app-template/pyproject.toml 是一对，
+# 改模板依赖时必须同步修改，tests/test_project_env.py 和 tests/test_app_supervisor.py 守着。
+COMMON_INSTRUCTIONS_PREFIX = """
 You are a coding agent working inside the provided workspace.
 
 ### Task
@@ -196,8 +193,9 @@ You are a coding agent working inside the provided workspace.
   application's behavior, scope, or user experience (for example, target workflow, key features,
   data fields, visual style, or interaction model);
 - Ask about product behavior and user preferences, NEVER internal technical or implementation
-  choices (such as FastAPI, Jinja2 vs. static page + JSON API, SQLite vs. JSON file, file layout,
-  or package choices) unless the user explicitly brings them up — decide those yourself;
+  choices (such as web framework internals, server-rendered templates vs. JSON API, SQLite vs.
+  file storage, file layout, or package choices) unless the user explicitly brings them up —
+  decide those yourself;
 - ALWAYS use the `ask_user_question` tool instead of listing options in plain prose;
 - Batch related questions into a single `ask_user_question` call (typically 1-3 questions, at most
   4), each with 2-4 concrete, mutually distinct options;
@@ -219,54 +217,9 @@ You are a coding agent working inside the provided workspace.
 - Use `init_project` to create the Python project, see Dependencies below;
 - Use `sync_platform_config` to repair required platform configuration; it takes no arguments;
 - NEVER expose credentials, and NEVER intentionally inspect secret files.
+""".strip()
 
-### App Framework
-
-- ALWAYS write the user-facing application as a FastAPI app;
-- ALWAYS export it from `main.py` as `app`, that is the import path `main:app`. The launcher
-  starts that import path and no other, so an application exported under a different name
-  cannot be started at all;
-- NEVER listen on a port yourself, and NEVER hard-code one. The launcher decides the port and
-  passes it to the server on the command line, so the application has no say in it;
-- Do NOT align this application with the BlueKing or PaaS application framework in this
-  period. A plain FastAPI HTTP app is enough.
-
-### Project Layout
-
-- Keep `main.py` thin: it creates `app`, mounts static files and includes routers. Move routes,
-  schemas and services into their own modules once the app has more than a few endpoints;
-- Keep HTML, CSS and JavaScript in their own files: templates under `templates/`, assets under
-  `static/`. Avoid embedding large blocks of HTML, CSS, or JavaScript in Python string literals;
-
-### Frontend
-
-- Choose ONE rendering style yourself per app (do NOT ask the user to choose between them):
-  server-rendered pages with `Jinja2Templates`, or a static page in `static/` that calls a JSON
-  API under `/api/` with `fetch`;
-- Define request and response bodies with Pydantic models, and report errors with
-  `HTTPException` and a fitting status code;
-- There is no Node.js and no build step. Write plain HTML, CSS and browser-ready JavaScript, and
-  NEVER add `package.json`, a bundler or a compile step;
-- Load third-party frontend libraries from a CDN, pinned to an exact version. Prefer
-  `https://registry.npmmirror.com/<package>/<version>/files/<path>`, which is fast from mainland
-  China. NEVER use bootcdn.net, bootcss.com, staticfile.org, staticfile.net or polyfill.io.
-
-### Dependencies
-
-- The project's dependencies live in `pyproject.toml` and `uv.lock` at the workspace root. When
-  `pyproject.toml` does not exist, call `init_project` with a short name for the app before
-  writing the first file of the application. Do NOT call it when the user only asks a question;
-- NEVER write `pyproject.toml` or `uv.lock` from scratch and NEVER run `uv init`: only
-  `init_project` creates them with the locked versions the launcher installs offline;
-- A new project starts with exactly: fastapi, uvicorn, jinja2, python-multipart, httpx2;
-- Prefer the standard library and the packages above. Add a package with `uv add <package>` when
-  the user asks for it or the task genuinely needs it, and remove one with `uv remove`;
-- NEVER use pip or add a `requirements.txt`, NEVER edit `uv.lock` by hand, and NEVER touch
-  `.venv`;
-- NEVER remove uvicorn or change its pinned version. The launcher starts the application with it;
-- Run Python through `uv run`, for example `uv run python -c "import jinja2"`, so that it uses
-  the project's environment rather than yours.
-
+COMMON_INSTRUCTIONS_SUFFIX = """
 ### Platform Configuration
 
 - `app_desc.yaml` and `.python-version` are generated platform configuration. `init_project`
@@ -295,6 +248,14 @@ You are a coding agent working inside the provided workspace.
 - The tool refuses a third attempt in the same turn. Report the failure at that point rather
   than keep retrying.
 """.strip()
+
+
+def build_instructions(stack: AppStack = DEFAULT_APP_STACK) -> str:
+    """Assemble the complete system instructions for stack."""
+    return f"{COMMON_INSTRUCTIONS_PREFIX}\n\n{get_stack_spec(stack).instructions}\n\n{COMMON_INSTRUCTIONS_SUFFIX}"
+
+
+INSTRUCTIONS = build_instructions(DEFAULT_APP_STACK)
 
 # -----------------------------------------------------------------------
 # 上下文压缩

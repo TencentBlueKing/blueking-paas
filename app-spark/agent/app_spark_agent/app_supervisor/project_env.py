@@ -50,6 +50,9 @@ SYNC_TIMEOUT_SECONDS = 300.0
 # 失败时交回模型的 uv 输出尾巴。uv 把真正的原因写在最后几行，全文在应用日志里。
 SYNC_OUTPUT_TAIL_CHARS = 2000
 
+# 启动前钩子（如 Django migrate）的超时上限。建表正常在一两秒内完成，留足余量防冷盘抖动。
+PRE_START_TIMEOUT_SECONDS = 60.0
+
 # 指向 agent 自己的环境，交给项目的 uv 会出事：UV_PROJECT_ENVIRONMENT 会让 uv sync 把 agent
 # 的 venv 按项目依赖「对齐」掉；VIRTUAL_ENV 是以 `uv run` 启动 agent 时留下的，只会招来
 # 「与项目环境不符」的告警。
@@ -184,6 +187,53 @@ async def sync_project_environment(workspace: Path, log_path: Path) -> None:
             tail = await asyncio.to_thread(_read_tail, output, start)
             raise AppLaunchFailed(
                 f"Installing the project's dependencies failed (`uv sync` exited with {process.returncode}):\n{tail}"
+            )
+
+
+async def run_pre_start_command(
+    workspace: Path,
+    args: tuple[str, ...],
+    log_path: Path,
+    *,
+    env: Mapping[str, str],
+) -> None:
+    """Run a stack's pre-start step (such as Django migrate) inside the project's environment."""
+    python = project_python(workspace)
+    command_label = " ".join(("python", *args))
+
+    with _open_output(log_path) as output:
+        start = output.seek(0, os.SEEK_END)
+        try:
+            process = await asyncio.create_subprocess_exec(
+                str(python),
+                *args,
+                cwd=workspace,
+                env=dict(env),
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=output,
+                stderr=asyncio.subprocess.STDOUT,
+                # 独立进程组：超时或被取消时连子进程一起清理。
+                start_new_session=True,
+            )
+        except OSError as exc:
+            raise AppLaunchFailed(f"Pre-start command `{command_label}` could not be started: {exc}") from exc
+
+        try:
+            await asyncio.wait_for(process.wait(), PRE_START_TIMEOUT_SECONDS)
+        except TimeoutError:
+            tail = await asyncio.to_thread(_read_tail, output, start)
+            raise AppLaunchFailed(
+                f"Pre-start command `{command_label}` did not finish within {PRE_START_TIMEOUT_SECONDS:.0f}s:\n{tail}"
+            ) from None
+        finally:
+            if process.returncode is None:
+                killpg_ignore_absent(process.pid, signal.SIGKILL)
+                await process.wait()
+
+        if process.returncode != 0:
+            tail = await asyncio.to_thread(_read_tail, output, start)
+            raise AppLaunchFailed(
+                f"Pre-start command `{command_label}` failed (exited with {process.returncode}):\n{tail}"
             )
 
 

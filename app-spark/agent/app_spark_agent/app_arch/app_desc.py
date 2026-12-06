@@ -6,9 +6,10 @@
 #
 #     http://opensource.org/licenses/MIT
 #
-# Unless required by applicable law or agreed to in writing, the License is distributed on an
-# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
-# License for the specific language governing permissions and limitations under the License.
+# Unless required by applicable law or agreed to in writing, software distributed under
+# the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+# either express or implied. See the License for the specific language governing permissions and
+# limitations under the License.
 #
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
@@ -19,6 +20,7 @@ from pathlib import Path
 
 from app_spark_agent.app_arch.files import FileSyncResult, sync_text_files
 from app_spark_agent.app_arch.python import build_proc_command
+from app_spark_agent.app_arch.stacks import DEFAULT_APP_STACK, AppStack, resolve_workspace_stack
 
 # Format references:
 # https://github.com/TencentBlueKing/blueking-paas/blob/main/apiserver/paasng/paasng/platform/bkapp_model/serializers/v1alpha2.py
@@ -31,9 +33,9 @@ APP_DESC_FILENAME = "app_desc.yaml"
 DEPLOY_PORT = 5000
 
 
-def render_app_desc() -> str:
-    """Return the complete platform-owned app_desc.yaml document."""
-    command = build_proc_command(DEPLOY_PORT)
+def render_app_desc(*, stack: AppStack = DEFAULT_APP_STACK) -> str:
+    """Return the complete platform-owned app_desc.yaml document for stack."""
+    command = build_proc_command(DEPLOY_PORT, stack=stack)
     return f"""specVersion: 3
 module:
   language: Python
@@ -50,6 +52,7 @@ module:
 """
 
 
-def sync_app_desc(workspace: Path) -> FileSyncResult:
-    """Create or repair the Developer Center application description."""
-    return sync_text_files(workspace, {APP_DESC_FILENAME: render_app_desc()})
+def sync_app_desc(workspace: Path, *, stack: AppStack | None = None) -> FileSyncResult:
+    """Create or repair the Developer Center application description for workspace."""
+    resolved = resolve_workspace_stack(workspace) if stack is None else stack
+    return sync_text_files(workspace, {APP_DESC_FILENAME: render_app_desc(stack=resolved)})

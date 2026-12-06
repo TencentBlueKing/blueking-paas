@@ -11,8 +11,8 @@
 !agent/uv.lock
 !agent/README.md
 !agent/app_spark_agent/**
-!agent/app-template/pyproject.toml
-!agent/app-template/uv.lock
+!agent/app-template/**
+agent/app-template/.venv/**
 **/__pycache__/
 **/*.pyc
 **/.mypy_cache/

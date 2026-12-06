@@ -30,6 +30,7 @@ from pydantic_ai_harness.repo_context import RepoContext
 from pydantic_ai_harness.shell import LLM_API_KEY_ENV_PATTERNS
 
 from app_spark_agent import settings
+from app_spark_agent.app_arch.stacks import resolve_workspace_stack
 from app_spark_agent.app_supervisor.project_env import uv_environ
 from app_spark_agent.bkaidev.auth import (
     OPENAI_API_KEY_PLACEHOLDER,
@@ -283,9 +284,15 @@ def create_agent(
         AskUser(answerer=None),
         build_compaction(model),
     ]
+
+    # 动态按 workspace 决定技术栈指令：Agent 在 Runtime 启动时构造，而历史项目的代码要到
+    # POST /workspace/restore 才落盘。每轮动态解析，存量 FastAPI 项目才不会拿到 Django 指令。
+    def resolve_instructions() -> str:
+        return settings.build_instructions(resolve_workspace_stack(workspace_path))
+
     return Agent(
         model,
-        instructions=settings.INSTRUCTIONS,
+        instructions=resolve_instructions,
         capabilities=capabilities,
         tools=tools,
         output_type=[str, DeferredToolRequests],

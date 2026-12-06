@@ -11,9 +11,11 @@ import pytest
 
 from app_spark_agent.app_arch.files import AppArchErrorCode, FileSyncResult, FileSyncStatus
 from app_spark_agent.app_arch.python import (
+    DJANGO_SCAFFOLD_FILES,
     EXISTS_DETAIL,
     PYTHON_PROJECT_FILES,
     REPLACED_LOCK_DETAIL,
+    TEMPLATE_PROJECT_FILES,
     normalize_project_name,
     sync_python_project,
 )
@@ -22,11 +24,16 @@ from app_spark_agent.app_supervisor import uv_environ
 TEMPLATE = Path(__file__).parents[2] / "app-template"
 
 
-def root_package(lock: Path) -> dict[str, object]:
+def get_root_package(lock: Path) -> dict[str, object]:
     """Return the lock's entry for the project itself, the one uv records as virtual."""
     packages = tomllib.loads(lock.read_text())["package"]
     (root,) = [package for package in packages if package["source"] == {"virtual": "."}]
     return root
+
+
+def collect_relative_files(root: Path) -> set[str]:
+    """Return all workspace-relative file paths under root."""
+    return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
 
 
 class TestNormalizeName:
@@ -56,13 +63,13 @@ class TestInit:
         assert type(result) is FileSyncResult
         assert result == FileSyncResult(
             status=FileSyncStatus.SYNCED,
-            files=PYTHON_PROJECT_FILES,
-            changed=PYTHON_PROJECT_FILES,
+            files=TEMPLATE_PROJECT_FILES,
+            changed=TEMPLATE_PROJECT_FILES,
             detail="Created Python project todo-board.",
         )
         assert tomllib.loads((tmp_path / "pyproject.toml").read_text())["project"]["name"] == "todo-board"
-        assert root_package(tmp_path / "uv.lock")["name"] == "todo-board"
-        assert {path.name for path in tmp_path.iterdir()} == set(PYTHON_PROJECT_FILES)
+        assert get_root_package(tmp_path / "uv.lock")["name"] == "todo-board"
+        assert collect_relative_files(tmp_path) == set(TEMPLATE_PROJECT_FILES)
 
     def test_nothing_but_the_name_differs_from_the_template(self, tmp_path: Path) -> None:
         """锁文件其余部分逐字不变，uv 才认它没过期，新项目首次启动才能只走预热好的缓存。"""
@@ -73,6 +80,9 @@ class TestInit:
             template = (TEMPLATE / name).read_text().splitlines()
             changed = [(old, new) for old, new in zip(template, written, strict=True) if old != new]
             assert changed == [('name = "app"', 'name = "todo-board"')]
+
+        for name in DJANGO_SCAFFOLD_FILES:
+            assert (tmp_path / name).read_text() == (TEMPLATE / name).read_text()
 
     def test_uv_still_considers_the_renamed_lock_fresh(self, tmp_path: Path) -> None:
         """改了名的锁文件不需要联网重锁：空缓存、断网下 uv 也认它与 pyproject.toml 一致。"""
@@ -104,7 +114,7 @@ class TestInit:
 
         assert result == FileSyncResult(
             status=FileSyncStatus.UNCHANGED,
-            files=PYTHON_PROJECT_FILES,
+            files=TEMPLATE_PROJECT_FILES,
             detail=EXISTS_DETAIL,
         )
         assert sorted(path.name for path in tmp_path.iterdir()) == ["pyproject.toml"]
@@ -122,12 +132,12 @@ class TestInit:
 
         assert result == FileSyncResult(
             status=FileSyncStatus.SYNCED,
-            files=PYTHON_PROJECT_FILES,
-            changed=PYTHON_PROJECT_FILES,
+            files=TEMPLATE_PROJECT_FILES,
+            changed=TEMPLATE_PROJECT_FILES,
             detail=f"Created Python project todo-board. {REPLACED_LOCK_DETAIL}",
         )
-        assert {path.name for path in tmp_path.iterdir()} == set(PYTHON_PROJECT_FILES)
-        assert root_package(tmp_path / "uv.lock")["name"] == "todo-board"
+        assert collect_relative_files(tmp_path) == set(TEMPLATE_PROJECT_FILES)
+        assert get_root_package(tmp_path / "uv.lock")["name"] == "todo-board"
 
     def test_a_missing_template_is_returned_instead_of_raised(self, tmp_path: Path) -> None:
         workspace = tmp_path / "workspace"
@@ -145,7 +155,7 @@ class TestInit:
 
         assert result == FileSyncResult(
             status=FileSyncStatus.FAILED,
-            files=PYTHON_PROJECT_FILES,
+            files=TEMPLATE_PROJECT_FILES,
             errcode=AppArchErrorCode.INVALID_PROJECT_NAME,
             detail=(
                 "'待办看板' cannot be used as a project name. Use at most 64 "

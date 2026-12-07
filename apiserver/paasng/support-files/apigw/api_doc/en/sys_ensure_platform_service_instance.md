@@ -22,7 +22,7 @@ The instance uses the plan configured for the platform and the add-on service. N
 
 | Field | Type | Required | Description |
 | ------- | ------ | ---------- | ------------- |
-| idempotency_key | string | Yes | Idempotency key, only letters, digits, underscores and hyphens are allowed, at most 64 characters |
+| idempotency_key | string | Yes | Idempotency key, only lowercase letters, digits, underscores and hyphens are allowed, at most 64 characters |
 | tenant_id | string | Yes | Tenant ID of the instance |
 | operator | string | No | Username of the operator, only used for recording |
 

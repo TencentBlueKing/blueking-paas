@@ -93,6 +93,7 @@ class TestEnsure:
             {"idempotency_key": "spark-demo"},
             {"idempotency_key": "", "tenant_id": "default"},
             {"idempotency_key": "spark/demo", "tenant_id": "default"},
+            {"idempotency_key": "Spark-Demo", "tenant_id": "default"},
             {"idempotency_key": "项目", "tenant_id": "default"},
             {"idempotency_key": "a" * 65, "tenant_id": "default"},
         ],

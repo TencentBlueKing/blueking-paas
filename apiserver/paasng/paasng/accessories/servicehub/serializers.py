@@ -300,8 +300,9 @@ class PossiblePlansOutputSLZ(serializers.Serializer):
 class PlatformServiceInstanceEnsureInputSLZ(serializers.Serializer):
     """申请平台增强服务实例"""
 
+    # 只允许小写：本地登记表与远程服务的幂等记录在常见的数据库排序规则下比较时都不区分大小写
     idempotency_key = serializers.RegexField(
-        r"^[a-zA-Z0-9_-]+$",
+        r"^[a-z0-9_-]+$",
         max_length=64,
         help_text="幂等键，同一平台、同一服务下相同的幂等键对应同一个实例",
     )

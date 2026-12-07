@@ -59,9 +59,8 @@ def list_e2b_clusters(application: Application) -> QuerySet[Cluster]:
 
 def get_pinned_e2b_cluster_name(application: Application) -> str | None:
     """应用级配置里指定的 e2b 集群，未指定时为空"""
-    return (
-        SandboxAppSettings.objects.filter(application=application).values_list("e2b_cluster_name", flat=True).first()
-    ) or None
+    settings = SandboxAppSettings.objects.filter(application=application).first()
+    return settings.e2b_cluster_name if settings else None
 
 
 def filter_assignable_e2b_cluster(tenant_id: str, cluster_name: str) -> QuerySet[Cluster]:

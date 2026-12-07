@@ -329,9 +329,9 @@ class ApplicationBuilder(BaseBuilder):
         )
         overridden = set(version_env_vars) & set(extra_envs)
         if overridden:
-            logger.warning(
-                "platform-injected env vars override user-configured ones: %s", ", ".join(sorted(overridden))
-            )
+            keys = ", ".join(sorted(overridden))
+            logger.warning("platform-injected env vars override user-configured ones: %s", keys)
+            self.stream.write_message(Style.Warning(_("平台注入的环境变量覆盖了应用配置的同名变量: {}").format(keys)))
         extra_envs.update(version_env_vars)
 
         # Start the background build process

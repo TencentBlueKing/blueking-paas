@@ -71,3 +71,6 @@ class ClientAction(StrStructuredEnum):
 
     # 给会创建应用的系统在创建前检查应用 ID 和名称能否使用
     VALIDATE_APP_BASIC_INFO = EnumField("sysapi:validate:app-basic-info", label=_("校验应用 ID 和名称"))
+
+    # 仅供 AIDEV 使用: 编辑 AI Agent 插件应用的市场档案 (简介, 联系人, 分类, 使用方)
+    MANAGE_PLUGIN_PROFILE = EnumField("sysapi:manage:plugin-profile", label=_("管理插件档案"))

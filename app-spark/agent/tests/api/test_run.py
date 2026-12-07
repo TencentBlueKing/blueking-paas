@@ -20,7 +20,7 @@ from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls
 from app_spark_agent import settings
 from app_spark_agent.agent import _build_gateway_model
 from app_spark_agent.app_arch.architecture import SYNC_FILENAMES
-from app_spark_agent.app_arch.python import PYTHON_PROJECT_FILES
+from app_spark_agent.app_arch.python import TEMPLATE_PROJECT_FILES
 from app_spark_agent.attachments import ATTACHMENT_FETCH_FAILED_TEXT
 from app_spark_agent.tools import build_init_project_tool
 from tests.api.support import (
@@ -409,7 +409,7 @@ def test_the_model_creates_the_project_with_init_project(make_api: ApiFactory, t
     api = make_api(model=FunctionModel(stream_function=stream), tools=[build_init_project_tool(workspace)])
     run_turn(api, conversation_id=str(uuid4()))
 
-    initialized_files = (*PYTHON_PROJECT_FILES, *SYNC_FILENAMES)
+    initialized_files = (*TEMPLATE_PROJECT_FILES, *SYNC_FILENAMES)
     assert results == [
         {
             "status": "synced",
@@ -422,6 +422,8 @@ def test_the_model_creates_the_project_with_init_project(make_api: ApiFactory, t
     assert sorted(path.name for path in workspace.iterdir() if path.name != ".git") == [
         ".python-version",
         "app_desc.yaml",
+        "config",
+        "manage.py",
         "pyproject.toml",
         "uv.lock",
     ]

@@ -36,16 +36,17 @@ def build_init_project_tool(workspace: Path) -> Callable[[str], FileSyncResult]:
     architecture = AppArchitecture(workspace)
 
     def init_project(name: str) -> FileSyncResult:
-        """Create the Python project for this app from the platform's template.
+        """Create the Python Django project for this app from the platform's template.
 
-        Call this once, before writing the application's first file. It writes `pyproject.toml`
-        and `uv.lock` with the starting dependencies already locked, plus the platform-owned
-        `app_desc.yaml` and `.python-version` files required for deployment.
-        When `pyproject.toml` already exists it keeps the project files as they are and only
-        repairs the platform files; a `uv.lock` left without one is replaced.
+        Call this once, before writing the application's first file. It writes pyproject.toml
+        and uv.lock with the starting dependencies already locked, the starter Django skeleton
+        (manage.py and config/), plus the platform-owned app_desc.yaml and .python-version files
+        required for deployment.
+        When pyproject.toml already exists it keeps the project files as they are and only
+        repairs the platform files; a uv.lock left without one is replaced.
 
         :param name: A short name for the app in lowercase ASCII letters, digits and hyphens,
-            for example `todo-board`. Spaces, underscores and dots become hyphens.
+            for example todo-board. Spaces, underscores and dots become hyphens.
         """
         return architecture.init_project(name)
 

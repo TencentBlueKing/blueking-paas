@@ -29,6 +29,8 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    # Only for unit tests that spawn a real Django WSGI process through the test interpreter.
+    "gunicorn==27.0.1",
     "mypy>=2.3.0,<3.0.0",
     "pyright>=1.1.411",
     "pytest>=9.1.1",
@@ -76,4 +78,5 @@ extend-ignore = ["TC", "PLR0911"]
 known-first-party = ["app_spark_agent"]
 
 [tool.ruff.lint.per-file-ignores]
+"app-template/manage.py" = ["INP001"]
 "tests/**" = ["S101", "TC", "SIM117", "ASYNC109", "PT013", "PT017"]

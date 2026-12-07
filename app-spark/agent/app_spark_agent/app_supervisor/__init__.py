@@ -24,7 +24,11 @@ uv 的环境变量，以及每次启动前的依赖对齐。
 
 from app_spark_agent.app_supervisor.app_spec import build_app_spec, build_child_environ
 from app_spark_agent.app_supervisor.process import ManagedProcess, ProcessRegistry, ProcessSpec
-from app_spark_agent.app_supervisor.project_env import sync_project_environment, uv_environ
+from app_spark_agent.app_supervisor.project_env import (
+    run_pre_start_command,
+    sync_project_environment,
+    uv_environ,
+)
 from app_spark_agent.app_supervisor.starter import PreviewStarter
 from app_spark_agent.app_supervisor.supervisor import AppSupervisor
 from app_spark_agent.app_supervisor.types import (
@@ -54,6 +58,7 @@ __all__ = [
     "ProcessSpec",
     "build_app_spec",
     "build_child_environ",
+    "run_pre_start_command",
     "sync_project_environment",
     "uv_environ",
 ]

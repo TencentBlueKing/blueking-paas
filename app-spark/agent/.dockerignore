@@ -1,5 +1,7 @@
 .venv
 app-template/.venv
+app-template/db.sqlite3*
+app-template/staticfiles
 __pycache__
 *.pyc
 .mypy_cache

@@ -86,7 +86,7 @@ def build_server_args(port: int, *, stack: AppStack = DEFAULT_APP_STACK) -> tupl
     """Return the WSGI/ASGI server arguments shared by preview and deployment for stack."""
     spec = get_stack_spec(stack)
 
-    if spec.server_module == "gunicorn":
+    if stack is AppStack.DJANGO:
         # FIXME(mysql): 过渡期使用 SQLite 时显式锁死 --workers 1，覆盖 bk-buildpack-python 自动注入的
         # WEB_CONCURRENCY，避免多进程并发写同一个 db.sqlite3 触发 database is locked；同时配合
         # --threads 4 防止单线程同步 worker 在慢请求下阻塞整站。切到 MySQL 增强服务后放开 --workers。
@@ -108,7 +108,7 @@ def build_server_args(port: int, *, stack: AppStack = DEFAULT_APP_STACK) -> tupl
 
     return (
         "-m",
-        spec.server_module,
+        "uvicorn",
         spec.import_path,
         "--host",
         APP_LISTEN_HOST,
@@ -140,6 +140,8 @@ def sync_python_project(
     template: Path | None = None,
 ) -> FileSyncResult:
     """Write the template under raw_name, when the workspace has no pyproject.toml."""
+
+    # 所有失败结果折叠成 FileSyncResult 而不是抛异常：工具抛异常会打断整轮对话，折叠后模型可以换个名字重试。
     name = normalize_project_name(raw_name)
     if name is None:
         return FileSyncResult(
@@ -154,11 +156,11 @@ def sync_python_project(
 
     # 只看 pyproject.toml，与 launch 判「还没有项目」的条件（project_env.NO_PROJECT_DETAIL）一致，
     # 否则两边会把模型互相推给对方。有 pyproject.toml 就永不覆盖：不管是已有 Django 项目还是存量
-    # FastAPI 项目，都不会被重写。
+    # FastAPI 项目，都不会被重写；files 只报项目依赖文件，避免把不存在的 Django 骨架报给存量 FastAPI 项目。
     if (workspace / "pyproject.toml").exists():
         return FileSyncResult(
             status=FileSyncStatus.UNCHANGED,
-            files=TEMPLATE_PROJECT_FILES,
+            files=PYTHON_PROJECT_FILES,
             detail=EXISTS_DETAIL,
         )
 

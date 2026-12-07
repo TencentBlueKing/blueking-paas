@@ -273,8 +273,8 @@ def create_agent(
                 "APP_SPARK_AGENT_*",
             ),
         ),
-        # 只有 workspace 这一个 repo。「怎么写应用」在 settings.INSTRUCTIONS 里无条件生效，
-        # 不再拿第二个 RepoContext 指向本包安装目录。
+        # 只有 workspace 这一个 repo。「怎么写应用」由下方的动态 instructions 回调按工作区技术栈
+        # 注入，不再拿第二个 RepoContext 指向本包安装目录。
         RepoContext(
             filenames=("AGENTS.md",),
             nested_traversal=True,

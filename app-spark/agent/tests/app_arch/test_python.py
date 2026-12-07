@@ -117,7 +117,7 @@ class TestInit:
 
         assert result == FileSyncResult(
             status=FileSyncStatus.UNCHANGED,
-            files=TEMPLATE_PROJECT_FILES,
+            files=PYTHON_PROJECT_FILES,
             detail=EXISTS_DETAIL,
         )
         assert sorted(path.name for path in tmp_path.iterdir()) == ["pyproject.toml"]

@@ -42,7 +42,6 @@ class StackSpec:
     """Framework-specific contract shared by launch, deployment, and system instructions."""
 
     stack: AppStack
-    server_module: str
     import_path: str
     pre_start_args: tuple[str, ...] | None
     instructions: str
@@ -164,14 +163,12 @@ FASTAPI_INSTRUCTIONS = """
 _STACK_SPECS: dict[AppStack, StackSpec] = {
     AppStack.DJANGO: StackSpec(
         stack=AppStack.DJANGO,
-        server_module="gunicorn",
         import_path="config.wsgi:application",
         pre_start_args=("manage.py", "migrate", "--noinput"),
         instructions=DJANGO_INSTRUCTIONS,
     ),
     AppStack.FASTAPI: StackSpec(
         stack=AppStack.FASTAPI,
-        server_module="uvicorn",
         import_path="main:app",
         pre_start_args=None,
         instructions=FASTAPI_INSTRUCTIONS,

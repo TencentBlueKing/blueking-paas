@@ -11,9 +11,9 @@ from app_spark_agent.app_arch.architecture import SYNC_FILENAMES, AppArchitectur
 from app_spark_agent.app_arch.files import AppArchErrorCode, FileSyncResult, FileSyncStatus
 from app_spark_agent.app_arch.python import (
     EXISTS_DETAIL,
+    PYTHON_PROJECT_FILES,
     PYTHON_VERSION,
     PYTHON_VERSION_FILENAME,
-    TEMPLATE_PROJECT_FILES,
     build_proc_command,
 )
 from app_spark_agent.app_arch.stacks import AppStack, resolve_workspace_stack
@@ -146,7 +146,7 @@ def test_init_on_an_existing_project_keeps_it_but_repairs_platform_configuration
 
     assert architecture.init_project("todo-board") == FileSyncResult(
         status=FileSyncStatus.SYNCED,
-        files=(*TEMPLATE_PROJECT_FILES, *SYNC_FILENAMES),
+        files=(*PYTHON_PROJECT_FILES, *SYNC_FILENAMES),
         changed=SYNC_FILENAMES,
         detail=EXISTS_DETAIL,
     )
@@ -157,7 +157,7 @@ def test_init_on_an_existing_project_keeps_it_but_repairs_platform_configuration
 
     assert architecture.init_project("todo-board") == FileSyncResult(
         status=FileSyncStatus.UNCHANGED,
-        files=(*TEMPLATE_PROJECT_FILES, *SYNC_FILENAMES),
+        files=(*PYTHON_PROJECT_FILES, *SYNC_FILENAMES),
         detail=EXISTS_DETAIL,
     )
 

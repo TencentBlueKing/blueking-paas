@@ -1449,7 +1449,7 @@ paths:
           method: patch
           path: /{env.BKPAAS_SUB_PATH}backend/sys/api/bk_plugins/{code}/profile/
           matchSubpath: false
-          timeout: 10
+          timeout: 0
         pluginConfigs: []
         authConfig:
           userVerifiedRequired: false

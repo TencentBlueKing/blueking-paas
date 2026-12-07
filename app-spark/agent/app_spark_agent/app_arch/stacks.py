@@ -71,8 +71,8 @@ DJANGO_INSTRUCTIONS = """
   `uv run python manage.py startapp <app_name>` or hand-written) and register them in
   `INSTALLED_APPS` and `config/urls.py`;
 - After adding or modifying models, ALWAYS create migrations with
-  `uv run python manage.py makemigrations` and apply them with
-  `uv run python manage.py migrate`. Commit the migration files in `migrations/`; the launcher
+  `uv run python manage.py makemigrations --noinput` and apply them with
+  `uv run python manage.py migrate --noinput`. Commit the migration files in `migrations/`; the launcher
   also runs `manage.py migrate --noinput` before starting so cold-restored sandboxes have tables;
 - Access the database through Django ORM and migrations, NEVER import `sqlite3` directly, open
   `db.sqlite3` as a file, or rely on SQLite-only SQL syntax, so the app stays compatible when
@@ -111,7 +111,7 @@ DJANGO_INSTRUCTIONS = """
   `.venv`;
 - NEVER remove gunicorn or change its pinned version. The launcher starts the application with it;
 - Run Python and Django commands through `uv run`, for example
-  `uv run python manage.py check` or `uv run python manage.py makemigrations`, so that they use
+  `uv run python manage.py check` or `uv run python manage.py makemigrations --noinput`, so that they use
   the project's environment rather than yours.
 """.strip()
 

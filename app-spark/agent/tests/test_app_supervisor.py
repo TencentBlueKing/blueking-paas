@@ -234,7 +234,12 @@ def test_spec_starts_the_import_path_the_instructions_promise(tmp_path: Path, st
 
     assert stack_spec.import_path in spec.argv
     assert stack_spec.import_path in settings.build_instructions(stack)
-    assert any("8123" in arg for arg in spec.argv)
+    if stack is AppStack.DJANGO:
+        bind_index = spec.argv.index("--bind")
+        assert spec.argv[bind_index : bind_index + 2] == ("--bind", "0.0.0.0:8123")
+    else:
+        port_index = spec.argv.index("--port")
+        assert spec.argv[port_index : port_index + 2] == ("--port", "8123")
     assert spec.cwd == tmp_path
 
 

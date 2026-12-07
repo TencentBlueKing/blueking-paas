@@ -133,7 +133,7 @@ def get_template_statuses(
     所以只反映此刻的结果
     """
     try:
-        cluster_name = select_e2b_cluster(application.tenant_id, application.region).name
+        cluster_name = select_e2b_cluster(application).name
     except E2BClusterUnavailable:
         return {t.resource_name: E2BTemplateStatus.NO_CLUSTER for t in templates}
 

@@ -25,7 +25,11 @@ def test_app_desc_contains_the_canonical_command_and_service_port(tmp_path: Path
     assert shlex.split(django_command) == [
         "sh",
         "-c",
-        ("python manage.py migrate --noinput && exec python -m gunicorn config.wsgi:application --bind 0.0.0.0:5000"),
+        (
+            "python manage.py migrate --noinput && "
+            "exec python -m gunicorn config.wsgi:application --bind 0.0.0.0:5000 "
+            "--workers 1 --threads 4 --access-logfile - --error-logfile -"
+        ),
     ]
     assert (
         render_app_desc(stack=AppStack.DJANGO)
@@ -70,16 +74,24 @@ def test_resolve_workspace_stack_handles_new_explicit_and_legacy_workspaces(tmp_
     # Empty workspace defaults to Django.
     assert resolve_workspace_stack(tmp_path) is AppStack.DJANGO
 
-    # Legacy FastAPI workspace without [tool.app-spark] is inferred from dependencies.
-    (tmp_path / "pyproject.toml").write_text('[project]\nname = "legacy"\ndependencies = ["fastapi>=0.143.0"]\n')
+    # Missing pyproject.toml still checks entry files before defaulting.
+    (tmp_path / "main.py").write_text("app = None\n")
+    assert resolve_workspace_stack(tmp_path) is AppStack.FASTAPI
+    (tmp_path / "main.py").unlink()
+
+    # Legacy FastAPI workspace without [tool.app-spark] stays FastAPI even if django is added
+    # without a manage.py skeleton.
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "legacy"\ndependencies = ["fastapi>=0.143.0", "django>=6.0.8"]\n'
+    )
     assert resolve_workspace_stack(tmp_path) is AppStack.FASTAPI
 
     # Explicit [tool.app-spark] marker wins even if both frameworks appear in dependencies.
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname = "hybrid"\ndependencies = ["fastapi>=0.143.0", "django>=6.0.8"]\n'
-        '[tool.app-spark]\ntemplate = "fastapi"\n'
+        '[tool.app-spark]\ntemplate = "django"\n'
     )
-    assert resolve_workspace_stack(tmp_path) is AppStack.FASTAPI
+    assert resolve_workspace_stack(tmp_path) is AppStack.DJANGO
 
     # Fallback to entry-file markers when pyproject.toml is malformed or names neither framework.
     (tmp_path / "pyproject.toml").write_text("not valid toml = [\n")

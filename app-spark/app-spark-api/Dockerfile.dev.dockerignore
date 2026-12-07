@@ -13,6 +13,8 @@
 !agent/app_spark_agent/**
 !agent/app-template/**
 agent/app-template/.venv/**
+agent/app-template/db.sqlite3*
+agent/app-template/staticfiles/**
 **/__pycache__/
 **/*.pyc
 **/.mypy_cache/

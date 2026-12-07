@@ -33,8 +33,8 @@ class AppStack(StrEnum):
 
 DEFAULT_APP_STACK = AppStack.DJANGO
 
-# Split PEP 508 dependency strings such as "django>=6.0.8,<6.1" or "uvicorn[standard]==0.54.0".
-_DEP_NAME_SPLIT = re.compile(r"[\s<>=!~;\[]")
+# Split PEP 508 dependency strings such as "django>=6.0.8,<6.1", "uvicorn[standard]==0.54.0", or "pkg@url".
+_DEP_NAME_SPLIT = re.compile(r"[\s<>=!~;\[@(]")
 
 
 @dataclass(frozen=True)
@@ -55,8 +55,8 @@ DJANGO_INSTRUCTIONS = """
 - Keep the WSGI entry point at `config/wsgi.py` exporting `application`, that is the import path
   `config.wsgi:application`. The launcher starts that import path with Gunicorn and no other, so
   changing the settings module or WSGI entry breaks both preview and deployment;
-- Write standard synchronous Django views (`def`), NOT `async def`, unless the user explicitly
-  asks for async or streaming behavior;
+- Write standard synchronous Django views (`def`), NOT `async def`; Gunicorn runs this app over
+  WSGI where synchronous Django views, ORM queries, forms and templates are the first-class path;
 - NEVER listen on a port yourself, and NEVER hard-code one. The launcher decides the port and
   passes it to the server on the command line, so the application has no say in it;
 - Do NOT align this application with the BlueKing or PaaS application framework in this
@@ -78,6 +78,8 @@ DJANGO_INSTRUCTIONS = """
 - Access the database through Django ORM and migrations, NEVER import `sqlite3` directly, open
   `db.sqlite3` as a file, or rely on SQLite-only SQL syntax, so the app stays compatible when
   switched to MySQL in production;
+- NEVER query the database at module import time or inside `AppConfig.ready()` (put seed data in
+  Django data migrations instead): PaaS buildpack runs `manage.py collectstatic` before migrations;
 - Keep HTML, CSS and JavaScript in their own files: templates under `templates/` (or app
   `templates/`), static assets under `static/`. Avoid embedding large blocks of HTML, CSS, or
   JavaScript in Python string literals.
@@ -185,17 +187,30 @@ def get_stack_spec(stack: AppStack) -> StackSpec:
 def resolve_workspace_stack(workspace: Path) -> AppStack:
     """Determine which application stack workspace belongs to."""
 
-    pyproject_path = workspace / "pyproject.toml"
+    data = _load_pyproject(workspace / "pyproject.toml")
 
-    # Empty workspace: a brand-new project always uses the current default stack.
-    if not pyproject_path.is_file():
-        return DEFAULT_APP_STACK
-
-    declared = _read_stack_from_pyproject(pyproject_path)
+    # Explicit [tool.app-spark] marker written by init_project always wins.
+    declared = _read_declared_template(data)
     if declared is not None:
         return declared
 
-    # Fallback when pyproject.toml has neither an explicit marker nor recognized dependencies.
+    # Legacy workspaces predate [tool.app-spark]; infer from dependencies first.
+    deps = _read_dependency_names(data)
+    has_django = "django" in deps
+    has_fastapi = "fastapi" in deps
+
+    # If both frameworks appear without an explicit marker, use manage.py as the tie-breaker so
+    # adding django to a legacy FastAPI project without a Django skeleton does not flip its stack.
+    if has_django and has_fastapi:
+        return AppStack.DJANGO if (workspace / "manage.py").is_file() else AppStack.FASTAPI
+
+    if has_django:
+        return AppStack.DJANGO
+
+    if has_fastapi:
+        return AppStack.FASTAPI
+
+    # Fallback when pyproject.toml is absent, malformed, or names neither framework.
     if (workspace / "manage.py").is_file():
         return AppStack.DJANGO
 
@@ -205,50 +220,54 @@ def resolve_workspace_stack(workspace: Path) -> AppStack:
     return DEFAULT_APP_STACK
 
 
-def _read_stack_from_pyproject(pyproject_path: Path) -> AppStack | None:
-    """Read the explicit template marker or infer the stack from declared dependencies."""
+def _load_pyproject(pyproject_path: Path) -> dict[str, Any]:
+    """Read and parse pyproject.toml, returning an empty mapping when absent or invalid."""
+    if not pyproject_path.is_file():
+        return {}
 
     # Malformed TOML must not crash stack detection; callers fall back to file markers or let
     # uv sync surface the exact syntax error to the model.
     try:
-        data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+        return tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
     except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
+        return {}
+
+
+def _read_declared_template(data: dict[str, Any]) -> AppStack | None:
+    """Read the explicit [tool.app-spark].template marker when present and valid."""
+    tool = _as_str_dict(data.get("tool"))
+    if tool is None:
         return None
 
-    # Explicit marker written by init_project wins over dependency heuristics so adding an
-    # auxiliary package later never flips a project's stack.
-    tool = _as_str_dict(data.get("tool"))
-    if tool is not None:
-        app_spark = _as_str_dict(tool.get("app-spark"))
-        if app_spark is not None:
-            raw_template = app_spark.get("template")
-            if isinstance(raw_template, str):
-                try:
-                    return AppStack(raw_template.strip().lower())
-                except ValueError:
-                    pass
+    app_spark = _as_str_dict(tool.get("app-spark"))
+    if app_spark is None:
+        return None
 
-    # Legacy FastAPI workspaces predate [tool.app-spark]; infer from project.dependencies.
+    raw_template = app_spark.get("template")
+    if not isinstance(raw_template, str):
+        return None
+
+    try:
+        return AppStack(raw_template.strip().lower())
+    except ValueError:
+        return None
+
+
+def _read_dependency_names(data: dict[str, Any]) -> set[str]:
+    """Extract normalized lowercase package names from project.dependencies."""
     project = _as_str_dict(data.get("project"))
     if project is None:
-        return None
+        return set()
 
     dependencies = project.get("dependencies")
     if not isinstance(dependencies, list):
-        return None
+        return set()
 
-    names = {
+    return {
         _DEP_NAME_SPLIT.split(dep.strip(), maxsplit=1)[0].lower()
         for dep in cast(list[Any], dependencies)
         if isinstance(dep, str) and dep.strip()
     }
-    if "django" in names:
-        return AppStack.DJANGO
-
-    if "fastapi" in names:
-        return AppStack.FASTAPI
-
-    return None
 
 
 def _as_str_dict(value: Any) -> dict[str, Any] | None:

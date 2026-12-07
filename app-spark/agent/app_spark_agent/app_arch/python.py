@@ -48,7 +48,10 @@ DJANGO_SCAFFOLD_FILES = (
     "config/urls.py",
     "config/wsgi.py",
 )
-TEMPLATE_PROJECT_FILES = (*PYTHON_PROJECT_FILES, *DJANGO_SCAFFOLD_FILES)
+
+# pyproject.toml 放最后写入，充当初始化完成的原子标记：如果写骨架或 uv.lock 中途失败，
+# 重试 init_project 不会因为提前看到 pyproject.toml 而跳过补齐剩余文件。
+TEMPLATE_PROJECT_FILES = (*DJANGO_SCAFFOLD_FILES, "uv.lock", "pyproject.toml")
 
 # 听所有网卡，给沙箱外的预览代理和 PaaS Service 访问。判活仍只连 127.0.0.1。
 APP_LISTEN_HOST = "0.0.0.0"
@@ -84,12 +87,23 @@ def build_server_args(port: int, *, stack: AppStack = DEFAULT_APP_STACK) -> tupl
     spec = get_stack_spec(stack)
 
     if spec.server_module == "gunicorn":
+        # FIXME(mysql): 过渡期使用 SQLite 时显式锁死 --workers 1，覆盖 bk-buildpack-python 自动注入的
+        # WEB_CONCURRENCY，避免多进程并发写同一个 db.sqlite3 触发 database is locked；同时配合
+        # --threads 4 防止单线程同步 worker 在慢请求下阻塞整站。切到 MySQL 增强服务后放开 --workers。
         return (
             "-m",
             "gunicorn",
             spec.import_path,
             "--bind",
             f"{APP_LISTEN_HOST}:{port}",
+            "--workers",
+            "1",
+            "--threads",
+            "4",
+            "--access-logfile",
+            "-",
+            "--error-logfile",
+            "-",
         )
 
     return (
@@ -111,7 +125,7 @@ def build_proc_command(port: int, *, stack: AppStack = DEFAULT_APP_STACK) -> str
     if spec.pre_start_args is None:
         return shlex.join(serve_args)
 
-    # FIXME: 过渡期使用 SQLite 时，独立容器的 hooks.preRelease 建表结果无法共享给 web 容器，
+    # FIXME(mysql): 过渡期使用 SQLite 时，独立容器的 hooks.preRelease 建表结果无法共享给 web 容器，
     # 所以暂时通过 sh -c 在 procCommand 里先跑 migrate 再 exec 启动服务器（开发者中心用
     # shlex.split 拆解 procCommand，不能裸写 &&）。后续接入开发者中心 MySQL 增强服务后，
     # 改为在 app_desc.yaml 声明 addons 与 hooks.preRelease，procCommand 恢复为单行 serve 命令。
@@ -195,15 +209,19 @@ def render_python_project(name: str, template: Path | None = None) -> dict[str, 
     # 按行替换而不是解析再写回：标准库只能读 TOML，不能写；而替换一行能保证锁文件里其余内容
     # 逐字不变，uv 才认它没过期。模板里项目名之外不能再有一行同样的 name，否则就分不清了。
     pattern = re.compile(rf'^name = "{re.escape(template_name)}"$', re.MULTILINE)
-    rendered: dict[str, str] = {}
+    renamed_project: dict[str, str] = {}
     for filename, text in project_texts.items():
         renamed, count = pattern.subn(f'name = "{name}"', text)
         if count != 1:
             raise RuntimeError(f"Expected the template's {filename} to name the project once, found {count}")
 
-        rendered[filename] = renamed
+        renamed_project[filename] = renamed
 
+    # 按 TEMPLATE_PROJECT_FILES 顺序输出，确保 pyproject.toml 最后落盘作为初始化完成的原子标记。
+    rendered: dict[str, str] = {}
     for filename in DJANGO_SCAFFOLD_FILES:
         rendered[filename] = (template_dir / filename).read_text(encoding="utf-8")
 
+    rendered["uv.lock"] = renamed_project["uv.lock"]
+    rendered["pyproject.toml"] = renamed_project["pyproject.toml"]
     return rendered

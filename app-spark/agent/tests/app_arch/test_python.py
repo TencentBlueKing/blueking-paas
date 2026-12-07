@@ -1,11 +1,13 @@
 """Python project-template and launch-command architecture."""
 
+import importlib.util
 import os
 import shutil
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -17,6 +19,7 @@ from app_spark_agent.app_arch.python import (
     REPLACED_LOCK_DETAIL,
     TEMPLATE_PROJECT_FILES,
     normalize_project_name,
+    render_python_project,
     sync_python_project,
 )
 from app_spark_agent.app_supervisor import uv_environ
@@ -163,3 +166,48 @@ class TestInit:
             ),
         )
         assert list(tmp_path.iterdir()) == []
+
+    def test_pyproject_is_written_last_as_the_completion_marker(self) -> None:
+        rendered = render_python_project("todo-board")
+
+        assert tuple(rendered) == TEMPLATE_PROJECT_FILES
+        assert tuple(rendered)[-1] == "pyproject.toml"
+
+
+def load_template_settings() -> Any:
+    """Import app-template/config/settings.py freshly under the current environment."""
+    spec = importlib.util.spec_from_file_location("template_settings", TEMPLATE / "config" / "settings.py")
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_django_template_settings_switch_by_bkpaas_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in ("BKPAAS_ENVIRONMENT", "BKPAAS_APP_SECRET", "DJANGO_SECRET_KEY", "DJANGO_DEBUG"):
+        monkeypatch.delenv(key, raising=False)
+
+    # Sandbox preview / build-time defaults.
+    sandbox = load_template_settings()
+    assert sandbox.BKPAAS_ENVIRONMENT == ""
+    assert sandbox.DEBUG is True
+    assert sandbox.SECRET_KEY == "dev-insecure-change-me"
+    assert sandbox.USE_X_FORWARDED_HOST is True
+    assert "django.middleware.clickjacking.XFrameOptionsMiddleware" not in sandbox.MIDDLEWARE
+
+    # Developer Center deployment enforces DEBUG=False, uses BKPAAS_APP_SECRET, and enables clickjacking middleware.
+    monkeypatch.setenv("BKPAAS_ENVIRONMENT", "prod")
+    monkeypatch.setenv("DJANGO_DEBUG", "true")
+    monkeypatch.setenv("BKPAAS_APP_SECRET", "paas-secret-value")
+    prod = load_template_settings()
+    assert prod.BKPAAS_ENVIRONMENT == "prod"
+    assert prod.DEBUG is False
+    assert prod.SECRET_KEY == "paas-secret-value"
+    assert "django.middleware.clickjacking.XFrameOptionsMiddleware" in prod.MIDDLEWARE
+    assert prod.X_FRAME_OPTIONS == "SAMEORIGIN"
+
+    # Developer Center deployment refuses to start without a secret key.
+    monkeypatch.delenv("BKPAAS_APP_SECRET")
+    with pytest.raises(RuntimeError, match="BKPAAS_APP_SECRET"):
+        load_template_settings()

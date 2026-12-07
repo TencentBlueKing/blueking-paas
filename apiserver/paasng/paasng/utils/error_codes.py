@@ -117,6 +117,9 @@ class ErrorCodes:
     AI_AGENT_APP_REQUIRED = ErrorCode(_("仅 AI Agent 应用支持该操作"), status_code=403)
     APP_SPARK_APP_REQUIRED = ErrorCode(_("应用不归 AppSpark 管理"), status_code=403)
     APP_SPARK_MODULE_REQUIRED = ErrorCode(_("AppSpark 只能操作应用的默认模块"), status_code=403)
+    # 第三方平台使用的增强服务实例
+    PLATFORM_SERVICE_NOT_CONFIGURED = ErrorCode(_("当前平台未配置该增强服务的方案"))
+    PLATFORM_SERVICE_INSTANCE_NOT_FOUND = ErrorCode(_("增强服务实例不存在"), status_code=404)
     SYSAPI_ENV_NOT_ALLOWED = ErrorCode(_("当前调用方不允许操作该环境"))
     # 应用态以用户身份签发 AccessToken 时, 用户与应用必须属于同一租户
     USER_APP_TENANT_MISMATCH = ErrorCode(_("用户与目标应用不属于同一租户"), status_code=403)

@@ -2465,6 +2465,74 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn: Create an AppSpark application with system API credentials
+  /system/platform_services/services/{service_name}/instances/:
+    post:
+      operationId: sys_ensure_platform_service_instance
+      description: 应用态为第三方平台申请增强服务实例，相同幂等键已申请过时直接返回该实例
+      tags:
+      - 增强服务
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /{env.BKPAAS_SUB_PATH}backend/sys/api/platform_services/services/{service_name}/instances/
+          matchSubpath: false
+          timeout: 120
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Provision an add-on service instance for a third-party platform, return the existing one if the idempotency key has been used
+  /system/platform_services/instances/{instance_id}/:
+    get:
+      operationId: sys_get_platform_service_instance
+      description: 应用态查询第三方平台的增强服务实例连接信息
+      tags:
+      - 增强服务
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /{env.BKPAAS_SUB_PATH}backend/sys/api/platform_services/instances/{instance_id}/
+          matchSubpath: false
+          timeout: 30
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Get the credentials of an add-on service instance of a third-party platform
+    delete:
+      operationId: sys_release_platform_service_instance
+      description: 应用态释放第三方平台的增强服务实例（回收资源并删除登记）
+      tags:
+      - 增强服务
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: delete
+          path: /{env.BKPAAS_SUB_PATH}backend/sys/api/platform_services/instances/{instance_id}/
+          matchSubpath: false
+          timeout: 60
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Release an add-on service instance of a third-party platform, the resources are recycled and the registration is deleted
   /accounts/user_profile/:
     post:
       operationId: register_user_profile

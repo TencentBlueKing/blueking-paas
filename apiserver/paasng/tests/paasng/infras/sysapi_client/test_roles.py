@@ -97,3 +97,9 @@ class TestClientPermChecker:
     )
     def test_validate_app_basic_info_perms(self, role: ClientRole, expected: bool):
         assert ClientPermChecker().role_can_do(role, ClientAction.VALIDATE_APP_BASIC_INFO) is expected
+
+    @pytest.mark.parametrize("role", list(ClientRole))
+    def test_manage_platform_services_perms(self, role: ClientRole):
+        """平台增强服务实例目前只给 APP_SPARK，其他角色（含 AIDEV、BASIC_MAINTAINER）都不能调。"""
+        expected = role == ClientRole.APP_SPARK
+        assert ClientPermChecker().role_can_do(role, ClientAction.MANAGE_PLATFORM_SERVICES) is expected

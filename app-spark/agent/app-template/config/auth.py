@@ -1,0 +1,110 @@
+"""BlueKing authentication backend and middleware for the workspace application."""
+
+import logging
+import os
+from collections.abc import Callable
+from typing import Any
+
+from bkpaas_auth.backends import DjangoAuthUserCompatibleBackend
+from bkpaas_auth.core.exceptions import (
+    AccessPermissionDenied,
+    InvalidTokenCredentialsError,
+    ResponseError,
+    ServiceError,
+)
+from bkpaas_auth.monkey import patch_middleware_get_user
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.contrib.auth.middleware import LoginRequiredMiddleware
+from django.contrib.auth.views import redirect_to_login
+from django.core.exceptions import ImproperlyConfigured
+from django.http import HttpRequest, HttpResponse, JsonResponse
+
+logger = logging.getLogger(__name__)
+
+AUTH_SERVICE_ERROR_ATTR = "_bkauth_service_error"
+
+
+class SparkBkAuthBackend(DjangoAuthUserCompatibleBackend):
+    """Flag upstream login outages on request so middleware returns 503 instead of redirecting."""
+
+    def authenticate(self, request: HttpRequest, auth_credentials: dict[str, Any] | None = None, **kwargs: Any) -> Any:
+        if not auth_credentials:
+            return None
+
+        try:
+            user_account = self.request_backend.request_user_account(**auth_credentials)
+            bk_user = self._create_user_from_account(user_account)
+        except AccessPermissionDenied:
+            raise
+        except (InvalidTokenCredentialsError, ResponseError) as exc:
+            self._log_authentication_error(exc)
+            return None
+        except (ServiceError, ImproperlyConfigured, KeyError, ValueError) as exc:
+            # Never log raw auth_credentials (bk_token / bk_ticket).
+            logger.warning("BlueKing login service unavailable during authentication: %s", type(exc).__name__)
+            setattr(request, AUTH_SERVICE_ERROR_ATTR, True)
+            return None
+
+        return self.connect_to_django_user(bk_user)
+
+
+def _is_api_request(request: HttpRequest) -> bool:
+    if request.path.startswith("/api/") or request.headers.get("X-Requested-With") == "XMLHttpRequest":
+        return True
+    accept = request.headers.get("Accept", "")
+    return "application/json" in accept and "text/html" not in accept
+
+
+class PreviewUserMiddleware:
+    """Inject a real Django auth.User during sandbox preview (BKPAAS_ENVIRONMENT unset)."""
+
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
+        self.get_response = get_response
+        self.username = os.environ.get("APP_SPARK_PREVIEW_USER", "").strip() or "dev_user"
+        self.tenant_id = os.environ.get("APP_SPARK_PREVIEW_TENANT_ID", "").strip() or "default"
+
+    def __call__(self, request: HttpRequest) -> HttpResponse:
+        if request.path != "/healthz":
+            user_model = get_user_model()
+            user, _ = user_model._default_manager.get_or_create(**{user_model.USERNAME_FIELD: self.username})
+            user.display_name = self.username
+            user.tenant_id = self.tenant_id
+            request.user = user
+        return self.get_response(request)
+
+
+class BkLoginRequiredMiddleware(LoginRequiredMiddleware):
+    """Enforce BlueKing login on PaaS deployments; public views use @login_not_required."""
+
+    redirect_field_name = "c_url"
+
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
+        patch_middleware_get_user()
+        super().__init__(get_response)
+
+    def handle_no_permission(self, request: HttpRequest, view_func: Any) -> HttpResponse:
+        login_url = getattr(settings, "LOGIN_URL", "").strip()
+        if getattr(request, AUTH_SERVICE_ERROR_ATTR, False) or not login_url:
+            if _is_api_request(request):
+                return JsonResponse(
+                    {"code": "AUTH_SERVICE_UNAVAILABLE", "detail": "蓝鲸登录服务暂时不可用，请稍后重试。"},
+                    status=503,
+                )
+            return HttpResponse(
+                "蓝鲸登录服务暂时不可用，请稍后重试。",
+                status=503,
+                content_type="text/plain; charset=utf-8",
+            )
+
+        response = redirect_to_login(request.build_absolute_uri(), login_url, self.redirect_field_name)
+        if _is_api_request(request):
+            return JsonResponse(
+                {
+                    "code": "AUTHENTICATION_REQUIRED",
+                    "detail": "请先登录蓝鲸账号后再访问。",
+                    "login_url": response["Location"],
+                },
+                status=401,
+            )
+        return response

@@ -44,11 +44,10 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "bkpaas_auth",
-    "config.auth.apps.AuthConfig",
 ]
 
 AUTHENTICATION_BACKENDS = [
-    "config.auth.backends.SparkBkAuthBackend",
+    "config.auth.SparkBkAuthBackend",
 ]
 
 # Signed-cookie sessions keep auth working without extra SQLite write contention across worker threads.
@@ -58,6 +57,7 @@ SESSION_COOKIE_HTTPONLY = True
 # BlueKing authentication settings, supporting bk_token (default / community / enterprise) and
 # bk_ticket (Tencent internal ieod). Explicit env vars always take precedence.
 BK_LOGIN_URL = os.environ.get("BKPAAS_LOGIN_URL") or os.environ.get("BK_LOGIN_URL", "")
+LOGIN_URL = BK_LOGIN_URL
 BKAUTH_TOKEN_APP_CODE = os.environ.get("BKAUTH_TOKEN_APP_CODE") or os.environ.get("BKPAAS_APP_ID", "")
 BKAUTH_TOKEN_SECRET_KEY = os.environ.get("BKAUTH_TOKEN_SECRET_KEY") or os.environ.get("BKPAAS_APP_SECRET", "")
 
@@ -90,8 +90,6 @@ else:
     _default_verify_url = f"{BK_LOGIN_URL.rstrip('/')}/api/v3/is_login/" if BK_LOGIN_URL else ""
     BKAUTH_USER_COOKIE_VERIFY_URL = os.environ.get("BKAUTH_USER_COOKIE_VERIFY_URL") or _default_verify_url
 
-AUTH_EXEMPT_PATH_PREFIXES = ("/healthz",)
-
 # XFrameOptionsMiddleware and real BlueKing cookie auth are enforced on Developer Center
 # deployments (BKPAAS_ENVIRONMENT set); sandbox preview injects a local preview user and omits
 # XFrameOptionsMiddleware so the platform UI can embed the app inside a cross-origin iframe.
@@ -107,7 +105,7 @@ if BKPAAS_ENVIRONMENT:
     MIDDLEWARE.extend(
         [
             "bkpaas_auth.middlewares.CookieLoginMiddleware",
-            "config.auth.middleware.BkLoginRequiredMiddleware",
+            "config.auth.BkLoginRequiredMiddleware",
             "django.contrib.messages.middleware.MessageMiddleware",
             "django.middleware.clickjacking.XFrameOptionsMiddleware",
         ]
@@ -116,7 +114,7 @@ if BKPAAS_ENVIRONMENT:
 else:
     MIDDLEWARE.extend(
         [
-            "config.auth.middleware.PreviewUserMiddleware",
+            "config.auth.PreviewUserMiddleware",
             "django.contrib.messages.middleware.MessageMiddleware",
         ]
     )

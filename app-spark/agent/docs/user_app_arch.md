@@ -22,7 +22,7 @@ Agent 在 workspace 里写的应用，怎么组织、怎么管依赖、怎么在
 平台只提供模板和包源。
 
 - **建项目**：模型调 `init_project(name)`，按 `app-template/` 写出依赖文件（含 `[tool.app-spark] template = "django"` 标记）、
-  最小 Django 骨架（`manage.py` 与 `config/`，含预置的蓝鲸认证模块 `config/auth/` 和 `/healthz` 探针）和平台配置。
+  最小 Django 骨架（`manage.py` 与 `config/`，含预置的蓝鲸认证模块 `config/auth.py` 和 `/healthz` 探针）和平台配置。
   - 「已有项目」只看 `pyproject.toml`，和 launch 判「还没有项目」用同一个条件，否则两边会把模型互相推给对方。
   - 有 `pyproject.toml` 就永不覆盖依赖与骨架文件；只剩一个 `uv.lock` 时 uv 用不了它，连它一起按模板重写。
   - 上一次只写成一半时重试即可补齐。

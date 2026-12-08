@@ -219,9 +219,9 @@ def test_django_template_settings_switch_by_bkpaas_environment(monkeypatch: pyte
     assert sandbox.USE_X_FORWARDED_HOST is True
     assert sandbox.SESSION_ENGINE == "django.contrib.sessions.backends.signed_cookies"
     assert sandbox.BKAUTH_ENABLE_MULTI_TENANT_MODE is False
-    assert "config.auth.middleware.PreviewUserMiddleware" in sandbox.MIDDLEWARE
+    assert "config.auth.PreviewUserMiddleware" in sandbox.MIDDLEWARE
     assert "bkpaas_auth.middlewares.CookieLoginMiddleware" not in sandbox.MIDDLEWARE
-    assert "config.auth.middleware.BkLoginRequiredMiddleware" not in sandbox.MIDDLEWARE
+    assert "config.auth.BkLoginRequiredMiddleware" not in sandbox.MIDDLEWARE
     assert "django.middleware.clickjacking.XFrameOptionsMiddleware" not in sandbox.MIDDLEWARE
 
     # Developer Center deployment enforces DEBUG=False, BlueKing auth middleware, and clickjacking middleware.
@@ -244,9 +244,9 @@ def test_django_template_settings_switch_by_bkpaas_environment(monkeypatch: pyte
         == "https://bkapi.example.com/api/bk-login/prod/login/api/v3/open/bk-tokens/userinfo/"
     )
     assert prod.BKAUTH_USER_COOKIE_VERIFY_URL == "https://paas.example.com/login/api/v3/is_login/"
-    assert "config.auth.middleware.PreviewUserMiddleware" not in prod.MIDDLEWARE
+    assert "config.auth.PreviewUserMiddleware" not in prod.MIDDLEWARE
     assert "bkpaas_auth.middlewares.CookieLoginMiddleware" in prod.MIDDLEWARE
-    assert "config.auth.middleware.BkLoginRequiredMiddleware" in prod.MIDDLEWARE
+    assert "config.auth.BkLoginRequiredMiddleware" in prod.MIDDLEWARE
     assert "django.middleware.clickjacking.XFrameOptionsMiddleware" in prod.MIDDLEWARE
     assert prod.X_FRAME_OPTIONS == "SAMEORIGIN"
 

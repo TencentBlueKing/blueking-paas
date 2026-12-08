@@ -27,6 +27,7 @@ from ag_ui.core import CustomEvent
 from app_spark_agent import settings
 from app_spark_agent.app_arch.architecture import AppArchitecture
 from app_spark_agent.app_arch.files import FileSyncStatus
+from app_spark_agent.app_arch.stacks import get_stack_spec, resolve_workspace_stack
 from app_spark_agent.app_supervisor.app_spec import build_app_spec
 from app_spark_agent.app_supervisor.process import (
     ManagedProcess,
@@ -35,7 +36,11 @@ from app_spark_agent.app_supervisor.process import (
     http_get_answers,
     tcp_port_is_open,
 )
-from app_spark_agent.app_supervisor.project_env import require_project, sync_project_environment
+from app_spark_agent.app_supervisor.project_env import (
+    require_project,
+    run_pre_start_command,
+    sync_project_environment,
+)
 from app_spark_agent.app_supervisor.types import (
     CRASH_RETRY_INTERVAL_SECONDS,
     CRASH_RETRY_LIMIT,
@@ -302,20 +307,32 @@ class AppSupervisor:
         # 先确认有项目，避免在还没有项目的 workspace 里留下平台配置文件。
         require_project(self.workspace)
 
+        stack = resolve_workspace_stack(self.workspace)
+
         # 平台配置要赶在 uv sync 之前写：.python-version 是 uv 选解释器的输入，残留的过期版本
         # 会让 uv sync 先失败（沙箱里禁止下载解释器），修复就永远轮不到。写不成则不启动，否则会
         # 产生「预览能跑、代码却因为缺平台必需文件而不能部署」的项目。
-        sync_result = await asyncio.to_thread(self._app_arch.sync)
+        sync_result = await asyncio.to_thread(self._app_arch.sync, stack=stack)
         if sync_result.status is FileSyncStatus.FAILED:
             raise AppLaunchFailed(
                 f"The platform configuration could not be saved ({sync_result.errcode}): {sync_result.detail}"
             )
 
+        log_path = Path(settings.APP_LOG_PATH)
+
         # 每次都对齐一遍：两次 launch 之间模型可能加了依赖。依赖没变时 uv 只做一次比对，花不了
         # 多少时间，不值得为跳过它去自己判断锁文件变没变。
-        await sync_project_environment(self.workspace, Path(settings.APP_LOG_PATH))
+        await sync_project_environment(self.workspace, log_path)
 
-        return build_app_spec(self.workspace, self.port)
+        spec = build_app_spec(self.workspace, self.port, stack=stack)
+
+        # Django 项目启动前自动执行 migrate：db.sqlite3 不进 Git，冷恢复后的沙箱没有表，
+        # 不先迁移直接拉起预览会立刻报 no such table。存量 FastAPI 项目无 pre_start_args，跳过。
+        pre_start_args = get_stack_spec(stack).pre_start_args
+        if pre_start_args is not None:
+            await run_pre_start_command(self.workspace, pre_start_args, log_path, env=spec.env)
+
+        return spec
 
     async def _wait_until(self, predicate: Callable[[], bool], seconds: float) -> None:
         # 重启前等旧端口放开，避免立刻 bind 失败。到期没等到就继续，由后面的实听等待收场。

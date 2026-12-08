@@ -262,9 +262,13 @@ class ClusterE2BConfig(UuidAuditedModel):
 
     cluster = models.OneToOneField(Cluster, related_name="e2b_config", on_delete=models.CASCADE)
     # apiserver 与集群同网络时填集群内 Service 地址（http://e2b-gateway.namespace:8080），
-    # 跨网络时填该集群控制面入口的单名域名
+    # 跨网络时填该集群控制面入口的单名域名；入口也不通时，填经集群 API Server 的 Service 代理地址
+    # （<API Server 地址>/api/v1/namespaces/<命名空间>/services/<服务名>:<端口名>/proxy）并开启 via_cluster_api_proxy
     control_plane_url = models.CharField(
         help_text="e2b-gateway 地址，负责沙箱创建、销毁等管理操作，仅 apiserver 侧访问", max_length=256
+    )
+    via_cluster_api_proxy = models.BooleanField(
+        help_text="控制面是否经集群 API Server 的 Service 代理访问，开启后请求会带上集群的 Token", default=False
     )
     # 泛域名模式填裸域名（xxx.com）：SDK 拼出的主机名是 <端口>-<沙箱ID>.xxx.com，
     # 这里每多一级前缀，主机名就多一级子域，而通配证书只匹配一级标签，多出来就握不上手。

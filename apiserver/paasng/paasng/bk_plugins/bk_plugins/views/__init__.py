@@ -37,6 +37,7 @@ from .pluginscenter_sys_api import (
 from .sys_api import (
     SysBkPluginDistributorsViewSet,
     SysBkPluginLogsViewset,
+    SysBkPluginProfileViewSet,
     SysBkPluginsBatchViewset,
     SysBkPluginsViewset,
     SysBkPluginTagsViewSet,
@@ -49,6 +50,7 @@ __all__ = [
     "DistributorsViewSet",
     "SysBkPluginDistributorsViewSet",
     "SysBkPluginLogsViewset",
+    "SysBkPluginProfileViewSet",
     "SysBkPluginTagsViewSet",
     "SysBkPluginsBatchViewset",
     "SysBkPluginsViewset",

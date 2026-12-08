@@ -17,6 +17,7 @@
 
 """Serializers for bk_plugins"""
 
+from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
@@ -126,6 +127,29 @@ class BkPluginProfileSLZ(serializers.ModelSerializer):
             "tag",
             "distributors",
         ]
+
+
+class SysUpdateBkPluginProfileSLZ(serializers.ModelSerializer):
+    """应用态编辑插件档案的 serializer, 支持部分更新语义"""
+
+    distributors = serializers.SlugRelatedField(
+        help_text="插件使用方列表",
+        slug_field="code_name",
+        queryset=BkPluginDistributor.objects.all(),
+        many=True,
+        write_only=True,
+        required=False,
+        allow_empty=True,
+    )
+
+    class Meta:
+        model = BkPluginProfile
+        fields = ["introduction", "contact", "tag", "distributors"]
+
+    def validate(self, attrs):
+        if not attrs:
+            raise ValidationError(_("请求体中至少需要携带 introduction / contact / tag / distributors 中的一个字段"))
+        return attrs
 
 
 class BkPluginDetailedSLZ(serializers.Serializer):

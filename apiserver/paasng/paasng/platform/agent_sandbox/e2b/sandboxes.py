@@ -71,7 +71,7 @@ def create_sandbox(application: Application, template: E2BSandboxTemplate, paylo
     if payload.get("timeout") is None:
         payload["timeout"] = DEFAULT_SANDBOX_TIMEOUT_SECONDS
 
-    cluster = select_e2b_cluster(application.tenant_id, application.region)
+    cluster = select_e2b_cluster(application)
     if not is_applied(template, cluster.name):
         raise E2BTemplateNotReady(f"template {template.resource_name} is not up to date on cluster {cluster.name}")
 

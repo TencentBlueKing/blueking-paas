@@ -317,6 +317,8 @@ class SandboxAppSettings(UuidAuditedModel):
     - cpu / memory：沙箱资源的默认值，同时也是创建时可申请的上限；未配置时默认值回退到
       DEFAULT_SANDBOX_CPU / DEFAULT_SANDBOX_MEMORY，上限回退到 MAX_SANDBOX_CPU / MAX_SANDBOX_MEMORY。
     - max_active_sandbox_count：应用可同时存活的沙箱数量上限，未配置时回退到 DEFAULT_MAX_ACTIVE_SANDBOX_COUNT。
+    - e2b_cluster_name：新建 e2b 沙箱固定调度到的集群，未配置时按租户的集群分配策略选择。
+      指定的集群不可用时创建直接失败，不回退到分配策略。
     """
 
     application = models.OneToOneField(
@@ -332,6 +334,13 @@ class SandboxAppSettings(UuidAuditedModel):
         null=True,
         blank=True,
         help_text="应用可同时存活的沙箱数量上限，未配置时回退到平台默认值",
+    )
+    e2b_cluster_name = models.CharField(
+        verbose_name="指定的 e2b 集群",
+        max_length=32,
+        null=True,
+        blank=True,
+        help_text="新建 e2b 沙箱固定调度到该集群，未配置时按租户的集群分配策略选择",
     )
     tenant_id = tenant_id_field_factory()
 

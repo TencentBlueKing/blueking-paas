@@ -22,6 +22,7 @@ import pytest
 from paas_wl.infras.cluster.models import ClusterE2BConfig
 from paasng.platform.agent_sandbox.e2b.constants import E2BTemplateStatus, E2BTemplateSyncStatus
 from paasng.platform.agent_sandbox.e2b.template_sync import states, status, sync
+from paasng.platform.agent_sandbox.models import SandboxAppSettings
 from tests.paasng.platform.agent_sandbox.e2b.test_utils import make_builtin_template, make_custom_template
 from tests.utils.cluster import CLUSTER_NAME_FOR_TESTING
 
@@ -149,3 +150,14 @@ class TestTemplateStatuses:
         template = make_custom_template(bk_app, "mine")
 
         assert self._status(bk_app, template) == E2BTemplateStatus.NO_CLUSTER
+
+    def test_follows_pinned_cluster(self, clusters, bk_app):
+        """应用指定了集群时，只看模板在指定集群上的下发状态"""
+        template = make_builtin_template("e2b-envd")
+        clusters.broken_clusters.add(OTHER_CLUSTER)
+        sync.sync_templates(resource_names={"e2b-envd"})
+        SandboxAppSettings.objects.create(
+            application=bk_app, e2b_cluster_name=OTHER_CLUSTER, tenant_id=bk_app.tenant_id
+        )
+
+        assert self._status(bk_app, template) == E2BTemplateStatus.SYNC_FAILED

@@ -8,12 +8,11 @@ Agent 在 workspace 里写的应用，怎么组织、怎么管依赖、怎么在
 
 ## 整体决策
 
-- **应用形态固定**：一个 FastAPI 应用，从 `main.py` 导出为 `app`，用 uvicorn 启动。入口名同时写在提示词里，
-  模型写成别的名字，预览和部署都会失败，所以两处必须一起改。
-- **应用不选端口**：端口由启动命令决定。预览和部署共用同一份 uvicorn 参数，只有端口各自传入，避免两边漂移。
-- **源码就是全部**：依赖文件和平台配置都在 workspace 里，随源码一起保存进 Git。换一个沙箱、换一个会话，
-  拿到源码就能装好依赖、跑起来、部署出去。
-- **模型决定时机，程序决定内容**：什么时候建项目、叫什么名字交给模型；模板、锁定的版本、平台配置由程序生成，
+- **默认框架为 Django（WSGI），同时兼容存量 FastAPI**：新项目一律按 Django 模板创建，从 `config/wsgi.py` 导出为 `application`（导入路径 `config.wsgi:application`），用 gunicorn 启动。工作区里已有的存量 FastAPI 项目（`main:app`）会按 `pyproject.toml` 自动识别，沿用原有 uvicorn 启动命令、部署配置与提示词，不强制迁移。
+- **应用不选端口**：端口由启动命令决定。预览和部署共用同一套服务器参数，只有端口各自传入，避免两边漂移。
+- **源码就是全部**：依赖文件、Django 最小骨架和平台配置都在 workspace 里，随源码一起保存进 Git。换一个沙箱、换一个会话，
+  拿到源码就能装好依赖、自动迁移数据库、跑起来、部署出去。
+- **模型决定时机，程序决定内容**：什么时候建项目、叫什么名字交给模型；模板、锁定的版本、Django 最小骨架和平台配置由程序生成，
   不能指望模型照着抄对。
 - **只在真要写代码时建项目**：run 开始时什么都不写，只聊天的一轮不会因为模板文件而多出一次提交。
 
@@ -22,15 +21,17 @@ Agent 在 workspace 里写的应用，怎么组织、怎么管依赖、怎么在
 依赖属于用户项目，不属于平台：`pyproject.toml` 和 `uv.lock` 在 workspace 根目录，环境建在 `<workspace>/.venv`。
 平台只提供模板和包源。
 
-- **建项目**：模型调 `init_project(name)`，按 `app-template/` 写出两个依赖文件和平台配置。
+- **建项目**：模型调 `init_project(name)`，按 `app-template/` 写出依赖文件（含 `[tool.app-spark] template = "django"` 标记）、
+  最小 Django 骨架（`manage.py` 与 `config/`）和平台配置。
   - 「已有项目」只看 `pyproject.toml`，和 launch 判「还没有项目」用同一个条件，否则两边会把模型互相推给对方。
-  - 有 `pyproject.toml` 就永不覆盖依赖文件；只剩一个 `uv.lock` 时 uv 用不了它，连它一起按模板重写。
+  - 有 `pyproject.toml` 就永不覆盖依赖与骨架文件；只剩一个 `uv.lock` 时 uv 用不了它，连它一起按模板重写。
   - 上一次只写成一半时重试即可补齐。
-- **模板与提示词是一对**：提示词里写着新项目的起始包清单，模型以为有什么，模板里就得有什么。改模板依赖的步骤见
-  `AGENTS.md`。
+- **模板与提示词是一对**：提示词按当前工作区识别出的技术栈动态拼装（新项目默认 Django，存量项目自动切回 FastAPI）。
+  提示词里写着新项目的起始包清单，模型以为有什么，模板里就得有什么。改模板依赖的步骤见 `AGENTS.md`。
 - **加依赖**：模型在 Shell 里 `uv add` / `uv remove`，用户提出就允许，不设白名单；不用 pip、不写 `requirements.txt`。
-- **launch 前对齐**：每次 launch（含自动重拉）都 `uv sync` 一次，因为两次 launch 之间模型可能加了依赖。
-  不加 `--frozen`：模型手改了 `pyproject.toml` 却没重新锁时，就地重锁比报错更直接，`uv.lock` 因此可能在 launch
+- **launch 前对齐与迁移**：每次 launch（含自动重拉）先 `uv sync` 一次，Django 项目随后自动执行
+  `python manage.py migrate --noinput`（`db.sqlite3` 不进 Git，冷恢复后的沙箱靠这一步建表）。
+  `uv sync` 不加 `--frozen`：模型手改了 `pyproject.toml` 却没重新锁时，就地重锁比报错更直接，`uv.lock` 因此可能在 launch
   时被改写，随这一轮一起保存。
 - **Agent 与项目的环境隔离**：Shell 和用户应用的 `PATH` 都去掉 Agent 自己的 venv。否则裸 `python -c "import fastapi"`
   会用 Agent 的包跑通，把「项目缺依赖」误判成能跑，`pip install` 还会改到 Agent 自己。

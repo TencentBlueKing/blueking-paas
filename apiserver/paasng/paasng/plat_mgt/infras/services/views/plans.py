@@ -15,7 +15,9 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-from typing import Tuple
+import json
+from collections.abc import Mapping
+from typing import Any, Tuple
 
 from django.http import Http404
 from drf_yasg.utils import swagger_auto_schema
@@ -36,6 +38,40 @@ from paasng.plat_mgt.infras.services.serializers import (
     PlanWithSvcSLZ,
 )
 from paasng.utils.error_codes import error_codes
+
+MASKED_CONTENT = "******"
+
+
+def _desensitize_config(value: Any, *, in_tls: bool = False) -> Any:
+    """递归脱敏方案配置中的密码及 TLS 私钥字段，避免敏感凭证写入审计日志"""
+    if isinstance(value, Mapping):
+        result = {}
+        for key, item in value.items():
+            key_lower = str(key).lower()
+            is_sensitive = "password" in key_lower or "passwd" in key_lower or (in_tls and key_lower == "key")
+            if is_sensitive and item not in (None, ""):
+                result[key] = MASKED_CONTENT
+            else:
+                result[key] = _desensitize_config(item, in_tls=(key_lower == "tls"))
+        return result
+    if isinstance(value, list):
+        return [_desensitize_config(item, in_tls=in_tls) for item in value]
+    return value
+
+
+def _to_audit_data(plan_data: Mapping[str, Any]) -> dict[str, Any]:
+    """构造用于审计日志的方案数据，对 config 中的敏感字段脱敏"""
+    result = dict(plan_data)
+    config = result.get("config")
+    if isinstance(config, str):
+        try:
+            parsed = json.loads(config)
+        except (ValueError, TypeError):
+            return result
+        result["config"] = _desensitize_config(parsed)
+    elif config is not None:
+        result["config"] = _desensitize_config(config)
+    return result
 
 
 class PlanViewSet(viewsets.GenericViewSet):
@@ -105,7 +141,7 @@ class PlanViewSet(viewsets.GenericViewSet):
             operation=OperationEnum.CREATE,
             target=OperationTarget.ADDON_PLAN,
             attribute=f"{service.name} - {data['name']}",
-            data_after=DataDetail(data=data),
+            data_after=DataDetail(data=_to_audit_data(data)),
         )
         return Response(status=status.HTTP_201_CREATED)
 
@@ -116,7 +152,7 @@ class PlanViewSet(viewsets.GenericViewSet):
     )
     def destroy(self, request, service_id, tenant_id, plan_id, *args, **kwargs):
         service, plan = self.get_service_and_plan(service_id, plan_id, tenant_id)
-        data_before = DataDetail(data=BasePlanObjSLZ(plan).data)
+        data_before = DataDetail(data=_to_audit_data(BasePlanObjSLZ(plan).data))
 
         try:
             mixed_plan_mgr.delete(service, plan_id)
@@ -145,7 +181,7 @@ class PlanViewSet(viewsets.GenericViewSet):
         data["tenant_id"] = tenant_id
 
         service, plan = self.get_service_and_plan(service_id, plan_id, tenant_id)
-        data_before = DataDetail(data=BasePlanObjSLZ(plan).data)
+        data_before = DataDetail(data=_to_audit_data(BasePlanObjSLZ(plan).data))
 
         # 请求未提供的字段沿用当前值，避免被序列化器的默认值（空字典）覆盖
         for field in ("config", "properties"):
@@ -164,7 +200,7 @@ class PlanViewSet(viewsets.GenericViewSet):
             target=OperationTarget.ADDON_PLAN,
             attribute=f"{service.name}" + (f" - {plan.name}" if plan else ""),
             data_before=data_before,
-            data_after=DataDetail(data=BasePlanObjSLZ(plan).data),
+            data_after=DataDetail(data=_to_audit_data(BasePlanObjSLZ(plan).data)),
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
 

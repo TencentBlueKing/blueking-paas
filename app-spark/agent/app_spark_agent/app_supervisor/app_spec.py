@@ -25,7 +25,10 @@ from app_spark_agent.app_arch.python import build_server_args
 from app_spark_agent.app_arch.stacks import AppStack, resolve_workspace_stack
 from app_spark_agent.app_supervisor.process import ProcessSpec
 from app_spark_agent.app_supervisor.project_env import project_python, project_venv, strip_agent_environ
-from app_spark_agent.app_supervisor.types import APP_PORT_ENV, PREVIEW_TENANT_ID_ENV, PREVIEW_USER_ENV
+from app_spark_agent.app_supervisor.types import APP_PORT_ENV
+
+PREVIEW_USER_ENV = "APP_SPARK_PREVIEW_USER"
+PREVIEW_TENANT_ID_ENV = "APP_SPARK_PREVIEW_TENANT_ID"
 
 
 def build_app_spec(workspace: Path, port: int, *, stack: AppStack | None = None) -> ProcessSpec:

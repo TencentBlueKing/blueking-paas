@@ -19,6 +19,8 @@
 from typing import Any
 
 import pytest
+from bkpaas_auth.core.constants import ProviderType
+from bkpaas_auth.core.encoder import user_id_encoder
 
 from app_spark_api.agent.conversations import services
 from app_spark_api.agent.conversations.models import Conversation
@@ -90,12 +92,9 @@ async def test_the_provider_resolves_model_access_with_the_callers_login(provide
     assert resolved_credentials == [CREDENTIAL]
 
 
-async def test_open_client_forwards_preview_identity_from_explicit_user_or_credential(provider, resolved_credentials):
-    await services.open_client(
-        Conversation(project_id="p", tenant_id="tenant-a"),
-        credential=None,
-        preview_user="bob",
-    )
+async def test_open_client_forwards_preview_identity_from_credential_or_owner(provider, resolved_credentials):
+    owner = user_id_encoder.encode(ProviderType.BK, "bob")
+    await services.open_client(Conversation(project_id="p", owner=owner, tenant_id="tenant-a"), credential=None)
     await services.open_client(Conversation(project_id="p", tenant_id="default"), credential=CREDENTIAL)
     await services.open_client(Conversation(project_id="p"), credential=None)
 

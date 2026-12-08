@@ -278,19 +278,12 @@ async def close_conversation(conversation: Conversation) -> None:
     await terminate_runtime(conversation)
 
 
-async def open_client(
-    conversation: Conversation,
-    *,
-    credential: UserCredential | None = None,
-    preview_user: str | None = None,
-) -> AgentRuntimeClient:
+async def open_client(conversation: Conversation, *, credential: UserCredential | None = None) -> AgentRuntimeClient:
     """Bring up the conversation's Agent Runtime if needed and return a client for it.
 
     :param conversation: Conversation to be served.
     :param credential: The caller's BlueKing login. Needed only when a Runtime has to be started
         and its model calls go through bkaidev, to get the caller's access_token.
-    :param preview_user: BlueKing username of the developer previewing the workspace application.
-        Falls back to ``credential.username`` when omitted.
     :return: A client pointed at a Runtime that has answered ``/health``.
     :raises AgentProvisionError: If no Runtime could be brought up.
     :raises AgentWorkspaceBusyError: If another conversation of the same Project holds one.
@@ -316,23 +309,27 @@ async def open_client(
         state_callback=_state_callback(conversation),
         git_remote=await sync_to_async(_git_remote)(repo),
         model_access=partial(resolve_model_access, credential),
-        preview_identity=_preview_identity(conversation, preview_user=preview_user, credential=credential),
+        preview_identity=_preview_identity(conversation, credential),
     )
     return AgentRuntimeClient(handle)
 
 
-def _preview_identity(
-    conversation: Conversation,
-    *,
-    preview_user: str | None,
-    credential: UserCredential | None,
-) -> PreviewIdentity | None:
+def _preview_identity(conversation: Conversation, credential: UserCredential | None) -> PreviewIdentity | None:
     """Resolve the developer identity forwarded to the workspace application during preview."""
-    username = (preview_user or (credential.username if credential is not None else "")).strip()
+    username = credential.username if credential is not None else _owner_username(conversation)
     if not username:
         return None
     tenant_id = (conversation.tenant_id or "").strip() or None
     return PreviewIdentity(username=username, tenant_id=tenant_id)
+
+
+def _owner_username(conversation: Conversation) -> str:
+    if not conversation.owner:
+        return ""
+    try:
+        return conversation.owner.username or ""
+    except ValueError:
+        return ""
 
 
 def _git_remote(repo: ProjectGitRepository) -> GitRemote:

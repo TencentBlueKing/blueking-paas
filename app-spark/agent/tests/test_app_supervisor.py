@@ -37,8 +37,6 @@ from app_spark_agent.app_arch.stacks import AppStack, get_stack_spec
 from app_spark_agent.app_supervisor import (
     APP_PORT_ENV,
     LAUNCH_EVENT_RUN_ID,
-    PREVIEW_TENANT_ID_ENV,
-    PREVIEW_USER_ENV,
     AppLaunchConflict,
     AppLaunchFailed,
     AppSupervisor,
@@ -243,8 +241,8 @@ def test_child_env_forwards_preview_identity_without_exposing_agent_prefix(
 
     assert "APP_SPARK_AGENT_PREVIEW_USER" not in env
     assert "APP_SPARK_AGENT_PREVIEW_TENANT_ID" not in env
-    assert env[PREVIEW_USER_ENV] == "alice"
-    assert env[PREVIEW_TENANT_ID_ENV] == "tenant-a"
+    assert env["APP_SPARK_PREVIEW_USER"] == "alice"
+    assert env["APP_SPARK_PREVIEW_TENANT_ID"] == "tenant-a"
 
 
 def test_child_env_omits_blank_preview_identity(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -253,8 +251,8 @@ def test_child_env_omits_blank_preview_identity(monkeypatch: pytest.MonkeyPatch)
 
     env = build_child_environ(Path("/data/workspace"), 8123, {})
 
-    assert PREVIEW_USER_ENV not in env
-    assert PREVIEW_TENANT_ID_ENV not in env
+    assert "APP_SPARK_PREVIEW_USER" not in env
+    assert "APP_SPARK_PREVIEW_TENANT_ID" not in env
 
 
 @pytest.mark.parametrize("stack", [AppStack.DJANGO, AppStack.FASTAPI])

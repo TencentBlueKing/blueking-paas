@@ -5475,8 +5475,8 @@ msgid "该域名尚未在集群中生效，请稍候重试"
 msgstr "The domain has not taken effect in the cluster yet, please try again later"
 
 #: paas_wl/workloads/networking/ingress/txt_files/serializers.py:36
-msgid "路径格式错误，仅支持根目录下的 .txt 文件，如 /verify.txt"
-msgstr "Invalid path, only .txt files under the root directory are supported, e.g. /verify.txt"
+msgid "路径格式错误，仅支持根目录下的 .txt、.html 或无后缀文件，如 /verify.txt"
+msgstr "Invalid path, only .txt, .html, or extensionless files under the root directory are supported, e.g. /verify.txt"
 
 #: paas_wl/workloads/networking/ingress/txt_files/serializers.py
 msgid "该域名不可用，仅支持已部署环境的子域名和路径为 / 的独立域名"

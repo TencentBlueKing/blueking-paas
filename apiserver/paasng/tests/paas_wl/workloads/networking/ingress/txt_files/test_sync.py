@@ -48,6 +48,7 @@ BACKEND = {"service": {"name": "foo--web", "port": {"name": "http"}}}
 def test_make_configuration_snippet():
     snippet = make_configuration_snippet('say "hi"\\\nbye')
     assert 'return 200 "say \\"hi\\"\\\\\\nbye";' in snippet
+    assert "default_type text/plain;" in snippet
     assert "charset utf-8;" in snippet
 
 

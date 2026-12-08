@@ -21,10 +21,11 @@ from rest_framework import serializers
 from paas_wl.utils.models import SimpleUserIDWrapper
 from paas_wl.workloads.networking.ingress.models import TxtFile
 
-# Only the unreserved characters of URL (RFC 3986) are allowed
-TXT_FILE_PATH_REGEX = r"^/[A-Za-z0-9._~-]+\.txt$"
+# Only the unreserved characters of URL (RFC 3986) are allowed.
+# Support root-level .txt / .html files (leading "." disallowed) and extensionless files (no "." allowed).
+TXT_FILE_PATH_REGEX = r"^/(?:[A-Za-z0-9_~-][A-Za-z0-9._~-]*\.(?:txt|html)|[A-Za-z0-9_~-]+)$"
 # The content is written into the annotation and the nginx config, keep it small
-MAX_CONTENT_BYTES = 4096
+MAX_CONTENT_BYTES = 1024
 MAX_FILES_PER_ENV = 20
 
 
@@ -35,8 +36,8 @@ class TxtFileSLZ(serializers.ModelSerializer):
     path = serializers.RegexField(
         TXT_FILE_PATH_REGEX,
         max_length=128,
-        help_text="访问路径，仅支持根目录下的 .txt 文件，如 /verify.txt",
-        error_messages={"invalid": _("路径格式错误，仅支持根目录下的 .txt 文件，如 /verify.txt")},
+        help_text="访问路径，仅支持根目录下的 .txt、.html 或无后缀文件，如 /verify.txt、/verify.html、/verify",
+        error_messages={"invalid": _("路径格式错误，仅支持根目录下的 .txt、.html 或无后缀文件，如 /verify.txt")},
     )
     content = serializers.CharField(trim_whitespace=False, help_text="文件内容，原样返回")
     remark = serializers.CharField(max_length=128, allow_blank=True, default="", help_text="备注，仅用于展示")

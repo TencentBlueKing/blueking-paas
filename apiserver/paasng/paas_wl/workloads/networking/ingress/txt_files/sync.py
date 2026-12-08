@@ -191,15 +191,21 @@ def build_txt_file_ingress(bkapp_name: str, txt_file: TxtFile, route: HostRoute)
 
 
 def make_configuration_snippet(content: str) -> str:
-    """Make the nginx snippet which returns the content as plain text.
+    """Make the nginx snippet which returns the verification file content directly.
 
     The content must not contain "$", nginx expands variables in the text of "return" and there's
     no way to escape it.
     """
     escaped = content.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
-    # The content type is already "text/plain" by the ".txt" extension of the path, which takes
-    # precedence over "default_type", so only the charset is needed
-    return f'charset utf-8;\nadd_header X-Content-Type-Options nosniff always;\nreturn 200 "{escaped}";\n'
+    # ".txt" and ".html" match nginx mime.types ("text/plain" / "text/html"), which takes precedence
+    # over "default_type"; extensionless paths fall back to "default_type text/plain" instead of
+    # nginx's global "application/octet-stream".
+    return (
+        "default_type text/plain;\n"
+        "charset utf-8;\n"
+        "add_header X-Content-Type-Options nosniff always;\n"
+        f'return 200 "{escaped}";\n'
+    )
 
 
 def _make_kres(client: EnhancedApiClient) -> KIngress:

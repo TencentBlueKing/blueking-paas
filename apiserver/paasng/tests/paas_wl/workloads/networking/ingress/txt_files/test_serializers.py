@@ -39,10 +39,22 @@ def make_slz(env, instance=None, **data):
     ("path", "valid"),
     [
         ("/MP_verify_a-B.1~x.txt", True),
+        ("/verify.html", True),
+        ("/google123.v1.html", True),
+        ("/verify", True),
+        ("/MP_verify_a-B_1~x", True),
+        ("/", False),
+        ("/.txt", False),
+        ("/.html", False),
+        ("/..txt", False),
+        ("/.env", False),
+        ("/verify.", False),
+        ("/verify.js", False),
+        ("/verify.htm", False),
         ("/a/verify.txt", False),
+        ("/a/verify", False),
         ("/../verify.txt", False),
         ("/verify.txt?a=1", False),
-        ("/verify.html", False),
     ],
 )
 def test_path(bk_stag_env, path, valid):
@@ -57,6 +69,7 @@ def test_host_must_be_served(bk_stag_env):
     ("content", "expected"),
     [
         ("  中文\tabc\r\ndef\n", "  中文\tabc\ndef\n"),
+        ("a" * MAX_CONTENT_BYTES, "a" * MAX_CONTENT_BYTES),
         ("price: $1", None),
         ("abc\x00", None),
         ("a" * (MAX_CONTENT_BYTES + 1), None),

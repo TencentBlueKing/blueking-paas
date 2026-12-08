@@ -284,9 +284,10 @@ export default {
       this.timer = setTimeout(() => this.refresh(true), 5000);
     },
     // 同时刷新模板列表和同步状态，有待同步时继续轮询。
+    // 页面不可见时只跳过静默轮询，首次进入和手动刷新仍要请求。
     async refresh(silent = false) {
       this.clearTimer();
-      if (document.hidden) return;
+      if (silent && document.hidden) return;
       if (!silent) this.loading = true;
       try {
         const [templates, statuses] = await Promise.all([
@@ -351,6 +352,7 @@ export default {
       } catch (error) {
         this.$set(row, field, original);
         this.catchErrorHandler(error);
+        this.scheduleRefresh();
       } finally {
         this.$delete(this.busyRows, templateId);
       }

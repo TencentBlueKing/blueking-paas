@@ -300,11 +300,13 @@ class PossiblePlansOutputSLZ(serializers.Serializer):
 class StandaloneServiceInstanceEnsureInputSLZ(serializers.Serializer):
     """申请独立增强服务实例"""
 
+    plan = serializers.CharField(help_text="方案名，由平台为调用方配置，如 default", max_length=64)
+
     # 只允许小写：本地登记表与远程服务的幂等记录在常见的数据库排序规则下比较时都不区分大小写
     key = serializers.RegexField(
         r"^[a-z0-9_-]+$",
         max_length=64,
-        help_text="幂等键，同一调用方、同一服务下相同的键对应同一个实例",
+        help_text="幂等键，同一调用方、同一服务下相同的键对应同一个实例，释放前不能用于其他方案",
     )
     tenant_id = serializers.CharField(help_text="实例所属租户 ID", max_length=32)
     operator = serializers.CharField(help_text="操作人用户名", required=False, default="", allow_blank=True)

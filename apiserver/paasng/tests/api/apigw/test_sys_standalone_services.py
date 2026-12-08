@@ -34,7 +34,8 @@ pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
 MYSQL_SERVICE_ID = "2b8f1ed2-91ba-4d41-8a0c-0a6c4c9f3a11"
 MYSQL_PLAN_ID = "5f9c1a4e-3c7d-4b2a-9e51-6d2f0b8a7c33"
 ENSURE_URL = "/sys/api/standalone_services/services/mysql/instances/"
-ENSURE_DATA = {"key": "spark-demo", "tenant_id": "default"}
+MYSQL_PROD_PLAN_ID = "8d3e6b2a-1f4c-4e7d-b9a0-2c5f7e1d4b66"
+ENSURE_DATA = {"plan": "default", "key": "spark-demo", "tenant_id": "default"}
 CREDENTIALS = {
     "MYSQL_HOST": "127.0.0.1",
     "MYSQL_PORT": "3306",
@@ -52,8 +53,14 @@ def detail_url(instance_id: str) -> str:
 @pytest.fixture(autouse=True)
 def _setup_mysql_service(settings) -> Iterator[None]:
     """Store the remote mysql service, and configure its plan for AppSpark."""
-    settings.STANDALONE_SERVICE_PLANS = {"app_spark": {"mysql": {"plan_id": MYSQL_PLAN_ID}}}
-    with store_remote_services([make_remote_service_data(MYSQL_SERVICE_ID, "mysql", [MYSQL_PLAN_ID])]):
+    settings.STANDALONE_SERVICE_PLANS = {
+        "mysql": [
+            {"name": "default", "plan_id": MYSQL_PLAN_ID, "owners": ["app_spark"]},
+            {"name": "prod", "plan_id": MYSQL_PROD_PLAN_ID, "owners": ["app_spark"]},
+        ],
+    }
+    remote_service = make_remote_service_data(MYSQL_SERVICE_ID, "mysql", [MYSQL_PLAN_ID, MYSQL_PROD_PLAN_ID])
+    with store_remote_services([remote_service]):
         yield
 
 
@@ -97,13 +104,14 @@ class TestEnsure:
     @pytest.mark.parametrize(
         "data",
         [
-            {"tenant_id": "default"},
-            {"key": "spark-demo"},
-            {"key": "", "tenant_id": "default"},
-            {"key": "spark/demo", "tenant_id": "default"},
-            {"key": "Spark-Demo", "tenant_id": "default"},
-            {"key": "项目", "tenant_id": "default"},
-            {"key": "a" * 65, "tenant_id": "default"},
+            {"key": "spark-demo", "tenant_id": "default"},
+            {"plan": "default", "tenant_id": "default"},
+            {"plan": "default", "key": "spark-demo"},
+            {"plan": "default", "key": "", "tenant_id": "default"},
+            {"plan": "default", "key": "spark/demo", "tenant_id": "default"},
+            {"plan": "default", "key": "Spark-Demo", "tenant_id": "default"},
+            {"plan": "default", "key": "项目", "tenant_id": "default"},
+            {"plan": "default", "key": "a" * 65, "tenant_id": "default"},
         ],
     )
     def test_invalid_input(self, sys_app_spark_api_client, stub_remote_client, data):
@@ -119,6 +127,13 @@ class TestEnsure:
 
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
         assert resp.json()["code"] == "STANDALONE_SERVICE_NOT_CONFIGURED"
+
+    def test_key_conflict(self, sys_app_spark_api_client, stub_remote_client, instance_id):
+        resp = sys_app_spark_api_client.post(ENSURE_URL, data={**ENSURE_DATA, "plan": "prod"})
+
+        assert resp.status_code == status.HTTP_409_CONFLICT
+        assert resp.json()["code"] == "STANDALONE_SERVICE_KEY_CONFLICT"
+        assert len(stub_remote_client.provision_calls) == 1
 
     @pytest.mark.parametrize(
         ("method", "code", "registered"),
@@ -180,7 +195,9 @@ class TestRelease:
 @pytest.mark.parametrize("method", ["post", "get", "delete"])
 def test_other_roles_denied(sys_aidev_api_client, stub_remote_client, method):
     """没有权限的系统角色返回 403，各角色的权限见 test_roles。"""
-    instance_id = StandaloneServiceInstanceManager("app_spark").ensure("mysql", "spark-demo", "default").instance_id
+    instance_id = (
+        StandaloneServiceInstanceManager("app_spark").ensure("mysql", "default", "spark-demo", "default").instance_id
+    )
     url = ENSURE_URL if method == "post" else detail_url(instance_id)
 
     resp = getattr(sys_aidev_api_client, method)(url, data=ENSURE_DATA)

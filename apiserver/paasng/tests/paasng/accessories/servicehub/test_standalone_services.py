@@ -16,12 +16,13 @@
 # to the current version of the project delivered to anyone in the future.
 
 import uuid
-from typing import Iterator
+from typing import Dict, Iterator, List
 from unittest import mock
 
 import pytest
 
 from paasng.accessories.servicehub.exceptions import (
+    StandaloneServiceKeyConflict,
     StandaloneServicePlanNotConfigured,
     SvcInstanceNotAvailableError,
 )
@@ -47,8 +48,14 @@ MYSQL_PROD_PLAN_ID = "7a1e2d3c-4b5a-4f69-8e7d-0c1b2a394857"
 REDIS_SERVICE_ID = "8c6d5e4f-3a2b-4c1d-9e8f-7a6b5c4d3e2f"
 REDIS_PLAN_ID = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
 OWNER = "app_spark"
+PLAN = "default"
 KEY = "spark-demo"
 TENANT_ID = "default"
+
+
+def make_plan_conf(plan_id: str, owners: List[str], name: str = PLAN) -> Dict:
+    """Make a plan config of `settings.STANDALONE_SERVICE_PLANS`."""
+    return {"name": name, "plan_id": plan_id, "owners": owners}
 
 
 @pytest.fixture(autouse=True)
@@ -59,7 +66,8 @@ def _setup_remote_services(settings) -> Iterator[None]:
         make_remote_service_data(REDIS_SERVICE_ID, "redis", [REDIS_PLAN_ID]),
     ]
     settings.STANDALONE_SERVICE_PLANS = {
-        OWNER: {"mysql": {"plan_id": MYSQL_PLAN_ID}, "redis": {"plan_id": REDIS_PLAN_ID}},
+        "mysql": [make_plan_conf(MYSQL_PLAN_ID, [OWNER])],
+        "redis": [make_plan_conf(REDIS_PLAN_ID, [OWNER])],
     }
     with store_remote_services(services):
         yield
@@ -88,14 +96,14 @@ def test_get_owner_by_client_role():
 class TestEnsure:
     def test_extra_params(self, stub_remote_client, mgr, settings):
         """额外参数按模板渲染，但不能覆盖远程服务的幂等键。"""
-        settings.STANDALONE_SERVICE_PLANS[OWNER]["mysql"]["params"] = {
+        settings.STANDALONE_SERVICE_PLANS["mysql"][0]["params"] = {
             "tenant_id": "{tenant_id}",
             "app_developers": '["{operator}"]',
             "remark": "{owner}/{key}",
             "engine_app_name": "overridden",
         }
 
-        mgr.ensure("mysql", KEY, TENANT_ID, operator="admin")
+        mgr.ensure("mysql", PLAN, KEY, TENANT_ID, operator="admin")
 
         assert stub_remote_client.provision_calls[0]["params"] == {
             "tenant_id": TENANT_ID,
@@ -107,8 +115,8 @@ class TestEnsure:
 
     def test_repeated(self, stub_remote_client, mgr):
         """相同幂等键重复申请返回同一实例，不再调用远程建实例。"""
-        first = mgr.ensure("mysql", KEY, TENANT_ID)
-        second = mgr.ensure("mysql", KEY, TENANT_ID)
+        first = mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
+        second = mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
 
         assert first == second
         assert len(stub_remote_client.provision_calls) == 1
@@ -116,19 +124,19 @@ class TestEnsure:
 
     def test_different_keys(self, stub_remote_client, mgr):
         """不同幂等键得到不同实例，归属方可以按需为同一对象申请多个实例。"""
-        first = mgr.ensure("mysql", KEY, TENANT_ID)
-        second = mgr.ensure("mysql", f"{KEY}-test", TENANT_ID)
+        first = mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
+        second = mgr.ensure("mysql", PLAN, f"{KEY}-test", TENANT_ID)
 
         assert first.instance_id != second.instance_id
         assert len(stub_remote_client.instances) == 2
 
     def test_registered_by_concurrent_request(self, stub_remote_client, mgr):
         """并发申请时，另一个请求已先写入登记，本请求复用该记录，不新增登记。"""
-        other = mgr.ensure("mysql", KEY, TENANT_ID)
+        other = mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
 
         with mock.patch.object(StandaloneServiceInstance.objects, "filter") as mocked_filter:
             mocked_filter.return_value.first.return_value = None
-            info = mgr.ensure("mysql", KEY, TENANT_ID)
+            info = mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
 
         assert info == other
         assert len(stub_remote_client.instances) == 1
@@ -136,60 +144,90 @@ class TestEnsure:
 
     def test_multiple_services(self, stub_remote_client, mgr):
         """相同幂等键在不同服务下各有一个实例，凭证前缀按服务名区分。"""
-        mysql = mgr.ensure("mysql", KEY, TENANT_ID)
-        redis = mgr.ensure("redis", KEY, TENANT_ID)
+        mysql = mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
+        redis = mgr.ensure("redis", PLAN, KEY, TENANT_ID)
 
         assert "MYSQL_HOST" in mysql.credentials
         assert "REDIS_HOST" in redis.credentials
         assert len(stub_remote_client.instances) == 2
 
     def test_owners_isolated(self, stub_remote_client, mgr, settings):
-        """不同归属方使用相同的幂等键互不影响。"""
-        settings.STANDALONE_SERVICE_PLANS["other"] = {"mysql": {"plan_id": MYSQL_PLAN_ID}}
-        info = mgr.ensure("mysql", KEY, TENANT_ID)
+        """共用同一方案的不同归属方使用相同的幂等键互不影响。"""
+        settings.STANDALONE_SERVICE_PLANS["mysql"][0]["owners"].append("other")
+        info = mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
 
-        other = StandaloneServiceInstanceManager("other").ensure("mysql", KEY, TENANT_ID)
+        other = StandaloneServiceInstanceManager("other").ensure("mysql", PLAN, KEY, TENANT_ID)
 
         assert other.instance_id != info.instance_id
         assert stub_remote_client.provision_calls[1]["params"]["engine_app_name"] == f"other-{KEY}"
 
+    def test_plan_by_owner(self, stub_remote_client, mgr, settings):
+        """同一服务下不同归属方可以使用不同的方案。"""
+        settings.STANDALONE_SERVICE_PLANS["mysql"].append(make_plan_conf(MYSQL_PROD_PLAN_ID, ["other"]))
+
+        mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
+        StandaloneServiceInstanceManager("other").ensure("mysql", PLAN, KEY, TENANT_ID)
+
+        assert [call["plan_id"] for call in stub_remote_client.provision_calls] == [MYSQL_PLAN_ID, MYSQL_PROD_PLAN_ID]
+
+    def test_plan_by_name(self, stub_remote_client, mgr, settings):
+        """一个归属方可以使用同一服务下的多个方案，按方案名选择。"""
+        settings.STANDALONE_SERVICE_PLANS["mysql"].append(make_plan_conf(MYSQL_PROD_PLAN_ID, [OWNER], name="prod"))
+
+        mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
+        mgr.ensure("mysql", "prod", f"{KEY}-prod", TENANT_ID)
+
+        assert [call["plan_id"] for call in stub_remote_client.provision_calls] == [MYSQL_PLAN_ID, MYSQL_PROD_PLAN_ID]
+
+    def test_key_used_by_other_plan(self, stub_remote_client, mgr, settings):
+        """同一个幂等键不能用于其他方案"""
+        settings.STANDALONE_SERVICE_PLANS["mysql"].append(make_plan_conf(MYSQL_PROD_PLAN_ID, [OWNER], name="prod"))
+        mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
+
+        with pytest.raises(StandaloneServiceKeyConflict):
+            mgr.ensure("mysql", "prod", KEY, TENANT_ID)
+        assert len(stub_remote_client.provision_calls) == 1
+
     def test_service_renamed(self, stub_remote_client, mgr, settings):
         """登记按服务 ID 记录，远程服务改名后用新名称和同一幂等键仍得到原实例。"""
-        info = mgr.ensure("mysql", KEY, TENANT_ID)
+        info = mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
         store = get_remote_store()
         service = store.get(MYSQL_SERVICE_ID)
         service["name"] = "gcs_mysql"
         store.bulk_upsert(
             [service], meta_info={"version": "2.0.4"}, source_config=store.get_source_config(MYSQL_SERVICE_ID)
         )
-        settings.STANDALONE_SERVICE_PLANS[OWNER]["gcs_mysql"] = {"plan_id": MYSQL_PLAN_ID}
+        settings.STANDALONE_SERVICE_PLANS["gcs_mysql"] = [make_plan_conf(MYSQL_PLAN_ID, [OWNER])]
 
-        renamed = mgr.ensure("gcs_mysql", KEY, TENANT_ID)
+        renamed = mgr.ensure("gcs_mysql", PLAN, KEY, TENANT_ID)
 
         assert renamed.instance_id == info.instance_id
         assert renamed.credentials["GCS_MYSQL_NAME"] == "instance-1"
         assert len(stub_remote_client.provision_calls) == 1
 
     @pytest.mark.parametrize(
-        ("owner", "service_name", "conf"),
+        ("owner", "service_name", "plan_confs"),
         [
-            # 其他归属方没有配置
+            # 归属方不在任何方案的 owners 中
             ("other", "mysql", None),
-            # 归属方下没有配置该服务
-            (OWNER, "mysql", {}),
-            (OWNER, "mysql", {"plan_id": str(uuid.uuid4())}),
-            (OWNER, "mysql", {"plan_id": "invalid-uuid"}),
+            # 归属方没有该名称的方案
+            (OWNER, "mysql", [make_plan_conf(MYSQL_PLAN_ID, [OWNER], name="prod")]),
+            # 配置的方案在远程服务中不存在
+            (OWNER, "mysql", [make_plan_conf(str(uuid.uuid4()), [OWNER])]),
+            (OWNER, "mysql", [make_plan_conf("invalid-uuid", [OWNER])]),
+            # 归属方可用的方案中有重名
+            (OWNER, "mysql", [make_plan_conf(MYSQL_PLAN_ID, [OWNER]), make_plan_conf(MYSQL_PROD_PLAN_ID, [OWNER])]),
             # 配置了但远程服务不存在
-            (OWNER, "not-exists", {"plan_id": MYSQL_PLAN_ID}),
+            (OWNER, "not-exists", [make_plan_conf(MYSQL_PLAN_ID, [OWNER])]),
         ],
     )
-    def test_not_configured(self, stub_remote_client, settings, owner, service_name, conf):
+    def test_not_configured(self, stub_remote_client, settings, owner, service_name, plan_confs):
         """未配置方案时不调用远程服务建实例。"""
-        if conf is not None:
-            settings.STANDALONE_SERVICE_PLANS[OWNER][service_name] = conf
+        if plan_confs is not None:
+            settings.STANDALONE_SERVICE_PLANS[service_name] = plan_confs
 
         with pytest.raises(StandaloneServicePlanNotConfigured):
-            StandaloneServiceInstanceManager(owner).ensure(service_name, KEY, TENANT_ID)
+            StandaloneServiceInstanceManager(owner).ensure(service_name, PLAN, KEY, TENANT_ID)
         assert not stub_remote_client.provision_calls
 
     def test_idempotent_provision_unsupported(self, stub_remote_client, mgr):
@@ -202,15 +240,15 @@ class TestEnsure:
         )
 
         with pytest.raises(StandaloneServicePlanNotConfigured):
-            mgr.ensure("mysql", KEY, TENANT_ID)
+            mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
         assert not stub_remote_client.provision_calls
 
     def test_instance_missing(self, stub_remote_client, mgr):
         """登记的实例在远程服务中已被删除时，丢弃登记并用同一幂等键重新建实例。"""
-        first = mgr.ensure("mysql", KEY, TENANT_ID)
+        first = mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
         stub_remote_client.delete_instance_synchronously(first.instance_id)
 
-        second = mgr.ensure("mysql", KEY, TENANT_ID)
+        second = mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
 
         assert second.instance_id != first.instance_id
         assert list(StandaloneServiceInstance.objects.values_list("instance_id", flat=True)) == [
@@ -219,7 +257,7 @@ class TestEnsure:
 
     def test_instance_missing_but_returned_again(self, stub_remote_client, mgr):
         """远程服务仍按幂等键返回已删除的实例时报错。"""
-        first = mgr.ensure("mysql", KEY, TENANT_ID)
+        first = mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
         stub_remote_client.delete_instance_synchronously(first.instance_id)
 
         with (
@@ -228,13 +266,13 @@ class TestEnsure:
             ),
             pytest.raises(SvcInstanceNotAvailableError),
         ):
-            mgr.ensure("mysql", KEY, TENANT_ID)
+            mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
 
     def test_no_app_or_attachment_created(self, mgr):
         """独立实例不创建应用，也不产生应用的增强服务绑定关系。"""
         app_count = Application.objects.count()
 
-        mgr.ensure("mysql", KEY, TENANT_ID)
+        mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
 
         assert Application.objects.count() == app_count
         assert not RemoteServiceModuleAttachment.objects.filter(service_id=MYSQL_SERVICE_ID).exists()
@@ -247,21 +285,21 @@ class TestGet:
 
     def test_other_owner(self, mgr, settings):
         """其他归属方的实例视为不存在。"""
-        settings.STANDALONE_SERVICE_PLANS["other"] = {"mysql": {"plan_id": MYSQL_PLAN_ID}}
-        other = StandaloneServiceInstanceManager("other").ensure("mysql", KEY, TENANT_ID)
+        settings.STANDALONE_SERVICE_PLANS["mysql"][0]["owners"].append("other")
+        other = StandaloneServiceInstanceManager("other").ensure("mysql", PLAN, KEY, TENANT_ID)
 
         assert mgr.get(other.instance_id) is None
 
     def test_instance_missing(self, stub_remote_client, mgr):
         """登记的实例在远程服务中已被删除时，丢弃登记并视为不存在。"""
-        info = mgr.ensure("mysql", KEY, TENANT_ID)
+        info = mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
         stub_remote_client.delete_instance_synchronously(info.instance_id)
 
         assert mgr.get(info.instance_id) is None
         assert not StandaloneServiceInstance.objects.exists()
 
     def test_uuid_mismatch(self, stub_remote_client, mgr):
-        info = mgr.ensure("mysql", KEY, TENANT_ID)
+        info = mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
         stub_remote_client.instances[info.instance_id]["uuid"] = str(uuid.uuid4())
 
         with pytest.raises(SvcInstanceNotAvailableError):
@@ -272,8 +310,8 @@ class TestGet:
 class TestRelease:
     def test_release(self, stub_remote_client, mgr):
         """释放只删除指定实例的远程实例和登记，再次释放仍然成功。"""
-        mysql = mgr.ensure("mysql", KEY, TENANT_ID)
-        redis = mgr.ensure("redis", KEY, TENANT_ID)
+        mysql = mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
+        redis = mgr.ensure("redis", PLAN, KEY, TENANT_ID)
 
         mgr.release(mysql.instance_id)
         assert list(StandaloneServiceInstance.objects.values_list("instance_id", flat=True)) == [
@@ -285,8 +323,8 @@ class TestRelease:
 
     def test_other_owner(self, stub_remote_client, mgr, settings):
         """不能释放其他归属方的实例。"""
-        settings.STANDALONE_SERVICE_PLANS["other"] = {"mysql": {"plan_id": MYSQL_PLAN_ID}}
-        other = StandaloneServiceInstanceManager("other").ensure("mysql", KEY, TENANT_ID)
+        settings.STANDALONE_SERVICE_PLANS["mysql"][0]["owners"].append("other")
+        other = StandaloneServiceInstanceManager("other").ensure("mysql", PLAN, KEY, TENANT_ID)
 
         mgr.release(other.instance_id)
 
@@ -295,7 +333,7 @@ class TestRelease:
 
     def test_instance_already_deleted(self, stub_remote_client, mgr):
         """远程实例已不存在时，直接删除登记。"""
-        info = mgr.ensure("mysql", KEY, TENANT_ID)
+        info = mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
         stub_remote_client.delete_instance_synchronously(info.instance_id)
 
         mgr.release(info.instance_id)

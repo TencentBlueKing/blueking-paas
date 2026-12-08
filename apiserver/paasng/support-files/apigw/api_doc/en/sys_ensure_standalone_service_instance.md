@@ -4,9 +4,9 @@ Provision a standalone add-on service instance using application credentials, an
 
 The caller must have a system role registered as an instance owner (only AppSpark for now), otherwise 403 is returned. The owner is determined by the caller's system role, so a caller can only operate on its own instances.
 
-The request parameter `key` is an idempotency key: within the same caller and add-on service, the same `key` maps to the same instance. If the key has been used, the existing instance is returned and no new instance is created; concurrent requests with the same key also create only one instance. If the instance no longer exists in the add-on service (e.g. deleted directly), the registration is discarded and a new instance is created. The meaning of the key is up to the caller, which keeps track of who each instance is allocated to. It's recommended to use a value that can be derived again from the caller's business object (e.g. the project ID), so that the instance can be found again by provisioning with the same key when the local record or the response is lost.
+The request parameter `key` is an idempotency key: within the same caller and add-on service, the same `key` maps to the same instance. If the key has been used with the same plan, the existing instance is returned and no new instance is created; the key can't be used with another plan of the add-on service until the instance is released; concurrent requests with the same key also create only one instance. If the instance no longer exists in the add-on service (e.g. deleted directly), the registration is discarded and a new instance is created. The meaning of the key is up to the caller, which keeps track of who each instance is allocated to. It's recommended to use a value that can be derived again from the caller's business object (e.g. the project ID), so that the instance can be found again by provisioning with the same key when the local record or the response is lost.
 
-The instance uses the plan of the add-on service configured for the caller. No Developer Center application is created and no add-on binding records of applications are produced. Add-on services without a plan configured for the caller cannot be provisioned.
+The instance uses the plan specified by the request parameter `plan`. The available plans are configured for the caller by the platform, each plan has its own instance pool, and the plan names (e.g. `default`) are provided by the platform. No Developer Center application is created and no add-on binding records of applications are produced.
 
 ### Request Parameters
 
@@ -16,12 +16,13 @@ The instance uses the plan of the add-on service configured for the caller. No D
 | -------------- | -------------- | -------- | --------------------- |
 | service_name | string | Yes | Registered name of the add-on service in the current deployment, e.g. "mysql" |
 
-> Note: The registered name of an add-on service is decided by the deployment and may differ between deployments, e.g. MySQL may be registered as `mysql` or `gcs_mysql`. There is no API to query services by type yet, so the caller should pass the service name of the deployment. `STANDALONE_SERVICE_NOT_CONFIGURED` is returned for a service that is not registered or has no plan configured for the caller.
+> Note: The registered name of an add-on service is decided by the deployment and may differ between deployments, e.g. MySQL may be registered as `mysql` or `gcs_mysql`. There is no API to query services by type yet, so the caller should pass the service name of the deployment. `STANDALONE_SERVICE_NOT_CONFIGURED` is returned for a service that is not registered, or has no plan of the name configured for the caller.
 
 #### 2. Interface Parameters
 
 | Field | Type | Required | Description |
 | ------- | ------ | ---------- | ------------- |
+| plan | string | Yes | Name of the plan configured for the caller by the platform, e.g. "default" |
 | key | string | Yes | Idempotency key, only lowercase letters, digits, underscores and hyphens are allowed, at most 64 characters |
 | tenant_id | string | Yes | Tenant ID of the instance |
 | operator | string | No | Username of the operator, only used for recording |
@@ -29,7 +30,7 @@ The instance uses the plan of the add-on service configured for the caller. No D
 ### Request Example
 
 ```
-curl -X POST -H 'content-type: application/json' -H 'x-bkapi-authorization: {"bk_app_code": "bk-app-spark", "bk_app_secret": "***"}' -d '{"key": "spark-demo", "tenant_id": "default", "operator": "admin"}' --insecure https://bkapi.example.com/api/bkpaas3/prod/system/standalone_services/services/mysql/instances/
+curl -X POST -H 'content-type: application/json' -H 'x-bkapi-authorization: {"bk_app_code": "bk-app-spark", "bk_app_secret": "***"}' -d '{"plan": "default", "key": "spark-demo", "tenant_id": "default", "operator": "admin"}' --insecure https://bkapi.example.com/api/bkpaas3/prod/system/standalone_services/services/mysql/instances/
 ```
 
 ### Response Example
@@ -60,7 +61,8 @@ The response contains sensitive data such as passwords, the caller should not wr
 
 | HTTP Status Code | Error Code | Scenario |
 | ------ | ------ | ------ |
-| 400 | STANDALONE_SERVICE_NOT_CONFIGURED | The add-on service does not exist, no plan of it is configured for the caller, or the configured plan is unavailable |
+| 400 | STANDALONE_SERVICE_NOT_CONFIGURED | The add-on service does not exist, no plan of the name is configured for the caller, or the configured plan is unavailable |
 | 400 | CANNOT_PROVISION_INSTANCE | The add-on service is unavailable or failed to create the instance |
 | 400 | CANNOT_READ_INSTANCE_INFO | Failed to read the credentials, retry later |
 | 403 | SYSAPI_CLIENT_PERM_DENIED | The caller does not have a system role registered as an instance owner |
+| 409 | STANDALONE_SERVICE_KEY_CONFLICT | The `key` has been used with another plan of the add-on service, release the instance first |

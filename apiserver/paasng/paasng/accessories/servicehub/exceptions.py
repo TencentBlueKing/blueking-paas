@@ -83,6 +83,10 @@ class StandaloneServicePlanNotConfigured(BaseServicesException):
     not available"""
 
 
+class StandaloneServiceKeyConflict(BaseServicesException):
+    """The key of the standalone instance has been used with another plan of the service"""
+
+
 # Plan Selector Errors start
 
 

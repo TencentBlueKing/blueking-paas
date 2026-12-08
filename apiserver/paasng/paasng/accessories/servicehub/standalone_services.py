@@ -37,6 +37,7 @@ from django.utils import timezone
 from paasng.accessories.servicehub.exceptions import (
     ProvisionInstanceError,
     ServiceObjNotFound,
+    StandaloneServiceKeyConflict,
     StandaloneServicePlanNotConfigured,
     SvcInstanceDeleteError,
     SvcInstanceNotAvailableError,
@@ -98,27 +99,38 @@ class StandaloneServiceInstanceManager:
         self.store = get_remote_store()
         self.service_mgr = RemoteServiceMgr(self.store)
 
-    def ensure(self, service_name: str, key: str, tenant_id: str, operator: str = "") -> StandaloneServiceInstanceInfo:
+    def ensure(
+        self, service_name: str, plan_name: str, key: str, tenant_id: str, operator: str = ""
+    ) -> StandaloneServiceInstanceInfo:
         """Provision the instance of the key if it does not exist, then return its credentials.
 
         The instance is registered by the service ID, so that it's still found after the service is renamed.
 
         If the registered instance no longer exists in the remote service, a new one is provisioned.
 
-        :param key: The idempotency key provided by the owner, the same key maps to the same instance of a service.
+        :param plan_name: The name of the plan configured for the owner, see `settings.STANDALONE_SERVICE_PLANS`.
+        :param key: The idempotency key provided by the owner, the same key maps to the same instance of a service,
+            and it can't be used with another plan of the service until the instance is released.
         :raises StandaloneServicePlanNotConfigured: When the service is not found or the plan is not configured.
+        :raises StandaloneServiceKeyConflict: When the key has been used with another plan of the service.
         :raises ProvisionInstanceError: When unable to provision the instance.
         :raises SvcInstanceNotAvailableError: When unable to retrieve the instance.
         """
         service = self._find_service(service_name)
+        plan = self._get_plan(service, plan_name)
         record = StandaloneServiceInstance.objects.filter(owner=self.owner, service_id=service.uuid, key=key).first()
         if record:
+            # 远程服务按 key 识别实例，同一个 key 不能用不同方案再建一个实例
+            if not _is_same_uuid(record.plan_id, plan.plan_id):
+                raise StandaloneServiceKeyConflict(
+                    f"key {key} has been used with plan {record.plan_id} of service {service.name}"
+                )
             try:
                 return self._get_info(record)
             except SvcInstanceNotFound:
                 self._discard(record)
 
-        record = self._provision(service, key, tenant_id, operator)
+        record = self._provision(service, plan, key, tenant_id, operator)
         try:
             return self._get_info(record)
         except SvcInstanceNotFound as e:
@@ -193,21 +205,32 @@ class StandaloneServiceInstanceManager:
         except ServiceObjNotFound as e:
             raise StandaloneServicePlanNotConfigured(f"remote service {service_name} not found") from e
 
-    def _get_plan(self, service: RemoteServiceObj) -> StandaloneServicePlan:
-        """Get the plan configured by `settings.STANDALONE_SERVICE_PLANS` for the owner and service.
+    def _get_plan(self, service: RemoteServiceObj, plan_name: str) -> StandaloneServicePlan:
+        """Get the plan of the service by name among the plans whose owners include the current owner,
+        see `settings.STANDALONE_SERVICE_PLANS`.
 
         NOTE: The standalone plans are ordinary plans of the remote service, they are listed together with the
         plans for applications and are not isolated in code. Operators must make sure they are not configured
         in the binding policies of applications, otherwise they will be exposed to ordinary users.
 
-        :raises StandaloneServicePlanNotConfigured: When the config is missing or the service/plan is unavailable.
+        :raises StandaloneServicePlanNotConfigured: When the plan is not configured for the owner, multiple plans
+            with the name are configured for the owner, or the service/plan is unavailable.
         """
-        conf = (settings.STANDALONE_SERVICE_PLANS or {}).get(self.owner, {}).get(service.name) or {}
-        plan_id = conf.get("plan_id")
-        if not plan_id:
+        confs = [
+            conf
+            for conf in (settings.STANDALONE_SERVICE_PLANS or {}).get(service.name) or []
+            if conf.get("name") == plan_name and self.owner in (conf.get("owners") or [])
+        ]
+        if not confs:
             raise StandaloneServicePlanNotConfigured(
-                f"service {service.name} is not configured for owner {self.owner}"
+                f"plan {plan_name} of service {service.name} is not configured for owner {self.owner}"
             )
+        if len(confs) > 1:
+            raise StandaloneServicePlanNotConfigured(
+                f"multiple plans named {plan_name} of service {service.name} are configured for owner {self.owner}"
+            )
+        conf = confs[0]
+        plan_id = conf.get("plan_id")
 
         plan = next((p for p in service.get_plans() if _is_same_uuid(p.uuid, plan_id)), None)
         if not plan:
@@ -222,10 +245,9 @@ class StandaloneServiceInstanceManager:
         return StandaloneServicePlan(plan_id=str(plan.uuid), params_tmpl=conf.get("params") or {})
 
     def _provision(
-        self, service: RemoteServiceObj, key: str, tenant_id: str, operator: str
+        self, service: RemoteServiceObj, plan: StandaloneServicePlan, key: str, tenant_id: str, operator: str
     ) -> StandaloneServiceInstance:
         """Provision the instance and register it."""
-        plan = self._get_plan(service)
         service_id, service_name = str(service.uuid), service.name
         params = self._render_params(plan.params_tmpl, key, tenant_id, operator)
 

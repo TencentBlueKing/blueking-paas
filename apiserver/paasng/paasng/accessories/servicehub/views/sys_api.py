@@ -29,6 +29,7 @@ from paasng.accessories.servicehub import serializers as slzs
 from paasng.accessories.servicehub.exceptions import (
     BaseServicesException,
     ProvisionInstanceError,
+    StandaloneServiceKeyConflict,
     StandaloneServicePlanNotConfigured,
     SvcInstanceDeleteError,
     SvcInstanceNotAvailableError,
@@ -108,7 +109,7 @@ class SysStandaloneServiceInstanceViewSet(viewsets.ViewSet):
         responses={200: slzs.StandaloneServiceInstanceOutputSLZ},
     )
     def ensure(self, request, service_name):
-        """申请增强服务实例，相同幂等键已申请过时直接返回该实例
+        """申请增强服务实例，相同幂等键已用同一方案申请过时直接返回该实例
 
         注意：service_name 为增强服务在当前部署中的注册名，不同部署可能不一致（如 MySQL 可能注册为 mysql
         或 gcs_mysql），目前也没有按服务类型查询的接口，调用方需按部署环境传入对应的服务名。
@@ -118,7 +119,9 @@ class SysStandaloneServiceInstanceViewSet(viewsets.ViewSet):
         data = slz.validated_data
 
         try:
-            info = self._get_manager().ensure(service_name, data["key"], data["tenant_id"], data["operator"])
+            info = self._get_manager().ensure(
+                service_name, data["plan"], data["key"], data["tenant_id"], data["operator"]
+            )
         except _STANDALONE_SERVICE_ERRORS as e:
             raise _to_api_error(e)
         return Response(slzs.StandaloneServiceInstanceOutputSLZ(info).data)
@@ -160,6 +163,7 @@ class SysStandaloneServiceInstanceViewSet(viewsets.ViewSet):
 
 _STANDALONE_SERVICE_ERROR_CODES = {
     StandaloneServicePlanNotConfigured: error_codes.STANDALONE_SERVICE_NOT_CONFIGURED,
+    StandaloneServiceKeyConflict: error_codes.STANDALONE_SERVICE_KEY_CONFLICT,
     ProvisionInstanceError: error_codes.CANNOT_PROVISION_INSTANCE,
     SvcInstanceNotAvailableError: error_codes.CANNOT_READ_INSTANCE_INFO,
     SvcInstanceDeleteError: error_codes.CANNOT_DESTROY_SERVICE,

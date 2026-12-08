@@ -8,6 +8,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Developer Center injects BKPAAS_ENVIRONMENT ("stag" / "prod") and BKPAAS_APP_SECRET at runtime.
 # Build-time collectstatic and sandbox preview leave BKPAAS_ENVIRONMENT unset.
 BKPAAS_ENVIRONMENT = os.environ.get("BKPAAS_ENVIRONMENT", "")
+BKPAAS_ENGINE_REGION = os.environ.get("BKPAAS_ENGINE_REGION", "default")
 
 # In Developer Center deployments DEBUG must always stay False; sandbox/local defaults to True.
 if BKPAAS_ENVIRONMENT:
@@ -42,10 +43,58 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "bkpaas_auth",
+    "config.auth.apps.AuthConfig",
 ]
 
-# XFrameOptionsMiddleware is enabled on Developer Center deployments for clickjacking protection,
-# and omitted in sandbox preview so the platform UI can embed the app inside a cross-origin iframe.
+AUTHENTICATION_BACKENDS = [
+    "config.auth.backends.SparkBkAuthBackend",
+]
+
+# Signed-cookie sessions keep auth working without extra SQLite write contention across worker threads.
+SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
+SESSION_COOKIE_HTTPONLY = True
+
+# BlueKing authentication settings, supporting bk_token (default / community / enterprise) and
+# bk_ticket (Tencent internal ieod). Explicit env vars always take precedence.
+BK_LOGIN_URL = os.environ.get("BKPAAS_LOGIN_URL") or os.environ.get("BK_LOGIN_URL", "")
+BKAUTH_TOKEN_APP_CODE = os.environ.get("BKAUTH_TOKEN_APP_CODE") or os.environ.get("BKPAAS_APP_ID", "")
+BKAUTH_TOKEN_SECRET_KEY = os.environ.get("BKAUTH_TOKEN_SECRET_KEY") or os.environ.get("BKPAAS_APP_SECRET", "")
+
+_default_backend_type = "bk_ticket" if BKPAAS_ENGINE_REGION == "ieod" else "bk_token"
+BKAUTH_BACKEND_TYPE = os.environ.get("BKAUTH_BACKEND_TYPE") or _default_backend_type
+
+# Only enable multi-tenant validation on PaaS runtimes so sandbox preview and build-time
+# collectstatic do not fail bkpaas_auth's startup check when gateway env vars are absent.
+BKAUTH_ENABLE_MULTI_TENANT_MODE = (
+    bool(BKPAAS_ENVIRONMENT)
+    and BKAUTH_BACKEND_TYPE == "bk_token"
+    and os.environ.get("BKPAAS_MULTI_TENANT_MODE", "").lower() == "true"
+)
+
+if BKAUTH_BACKEND_TYPE == "bk_ticket":
+    BKAUTH_USER_INFO_APIGW_URL = ""
+    _default_verify_url = f"{BK_LOGIN_URL.rstrip('/')}/user/get_info/" if BK_LOGIN_URL else ""
+    BKAUTH_USER_COOKIE_VERIFY_URL = os.environ.get("BKAUTH_USER_COOKIE_VERIFY_URL") or _default_verify_url
+else:
+    _api_url_tmpl = os.environ.get("BK_API_URL_TMPL", "")
+    _apigw_stage = os.environ.get("BKAUTH_BK_LOGIN_APIGW_STAGE", "prod")
+    if "{api_name}" in _api_url_tmpl:
+        _default_apigw_url = (
+            f"{_api_url_tmpl.format(api_name='bk-login').rstrip('/')}"
+            f"/{_apigw_stage}/login/api/v3/open/bk-tokens/userinfo/"
+        )
+    else:
+        _default_apigw_url = ""
+    BKAUTH_USER_INFO_APIGW_URL = os.environ.get("BKAUTH_USER_INFO_APIGW_URL", _default_apigw_url)
+    _default_verify_url = f"{BK_LOGIN_URL.rstrip('/')}/api/v3/is_login/" if BK_LOGIN_URL else ""
+    BKAUTH_USER_COOKIE_VERIFY_URL = os.environ.get("BKAUTH_USER_COOKIE_VERIFY_URL") or _default_verify_url
+
+AUTH_EXEMPT_PATH_PREFIXES = ("/healthz",)
+
+# XFrameOptionsMiddleware and real BlueKing cookie auth are enforced on Developer Center
+# deployments (BKPAAS_ENVIRONMENT set); sandbox preview injects a local preview user and omits
+# XFrameOptionsMiddleware so the platform UI can embed the app inside a cross-origin iframe.
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
@@ -53,11 +102,24 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
-    "django.contrib.messages.middleware.MessageMiddleware",
 ]
 if BKPAAS_ENVIRONMENT:
-    MIDDLEWARE.append("django.middleware.clickjacking.XFrameOptionsMiddleware")
+    MIDDLEWARE.extend(
+        [
+            "bkpaas_auth.middlewares.CookieLoginMiddleware",
+            "config.auth.middleware.BkLoginRequiredMiddleware",
+            "django.contrib.messages.middleware.MessageMiddleware",
+            "django.middleware.clickjacking.XFrameOptionsMiddleware",
+        ]
+    )
     X_FRAME_OPTIONS = "SAMEORIGIN"
+else:
+    MIDDLEWARE.extend(
+        [
+            "config.auth.middleware.PreviewUserMiddleware",
+            "django.contrib.messages.middleware.MessageMiddleware",
+        ]
+    )
 
 ROOT_URLCONF = "config.urls"
 

@@ -47,6 +47,11 @@ DJANGO_SCAFFOLD_FILES = (
     "config/settings.py",
     "config/urls.py",
     "config/wsgi.py",
+    "config/auth/__init__.py",
+    "config/auth/apps.py",
+    "config/auth/backends.py",
+    "config/auth/middleware.py",
+    "config/auth/templates/auth/login_unavailable.html",
 )
 
 # pyproject.toml 放最后写入，充当初始化完成的原子标记：如果写骨架或 uv.lock 中途失败，

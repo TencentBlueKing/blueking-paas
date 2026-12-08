@@ -184,9 +184,32 @@ def load_template_settings() -> Any:
     return module
 
 
-def test_django_template_settings_switch_by_bkpaas_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    for key in ("BKPAAS_ENVIRONMENT", "BKPAAS_APP_SECRET", "DJANGO_SECRET_KEY", "DJANGO_DEBUG"):
+def _clear_template_auth_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in (
+        "BKPAAS_ENVIRONMENT",
+        "BKPAAS_ENGINE_REGION",
+        "BKPAAS_APP_ID",
+        "BKPAAS_APP_SECRET",
+        "BKPAAS_LOGIN_URL",
+        "BKPAAS_MULTI_TENANT_MODE",
+        "BK_LOGIN_URL",
+        "BK_API_URL_TMPL",
+        "BKAUTH_BACKEND_TYPE",
+        "BKAUTH_TOKEN_APP_CODE",
+        "BKAUTH_TOKEN_SECRET_KEY",
+        "BKAUTH_USER_INFO_APIGW_URL",
+        "BKAUTH_USER_COOKIE_VERIFY_URL",
+        "BKAUTH_BK_LOGIN_APIGW_STAGE",
+        "DJANGO_SECRET_KEY",
+        "DJANGO_DEBUG",
+    ):
         monkeypatch.delenv(key, raising=False)
+
+
+def test_django_template_settings_switch_by_bkpaas_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_template_auth_env(monkeypatch)
+    # Multi-tenant flag must not break sandbox/build-time settings when BKPAAS_ENVIRONMENT is unset.
+    monkeypatch.setenv("BKPAAS_MULTI_TENANT_MODE", "true")
 
     # Sandbox preview / build-time defaults.
     sandbox = load_template_settings()
@@ -194,16 +217,36 @@ def test_django_template_settings_switch_by_bkpaas_environment(monkeypatch: pyte
     assert sandbox.DEBUG is True
     assert sandbox.SECRET_KEY == "dev-insecure-change-me"
     assert sandbox.USE_X_FORWARDED_HOST is True
+    assert sandbox.SESSION_ENGINE == "django.contrib.sessions.backends.signed_cookies"
+    assert sandbox.BKAUTH_ENABLE_MULTI_TENANT_MODE is False
+    assert "config.auth.middleware.PreviewUserMiddleware" in sandbox.MIDDLEWARE
+    assert "bkpaas_auth.middlewares.CookieLoginMiddleware" not in sandbox.MIDDLEWARE
+    assert "config.auth.middleware.BkLoginRequiredMiddleware" not in sandbox.MIDDLEWARE
     assert "django.middleware.clickjacking.XFrameOptionsMiddleware" not in sandbox.MIDDLEWARE
 
-    # Developer Center deployment enforces DEBUG=False, uses BKPAAS_APP_SECRET, and enables clickjacking middleware.
+    # Developer Center deployment enforces DEBUG=False, BlueKing auth middleware, and clickjacking middleware.
     monkeypatch.setenv("BKPAAS_ENVIRONMENT", "prod")
     monkeypatch.setenv("DJANGO_DEBUG", "true")
+    monkeypatch.setenv("BKPAAS_APP_ID", "demo-app")
     monkeypatch.setenv("BKPAAS_APP_SECRET", "paas-secret-value")
+    monkeypatch.setenv("BKPAAS_LOGIN_URL", "https://paas.example.com/login/")
+    monkeypatch.setenv("BK_API_URL_TMPL", "https://bkapi.example.com/api/{api_name}/")
     prod = load_template_settings()
     assert prod.BKPAAS_ENVIRONMENT == "prod"
     assert prod.DEBUG is False
     assert prod.SECRET_KEY == "paas-secret-value"
+    assert prod.BKAUTH_BACKEND_TYPE == "bk_token"
+    assert prod.BKAUTH_TOKEN_APP_CODE == "demo-app"
+    assert prod.BKAUTH_TOKEN_SECRET_KEY == "paas-secret-value"
+    assert prod.BKAUTH_ENABLE_MULTI_TENANT_MODE is True
+    assert (
+        prod.BKAUTH_USER_INFO_APIGW_URL
+        == "https://bkapi.example.com/api/bk-login/prod/login/api/v3/open/bk-tokens/userinfo/"
+    )
+    assert prod.BKAUTH_USER_COOKIE_VERIFY_URL == "https://paas.example.com/login/api/v3/is_login/"
+    assert "config.auth.middleware.PreviewUserMiddleware" not in prod.MIDDLEWARE
+    assert "bkpaas_auth.middlewares.CookieLoginMiddleware" in prod.MIDDLEWARE
+    assert "config.auth.middleware.BkLoginRequiredMiddleware" in prod.MIDDLEWARE
     assert "django.middleware.clickjacking.XFrameOptionsMiddleware" in prod.MIDDLEWARE
     assert prod.X_FRAME_OPTIONS == "SAMEORIGIN"
 
@@ -211,3 +254,32 @@ def test_django_template_settings_switch_by_bkpaas_environment(monkeypatch: pyte
     monkeypatch.delenv("BKPAAS_APP_SECRET")
     with pytest.raises(RuntimeError, match="BKPAAS_APP_SECRET"):
         load_template_settings()
+
+
+def test_django_template_settings_select_bk_ticket_for_ieod_and_allow_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_template_auth_env(monkeypatch)
+    monkeypatch.setenv("BKPAAS_ENVIRONMENT", "prod")
+    monkeypatch.setenv("BKPAAS_ENGINE_REGION", "ieod")
+    monkeypatch.setenv("BKPAAS_APP_SECRET", "paas-secret-value")
+    monkeypatch.setenv("BKPAAS_LOGIN_URL", "https://login.woa.com/")
+    monkeypatch.setenv("BKPAAS_MULTI_TENANT_MODE", "true")
+
+    ieod = load_template_settings()
+    assert ieod.BKAUTH_BACKEND_TYPE == "bk_ticket"
+    assert ieod.BKAUTH_ENABLE_MULTI_TENANT_MODE is False
+    assert ieod.BKAUTH_USER_INFO_APIGW_URL == ""
+    assert ieod.BKAUTH_USER_COOKIE_VERIFY_URL == "https://login.woa.com/user/get_info/"
+
+    # Explicit empty BKAUTH_USER_INFO_APIGW_URL disables APIGW lookup even when BK_API_URL_TMPL is set.
+    monkeypatch.setenv("BKPAAS_ENGINE_REGION", "default")
+    monkeypatch.setenv("BKPAAS_MULTI_TENANT_MODE", "false")
+    monkeypatch.setenv("BK_API_URL_TMPL", "https://bkapi.example.com/api/{api_name}/")
+    monkeypatch.setenv("BKAUTH_USER_INFO_APIGW_URL", "")
+    monkeypatch.setenv("BKAUTH_USER_COOKIE_VERIFY_URL", "https://esb.example.com/is_login/")
+
+    overridden = load_template_settings()
+    assert overridden.BKAUTH_BACKEND_TYPE == "bk_token"
+    assert overridden.BKAUTH_USER_INFO_APIGW_URL == ""
+    assert overridden.BKAUTH_USER_COOKIE_VERIFY_URL == "https://esb.example.com/is_login/"

@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录服务暂时不可用</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #f5f7fa;
+      color: #313238;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    .card {
+      max-width: 420px;
+      margin: 24px;
+      padding: 32px;
+      background: #ffffff;
+      border-radius: 8px;
+      box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+      text-align: center;
+    }
+    h1 {
+      margin: 0 0 12px;
+      font-size: 20px;
+      font-weight: 600;
+    }
+    p {
+      margin: 0 0 24px;
+      font-size: 14px;
+      line-height: 1.6;
+      color: #63656e;
+    }
+    button {
+      padding: 8px 20px;
+      border: none;
+      border-radius: 4px;
+      background: #3a84ff;
+      color: #ffffff;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    button:hover {
+      background: #1768ef;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>蓝鲸登录服务暂时不可用</h1>
+    <p>当前无法校验你的登录状态，因此暂不能进入应用页面。请稍后刷新重试，或联系平台管理员检查登录服务状态。</p>
+    <button type="button" onclick="window.location.reload()">刷新重试</button>
+  </main>
+</body>
+</html>

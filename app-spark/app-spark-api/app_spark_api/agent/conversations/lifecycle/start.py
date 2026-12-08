@@ -69,6 +69,7 @@ async def start_run(
     *,
     content: str = "",
     credential: UserCredential | None = None,
+    preview_user: str | None = None,
     model_id: str | None = None,
     attachment_ids: Sequence[UUID] = (),
     ask_user_responses: Sequence[AskUserResponseInput] = (),
@@ -121,7 +122,7 @@ async def start_run(
     forwarded_model_id = await resolve_run_model_id(model_id, credential, catalog=catalog)
     image_input = _check_image_input(catalog, model_id, sends_images=sends_images, may_send_images=may_send_images)
 
-    client, health = await _open_resumed_client(conversation, credential)
+    client, health = await _open_resumed_client(conversation, credential, preview_user=preview_user)
     logger.info(
         "Conversation %s runtime health at %s: model_ready=%s model=%s context_version=%s "
         "dev_server_status=%s running=%s",
@@ -259,7 +260,10 @@ async def _start_user_message_run(
 
 
 async def start_preview(
-    conversation: Conversation, *, credential: UserCredential | None = None
+    conversation: Conversation,
+    *,
+    credential: UserCredential | None = None,
+    preview_user: str | None = None,
 ) -> PreviewStartOutcome:
     """Bring the conversation's Runtime up if needed, and ask it to start the workspace application.
 
@@ -292,7 +296,7 @@ async def start_preview(
     if not conversation.is_live:
         raise ConversationClosedError(CLOSED_MESSAGE.format(id=conversation.id))
 
-    client, _health = await _open_resumed_client(conversation, credential)
+    client, _health = await _open_resumed_client(conversation, credential, preview_user=preview_user)
 
     outcome = await client.start_preview()
     logger.info("Conversation %s asked its Agent Runtime to start the preview: %s", conversation.id, outcome)
@@ -331,13 +335,16 @@ def _check_image_input(
 
 
 async def _open_resumed_client(
-    conversation: Conversation, credential: UserCredential | None
+    conversation: Conversation,
+    credential: UserCredential | None,
+    *,
+    preview_user: str | None = None,
 ) -> tuple[AgentRuntimeClient, RuntimeHealth]:
     """Bring the conversation's Runtime up and resume it if cold, for :func:`start_run` and :func:`start_preview`.
 
     :return: The client, and the health to work against once any resume is done.
     """
-    client = await open_client(conversation, credential=credential)
+    client = await open_client(conversation, credential=credential, preview_user=preview_user)
 
     # 先回库确认会话还活着，再读 client。open_client 要花好几秒，这中间会话可能已被关掉；
     # 确认没过会收掉刚拉起来的 Runtime 并返回 409。先碰 client.handle 会把这次拒绝变成 500。

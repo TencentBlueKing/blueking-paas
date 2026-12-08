@@ -71,6 +71,10 @@ PORT_FREE_TIMEOUT_SECONDS = 5.0
 # 注入给子进程的端口。应用不靠它选端口，监听端口由启动命令决定。
 APP_PORT_ENV = f"{settings.ENV_PREFIX}APP_PORT"
 
+# 注入给预览应用的开发者身份，供预览态认证中间件构造 request.user。
+PREVIEW_USER_ENV = "APP_SPARK_PREVIEW_USER"
+PREVIEW_TENANT_ID_ENV = "APP_SPARK_PREVIEW_TENANT_ID"
+
 # 只落盘给控制面 drain，不往进行中的 /runs SSE 里插。
 LAUNCHED_EVENT_NAME = "app.launched"
 

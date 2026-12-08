@@ -26,6 +26,7 @@ if TYPE_CHECKING:
         AgentRuntimeHandle,
         GitRemote,
         ModelAccessResolver,
+        PreviewIdentity,
         PreviewTarget,
         StateCallback,
     )
@@ -49,6 +50,7 @@ class AgentRuntimeProvider(abc.ABC):
         state_callback: StateCallback | None = None,
         git_remote: GitRemote | None = None,
         model_access: ModelAccessResolver | None = None,
+        preview_identity: PreviewIdentity | None = None,
     ) -> AgentRuntimeHandle:
         """Return a live Runtime for ``conversation_id``, starting one if needed.
 
@@ -75,6 +77,8 @@ class AgentRuntimeProvider(abc.ABC):
             Runtime whose workspace is to live only on local disk.
         :param model_access: Returns how the Runtime calls its model. Required by any provider
             that starts an agent; its errors propagate unchanged.
+        :param preview_identity: Developer identity forwarded into the workspace app during
+            preview, when the Runtime is started.
         :return: Where the Runtime can be reached.
         :raises AgentProvisionError: If no Runtime could be brought up.
         :raises AgentWorkspaceBusyError: If another conversation of the same Project already

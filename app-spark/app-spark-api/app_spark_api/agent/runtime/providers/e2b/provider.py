@@ -34,6 +34,7 @@ from app_spark_api.agent.runtime.entities import (
     GitRemote,
     ModelAccess,
     ModelAccessResolver,
+    PreviewIdentity,
     PreviewTarget,
     RuntimeHealth,
     StateCallback,
@@ -92,6 +93,7 @@ class E2BProvider(AgentRuntimeProvider):
         state_callback: StateCallback | None = None,
         git_remote: GitRemote | None = None,
         model_access: ModelAccessResolver | None = None,
+        preview_identity: PreviewIdentity | None = None,
     ) -> AgentRuntimeHandle:
         """Return an existing sandbox or claim the conversation, create one, and start its Agent.
 
@@ -101,6 +103,7 @@ class E2BProvider(AgentRuntimeProvider):
         :param git_remote: Where the started Runtime persists its workspace.
         :param model_access: Returns how the started Runtime calls its model. Called only when a
             sandbox is about to be created, so reusing a running Runtime costs no token exchange.
+        :param preview_identity: Developer identity forwarded into the workspace app during preview.
         :return: Endpoint and token of a Runtime that has answered ``/health``.
         :raises AgentProvisionError: If no model access was given, or sandbox creation,
             reconnection, recording, the Agent's start, or retiring an unusable sandbox fails.
@@ -170,6 +173,7 @@ class E2BProvider(AgentRuntimeProvider):
                     state_callback=state_callback,
                     git_remote=git_remote,
                     model_access=access,
+                    preview_identity=preview_identity,
                 )
                 logger.info(
                     "Starting the Agent in E2B sandbox %s for conversation %s at %s, log %s",
@@ -348,6 +352,7 @@ class E2BProvider(AgentRuntimeProvider):
         state_callback: StateCallback | None,
         git_remote: GitRemote | None,
         model_access: ModelAccess,
+        preview_identity: PreviewIdentity | None = None,
     ) -> dict[str, str]:
         """Build the Agent's whole environment; nothing of this service's own is inherited."""
         config = self.config
@@ -371,6 +376,7 @@ class E2BProvider(AgentRuntimeProvider):
             control_plane_url=control_plane_url,
             state_callback=state_callback,
             git_remote=git_remote,
+            preview_identity=preview_identity,
             # 与沙箱存活期是同一个秒数：空闲到点 Agent 退出，沙箱也在这一刻到期。
             idle_timeout_seconds=config.idle_timeout_seconds,
         )

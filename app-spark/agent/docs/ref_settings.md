@@ -38,6 +38,13 @@ Agent 进程的监听端口。
 
 用户应用约定端口。拉起时注入 `APP_SPARK_AGENT_APP_PORT`；不是 `8000` 也不拒绝启动。
 
+### `APP_SPARK_AGENT_PREVIEW_USER` / `APP_SPARK_AGENT_PREVIEW_TENANT_ID`
+
+缺省为空。
+
+沙箱预览态下透传给用户应用子进程的当前开发者用户名与租户 ID，拉起用户应用时分别注入为 `APP_SPARK_PREVIEW_USER`
+与 `APP_SPARK_PREVIEW_TENANT_ID`（供模板应用的预览认证中间件构造 `request.user`）。留空时不注入，由模板应用自行回退默认值。
+
 ### `APP_SPARK_AGENT_PACKAGE_INDEX_URL`
 
 缺省 `https://mirrors.cloud.tencent.com/pypi/simple`。必须是 http(s) 地址，且不得带凭据。

@@ -25,7 +25,7 @@ from app_spark_agent.app_arch.python import build_server_args
 from app_spark_agent.app_arch.stacks import AppStack, resolve_workspace_stack
 from app_spark_agent.app_supervisor.process import ProcessSpec
 from app_spark_agent.app_supervisor.project_env import project_python, project_venv, strip_agent_environ
-from app_spark_agent.app_supervisor.types import APP_PORT_ENV
+from app_spark_agent.app_supervisor.types import APP_PORT_ENV, PREVIEW_TENANT_ID_ENV, PREVIEW_USER_ENV
 
 
 def build_app_spec(workspace: Path, port: int, *, stack: AppStack | None = None) -> ProcessSpec:
@@ -57,4 +57,9 @@ def build_child_environ(workspace: Path, port: int, source: Mapping[str, str] | 
 
     # 应用自己不选端口。加在剥离之后，这个 key 本身带前缀。
     env[APP_PORT_ENV] = str(port)
+    # 沙箱预览态透传当前开发者身份；留空时不注入，让模板应用回退默认预览用户。
+    if preview_user := settings.PREVIEW_USER.strip():
+        env[PREVIEW_USER_ENV] = preview_user
+    if preview_tenant_id := settings.PREVIEW_TENANT_ID.strip():
+        env[PREVIEW_TENANT_ID_ENV] = preview_tenant_id
     return env

@@ -30,6 +30,7 @@ from app_spark_api.agent.runtime.entities import (
     DirectModelAccess,
     GitRemote,
     LocalProcessConfig,
+    PreviewIdentity,
     PreviewTarget,
     StateCallback,
 )
@@ -68,7 +69,13 @@ def _provider(tmp_path) -> LocalProcessProvider:
 
 
 def _build_env(
-    tmp_path, *, state_callback=None, git_remote=None, app_port=9000, model_access=DIRECT_ACCESS
+    tmp_path,
+    *,
+    state_callback=None,
+    git_remote=None,
+    app_port=9000,
+    model_access=DIRECT_ACCESS,
+    preview_identity=None,
 ) -> dict[str, str]:
     """Build one Runtime's environment with everything but the varying part held fixed."""
     return _provider(tmp_path)._build_env(
@@ -80,6 +87,7 @@ def _build_env(
         state_callback=state_callback,
         git_remote=git_remote,
         model_access=model_access,
+        preview_identity=preview_identity,
     )
 
 
@@ -204,6 +212,17 @@ def test_the_runtime_is_told_which_port_its_application_must_listen_on(tmp_path)
     env = _build_env(tmp_path, app_port=9111)
 
     assert env[f"{ENV_PREFIX}APP_PORT"] == "9111"
+
+
+def test_preview_identity_is_handed_to_the_runtime_when_given(tmp_path):
+    env = _build_env(tmp_path, preview_identity=PreviewIdentity(username="alice", tenant_id="tenant-a"))
+
+    assert env[f"{ENV_PREFIX}PREVIEW_USER"] == "alice"
+    assert env[f"{ENV_PREFIX}PREVIEW_TENANT_ID"] == "tenant-a"
+
+    env_without_tenant = _build_env(tmp_path, preview_identity=PreviewIdentity(username="alice"))
+    assert env_without_tenant[f"{ENV_PREFIX}PREVIEW_USER"] == "alice"
+    assert f"{ENV_PREFIX}PREVIEW_TENANT_ID" not in env_without_tenant
 
 
 def test_the_runtime_is_told_exactly_these_things_and_nothing_else(tmp_path):

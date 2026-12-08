@@ -44,6 +44,7 @@ from app_spark_api.agent.runtime.entities import (
     E2BConfig,
     GitRemote,
     ModelAccess,
+    PreviewIdentity,
     RuntimeHealth,
     StateCallback,
 )
@@ -668,6 +669,7 @@ async def test_the_agent_is_started_with_its_whole_configuration(e2b, provider):
         conversation_id=conversation_id,
         state_callback=STATE_CALLBACK,
         git_remote=GIT_REMOTE,
+        preview_identity=PreviewIdentity(username="alice", tenant_id="tenant-a"),
     )
 
     (call,) = e2b.sandboxes["sbx-1"].commands.calls
@@ -693,6 +695,8 @@ async def test_the_agent_is_started_with_its_whole_configuration(e2b, provider):
     assert envs[f"{ENV_PREFIX}CONTROL_PLANE_TOKEN"] == "state-token"
     assert envs[f"{ENV_PREFIX}GIT_REMOTE_URL"] == GIT_REMOTE.clone_url
     assert envs[f"{ENV_PREFIX}GIT_TOKEN"] == "repo-token"
+    assert envs[f"{ENV_PREFIX}PREVIEW_USER"] == "alice"
+    assert envs[f"{ENV_PREFIX}PREVIEW_TENANT_ID"] == "tenant-a"
     assert envs[f"{ENV_PREFIX}MODEL"] == "fake:write-file"
     # Nothing of this service's own environment, unlike the local provider's allow-listed part.
     assert all(name.startswith(ENV_PREFIX) for name in envs)

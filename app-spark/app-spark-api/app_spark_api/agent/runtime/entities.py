@@ -309,6 +309,18 @@ class GitRemote:
 
 
 @attrs.frozen
+class PreviewIdentity:
+    """Developer identity forwarded into a sandboxed workspace application during preview.
+
+    :param username: BlueKing username of the developer previewing the application.
+    :param tenant_id: Tenant ID of the developer / project; omitted when absent.
+    """
+
+    username: str = attrs.field(validator=validate_non_empty_string)
+    tenant_id: str | None = attrs.field(default=None, validator=attrs.validators.optional(validate_non_empty_string))
+
+
+@attrs.frozen
 class BkAidevModelConfig:
     """Defaults for a Runtime that calls bkaidev.
 

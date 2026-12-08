@@ -74,6 +74,11 @@ PORT = env.int("PORT", DEFAULT_AGENT_PORT)
 # 用户应用约定端口。拉起时注入 APP_SPARK_AGENT_APP_PORT；不是 8000 也不拒绝启动。
 APP_PORT = env.int("APP_PORT", DEFAULT_APP_PORT)
 
+# 沙箱预览态下透传给用户应用的开发者身份，供模板认证中间件构造 request.user。
+# 留空时不注入，由用户应用自行回退默认预览用户。
+PREVIEW_USER = env.str("PREVIEW_USER", "")
+PREVIEW_TENANT_ID = env.str("PREVIEW_TENANT_ID", "")
+
 # 新项目的模板：模型调 init_project 时，workspace 里没有 pyproject.toml 才按它写出 pyproject.toml
 # 与 uv.lock（只改项目名），只剩一个 uv.lock 时连它一起重写。之后它们就是用户项目的一部分，随代码
 # 保存和下载。

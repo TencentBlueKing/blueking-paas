@@ -42,6 +42,7 @@ from app_spark_api.agent.runtime.entities import (
     LocalProcessConfig,
     ModelAccess,
     ModelAccessResolver,
+    PreviewIdentity,
     PreviewTarget,
     StateCallback,
 )
@@ -199,6 +200,7 @@ class LocalProcessProvider(AgentRuntimeProvider):
         state_callback: StateCallback | None = None,
         git_remote: GitRemote | None = None,
         model_access: ModelAccessResolver | None = None,
+        preview_identity: PreviewIdentity | None = None,
     ) -> AgentRuntimeHandle:
         async with self._lock:
             existing = self._runtimes.get(conversation_id)
@@ -231,6 +233,7 @@ class LocalProcessProvider(AgentRuntimeProvider):
                 state_callback=state_callback,
                 git_remote=git_remote,
                 model_access=access,
+                preview_identity=preview_identity,
             )
             self._runtimes[conversation_id] = runtime
             return runtime.handle
@@ -357,6 +360,7 @@ class LocalProcessProvider(AgentRuntimeProvider):
         state_callback: StateCallback | None,
         git_remote: GitRemote | None,
         model_access: ModelAccess,
+        preview_identity: PreviewIdentity | None = None,
     ) -> _LocalRuntime:
         """Start one Runtime and return it once it answers ``/health``."""
         # Two ports: one for the agent, one for the application the agent writes. Every Runtime
@@ -381,6 +385,7 @@ class LocalProcessProvider(AgentRuntimeProvider):
             state_callback=state_callback,
             git_remote=git_remote,
             model_access=model_access,
+            preview_identity=preview_identity,
         )
 
         _spawned.append(process)
@@ -418,6 +423,7 @@ class LocalProcessProvider(AgentRuntimeProvider):
         state_callback: StateCallback | None,
         git_remote: GitRemote | None,
         model_access: ModelAccess,
+        preview_identity: PreviewIdentity | None = None,
     ) -> subprocess.Popen[bytes]:
         """Prepare the directories and fork the Runtime.
 
@@ -467,6 +473,7 @@ class LocalProcessProvider(AgentRuntimeProvider):
                         state_callback=state_callback,
                         git_remote=git_remote,
                         model_access=model_access,
+                        preview_identity=preview_identity,
                     ),
                 )
             except OSError as exc:
@@ -483,6 +490,7 @@ class LocalProcessProvider(AgentRuntimeProvider):
         state_callback: StateCallback | None,
         git_remote: GitRemote | None,
         model_access: ModelAccess,
+        preview_identity: PreviewIdentity | None = None,
     ) -> dict[str, str]:
         """Build the child's environment: an allow-listed part of this service's, plus the agent's settings."""
         inherited = {
@@ -509,6 +517,7 @@ class LocalProcessProvider(AgentRuntimeProvider):
             control_plane_url=control_plane_url,
             state_callback=state_callback,
             git_remote=git_remote,
+            preview_identity=preview_identity,
         )
         return {**inherited, **agent_env}
 

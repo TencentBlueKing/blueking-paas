@@ -37,6 +37,8 @@ from app_spark_agent.app_arch.stacks import AppStack, get_stack_spec
 from app_spark_agent.app_supervisor import (
     APP_PORT_ENV,
     LAUNCH_EVENT_RUN_ID,
+    PREVIEW_TENANT_ID_ENV,
+    PREVIEW_USER_ENV,
     AppLaunchConflict,
     AppLaunchFailed,
     AppSupervisor,
@@ -224,6 +226,35 @@ def test_child_env_without_path_still_finds_system_commands() -> None:
     env = build_child_environ(Path("/data/workspace"), 8123, {})
 
     assert env["PATH"] == os.pathsep.join(("/data/workspace/.venv/bin", os.defpath))
+
+
+def test_child_env_forwards_preview_identity_without_exposing_agent_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """预览身份通过无 Agent 前缀的变量交给应用，同时仍剥离 APP_SPARK_AGENT_* 源变量。"""
+    monkeypatch.setattr(settings, "PREVIEW_USER", "alice")
+    monkeypatch.setattr(settings, "PREVIEW_TENANT_ID", "tenant-a")
+    source = {
+        "APP_SPARK_AGENT_PREVIEW_USER": "alice",
+        "APP_SPARK_AGENT_PREVIEW_TENANT_ID": "tenant-a",
+    }
+
+    env = build_child_environ(Path("/data/workspace"), 8123, source)
+
+    assert "APP_SPARK_AGENT_PREVIEW_USER" not in env
+    assert "APP_SPARK_AGENT_PREVIEW_TENANT_ID" not in env
+    assert env[PREVIEW_USER_ENV] == "alice"
+    assert env[PREVIEW_TENANT_ID_ENV] == "tenant-a"
+
+
+def test_child_env_omits_blank_preview_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "PREVIEW_USER", "  ")
+    monkeypatch.setattr(settings, "PREVIEW_TENANT_ID", "")
+
+    env = build_child_environ(Path("/data/workspace"), 8123, {})
+
+    assert PREVIEW_USER_ENV not in env
+    assert PREVIEW_TENANT_ID_ENV not in env
 
 
 @pytest.mark.parametrize("stack", [AppStack.DJANGO, AppStack.FASTAPI])

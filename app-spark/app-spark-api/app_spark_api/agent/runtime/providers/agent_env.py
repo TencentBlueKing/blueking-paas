@@ -22,6 +22,7 @@ from app_spark_api.agent.runtime.entities import (
     DirectModelAccess,
     GitRemote,
     ModelAccess,
+    PreviewIdentity,
     StateCallback,
 )
 
@@ -39,6 +40,7 @@ def build_agent_env(
     control_plane_url: str | None = None,
     state_callback: StateCallback | None = None,
     git_remote: GitRemote | None = None,
+    preview_identity: PreviewIdentity | None = None,
     idle_timeout_seconds: int | None = None,
 ) -> dict[str, str]:
     """Build the Agent's own configuration, independent of where the Runtime runs.
@@ -70,6 +72,7 @@ def build_agent_env(
         together with ``state_callback``; the caller decides whether the public prefix stays.
     :param state_callback: Replication token source; ignored without ``control_plane_url``.
     :param git_remote: Where the Runtime persists its workspace.
+    :param preview_identity: Developer identity forwarded into the workspace app during preview.
     :param idle_timeout_seconds: How long the Runtime may sit idle before it exits. Given by a
         provider whose own reclamation is timed against it; omitted to keep the agent's default.
     :return: Variable names mapped to values.
@@ -105,6 +108,11 @@ def build_agent_env(
         env["GIT_BRANCH"] = git_remote.branch
         env["GIT_USERNAME"] = git_remote.username
         env["GIT_TOKEN"] = git_remote.token
+
+    if preview_identity is not None:
+        env["PREVIEW_USER"] = preview_identity.username
+        if preview_identity.tenant_id is not None:
+            env["PREVIEW_TENANT_ID"] = preview_identity.tenant_id
 
     env.update(build_model_env(model_access))
     # extra_env 的键已经是 APP_SPARK_AGENT_*，不参加上面的加前缀。摊在前面：同名时以本函数

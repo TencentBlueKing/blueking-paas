@@ -22,7 +22,7 @@ import pytest
 
 from app_spark_api.agent.conversations import services
 from app_spark_api.agent.conversations.models import Conversation
-from app_spark_api.agent.runtime import AgentRuntimeHandle, BkAidevModelAccess, GitRemote
+from app_spark_api.agent.runtime import AgentRuntimeHandle, BkAidevModelAccess, GitRemote, PreviewIdentity
 from app_spark_api.infras.bk_access_token import UserCredential, UserCredentialType
 
 CREDENTIAL = UserCredential(type=UserCredentialType.BK_TICKET, value="login-cookie", username="alice")
@@ -88,3 +88,17 @@ async def test_the_provider_resolves_model_access_with_the_callers_login(provide
 
     assert access == MODEL_ACCESS
     assert resolved_credentials == [CREDENTIAL]
+
+
+async def test_open_client_forwards_preview_identity_from_explicit_user_or_credential(provider, resolved_credentials):
+    await services.open_client(
+        Conversation(project_id="p", tenant_id="tenant-a"),
+        credential=None,
+        preview_user="bob",
+    )
+    await services.open_client(Conversation(project_id="p", tenant_id="default"), credential=CREDENTIAL)
+    await services.open_client(Conversation(project_id="p"), credential=None)
+
+    assert provider.ensure_calls[0]["preview_identity"] == PreviewIdentity(username="bob", tenant_id="tenant-a")
+    assert provider.ensure_calls[1]["preview_identity"] == PreviewIdentity(username="alice", tenant_id="default")
+    assert provider.ensure_calls[2]["preview_identity"] is None

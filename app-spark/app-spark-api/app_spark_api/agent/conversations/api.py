@@ -48,7 +48,11 @@ from app_spark_api.agent.conversations.models import Conversation
 from app_spark_api.agent.runtime.exceptions import AgentProvisionError
 from app_spark_api.core.shortcuts import aget_project_or_404
 from app_spark_api.entities import ERROR_RESPONSES
-from app_spark_api.infras.accounts.auth import get_authenticated_user, login_required
+from app_spark_api.infras.accounts.auth import (
+    get_authenticated_user,
+    get_authenticated_username,
+    login_required,
+)
 from app_spark_api.infras.accounts.credentials import get_user_credential
 from app_spark_api.utils.api_errors.error_codes import error_codes
 
@@ -91,7 +95,11 @@ async def create_conversation(request: HttpRequest, project_id: str = PROJECT_ID
     """
     project = await aget_project_or_404(request, project_id)
     conversation = await services.create_conversation(project, owner=get_authenticated_user(request).pk)
-    await services.open_client(conversation, credential=get_user_credential(request))
+    await services.open_client(
+        conversation,
+        credential=get_user_credential(request),
+        preview_user=get_authenticated_username(request),
+    )
     return Status(HTTPStatus.CREATED, _to_state(conversation, await services.get_state(conversation)))
 
 
@@ -168,6 +176,7 @@ async def start_run(
         conversation,
         content=payload.content,
         credential=get_user_credential(request),
+        preview_user=get_authenticated_username(request),
         model_id=payload.model_id,
         attachment_ids=payload.attachment_ids,
         ask_user_responses=[item.to_runtime_input() for item in payload.ask_user_responses],
@@ -446,7 +455,11 @@ async def start_preview(
     - 端口被别的进程占着返回 409（`PREVIEW_PORT_TAKEN`）。
     """
     conversation = await _get_conversation(request, project_id, number)
-    outcome = await start.start_preview(conversation, credential=get_user_credential(request))
+    outcome = await start.start_preview(
+        conversation,
+        credential=get_user_credential(request),
+        preview_user=get_authenticated_username(request),
+    )
     return Status(HTTPStatus.ACCEPTED, PreviewStartResponse(outcome=str(outcome)))
 
 

@@ -34,7 +34,19 @@
               :placeholder="field.placeholder"
               @change="clearFieldError(field.key)"
             />
-            <p v-if="field.hint" class="field-hint">{{ field.hint }}</p>
+            <p v-if="field.hint" class="field-hint">
+              {{ field.hint }}
+              <a
+                v-if="field.hintLink"
+                :href="field.hintLink"
+                class="field-hint-link"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {{ field.hintLinkText }}
+                <i class="paasng-icon paasng-jump-link" aria-hidden="true" />
+              </a>
+            </p>
             <p v-if="fieldErrors[field.key]" class="field-error">{{ fieldErrors[field.key] }}</p>
           </bk-form-item>
           <!-- 平台的启用、可见由调用方插入，应用模式没有这段 -->
@@ -105,8 +117,6 @@
               v-model="formData.disk_size_mb"
               class="disk-size"
               type="number"
-              :min="1024"
-              :max="102400"
               :precision="0"
               :disabled="disabled"
               @change="clearFieldError('disk_size_mb')"
@@ -132,6 +142,7 @@ const MEMORY_OPTIONS = [1, 2, 4, 8, 16];
 const TEMPLATE_ID_PATTERN = /^[a-z][a-z0-9-]{0,29}[a-z0-9]$/;
 const TEMPLATE_ID_MIN_LENGTH = 2;
 const RESOURCE_NAME_MAX_LENGTH = 61;
+const TEMPLATE_NAME_PATTERN = /^[\u4e00-\u9fa5a-zA-Z0-9-]+$/;
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export default {
@@ -181,23 +192,29 @@ export default {
       const fields = [
         {
           key: 'template_id', label: this.$t('模板 ID'), required: true, maxlength: 31,
-          placeholder: this.$t('例如 e2b-envd'),
-          hint: this.mode === 'platform'
-            ? this.$t('SDK 创建沙箱时传入的 templateID，须与底层 e2b 网关一致，创建后不可修改')
-            : this.$t('SDK 创建沙箱时传入的 templateID，创建后不可修改。小写字母、数字、连接符，2-31 个字符，与应用 ID 合计不超过 61 个字符'),
+          placeholder: this.$t('请输入 2～31 个字符的小写字母、数字和连字符（-），创建后不可修改。'),
         },
-        { key: 'name', label: this.$t('名称'), required: true, maxlength: 64 },
+        {
+          key: 'name', label: this.$t('名称'), required: true, maxlength: 64,
+          placeholder: this.$t('由汉字、英文字母、数字、连字符（-）组成，长度不超过 64 个字符'),
+        },
         { key: 'description', label: this.$t('描述'), required: false, maxlength: 200 },
         {
           key: 'image', label: this.$t('镜像'), required: true, maxlength: 256,
-          placeholder: 'mirrors.example.com/xxx/image:tag',
-          hint: this.$t('镜像须内置 envd'),
+          placeholder: this.$t('请输入包含镜像 Tag 的镜像地址，如：mirrors.example.com/xxx/image:tag'),
+          hint: this.$t('仅支持公开镜像，且镜像必须内置 envd，'),
+          hintLink: this.imageGuideDocsUrl,
+          hintLinkText: this.$t('操作指引'),
         },
       ];
       return [
         { key: 'basic', label: this.$t('基本信息'), fields: fields.slice(0, 3) },
         { key: 'image', label: this.$t('镜像'), fields: fields.slice(3) },
       ];
+    },
+    // 镜像操作指引文档地址
+    imageGuideDocsUrl() {
+      return `${this.GLOBAL.LINK.BK_APP_DOC.replace(/\/+$/, '')}/topics/paas/paas3_e2b_sandbox_image`;
     },
     rules() {
       const required = { required: true, message: this.$t('必填项'), trigger: 'blur' };
@@ -220,6 +237,10 @@ export default {
         }],
         name: [required, maxLength(64), {
           validator: value => Boolean(value.trim()), message: this.$t('必填项'), trigger: 'blur',
+        }, {
+          validator: value => TEMPLATE_NAME_PATTERN.test(value),
+          message: this.$t('由汉字、英文字母、数字、连字符（-）组成，长度不超过 64 个字符'),
+          trigger: 'blur',
         }],
         description: [maxLength(200)],
         image: [required, maxLength(256), {
@@ -234,7 +255,7 @@ export default {
         disk_size_mb: [{
           validator: value => !this.formData.disk_enabled
             || (Number.isInteger(Number(value)) && Number(value) >= 1024 && Number(value) <= 102400),
-          message: this.$t('系统盘容量必须为 1024–102400 MB 的整数'),
+          message: this.$t('请输入 1024 到 102400 之间的整数'),
           trigger: 'blur',
         }],
         workdir: [maxLength(256), {
@@ -363,6 +384,13 @@ export default {
 }
 .field-hint {
   color: #979ba5;
+}
+.field-hint-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 4px;
+  color: #3a84ff;
 }
 .field-error {
   color: #ea3636;

@@ -3261,13 +3261,19 @@ export default {
   '不挂载时使用运行时默认的根文件系统；挂载时为每个沙箱创建一块云盘，随沙箱销毁而删除': 'When not selected, the runtime default root filesystem is used. When selected, a cloud disk is created for each sandbox and deleted together with the sandbox.',
   工作目录: 'Working directory',
   '例如 e2b-envd': 'For example, e2b-envd',
-  'SDK 创建沙箱时传入的 templateID，创建后不可修改。小写字母、数字、连接符，2-31 个字符，与应用 ID 合计不超过 61 个字符': 'The templateID passed when creating a sandbox through the SDK. It cannot be changed after creation. Use 2-31 lowercase letters, digits or hyphens; the total length together with the application ID must not exceed 61 characters.',
-  '镜像须内置 envd': 'The image must include envd',
+  '请输入 2～31 个字符的小写字母、数字和连字符（-），创建后不可修改。':
+    'Enter 2–31 lowercase letters, digits, or hyphens (-). Cannot be changed after creation.',
+  '由汉字、英文字母、数字、连字符（-）组成，长度不超过 64 个字符':
+    'Consists of Chinese characters, English letters, numbers, and hyphens (-), with a length not exceeding 64 characters',
+  '请输入包含镜像 Tag 的镜像地址，如：mirrors.example.com/xxx/image:tag':
+    'Enter an image address that includes a tag, e.g. mirrors.example.com/xxx/image:tag',
+  '仅支持公开镜像，且镜像必须内置 envd，': 'Only public images are supported, and the image must include envd.',
+  操作指引: 'Guide',
   '最多输入 {length} 个字符': 'Enter up to {length} characters',
   '模板 ID 格式不正确': 'Invalid template ID format',
   '请选择 CPU 规格': 'Select a CPU size',
   请选择内存规格: 'Select a memory size',
-  '系统盘容量必须为 1024–102400 MB 的整数': 'System disk capacity must be an integer between 1024 and 102400 MB',
+  '请输入 1024 到 102400 之间的整数': 'Please enter an integer between 1024 and 102400',
   '工作目录必须以 / 开头': 'The working directory must start with /',
   '变量名只能包含字母、数字和下划线，且不能以数字开头': 'Variable names can contain only letters, digits and underscores, and cannot start with a digit',
   环境变量名称不能重复: 'Environment variable names must be unique',

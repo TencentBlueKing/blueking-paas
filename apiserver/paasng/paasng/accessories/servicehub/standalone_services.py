@@ -15,14 +15,14 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-"""第三方平台使用的增强服务实例
+"""独立增强服务实例：不归属于开发者中心应用，由第三方系统直接申请和管理的增强服务实例
 
-有的平台需要在没有开发者中心应用时就使用增强服务，例如 AppSpark 项目在首次发布前就要用 MySQL。
-这类实例直接调用远程增强服务的幂等创建接口申请，只使用平台配置的专用方案，不经过应用模块的绑定流程，
+有的系统需要在没有开发者中心应用时就使用增强服务，例如 AppSpark 项目在首次发布前就要用 MySQL。
+这类实例直接调用远程增强服务的幂等创建接口申请，只使用为归属方配置的专用方案，不经过应用模块的绑定流程，
 也不参与常规的方案选择。
 
-apiserver 只记录实例属于哪个平台，实例在平台内分配给谁由平台自己记录。平台申请时提供幂等键，
-同一平台、同一服务下相同的幂等键对应同一个实例，以便平台重试或并发申请时不重复创建。
+apiserver 只记录实例的归属方（owner），实例在归属方内部分配给谁由归属方自己记录。归属方申请时提供的键（key）
+是一个幂等键：同一归属方、同一服务下相同的键对应同一个实例，以便归属方重试或并发申请时不重复创建。
 """
 
 import logging
@@ -35,14 +35,14 @@ from django.conf import settings
 from django.utils import timezone
 
 from paasng.accessories.servicehub.exceptions import (
-    PlatformServicePlanNotConfigured,
     ProvisionInstanceError,
     ServiceObjNotFound,
+    StandaloneServicePlanNotConfigured,
     SvcInstanceDeleteError,
     SvcInstanceNotAvailableError,
     SvcInstanceNotFound,
 )
-from paasng.accessories.servicehub.models import PlatformServiceInstance
+from paasng.accessories.servicehub.models import StandaloneServiceInstance
 from paasng.accessories.servicehub.remote.client import RemoteServiceClient
 from paasng.accessories.servicehub.remote.exceptions import RClientResponseError
 from paasng.accessories.servicehub.remote.manager import (
@@ -56,19 +56,19 @@ from paasng.utils import safe_jinja2
 
 logger = logging.getLogger(__name__)
 
-# 系统 API 调用方只能操作自己角色对应平台的实例，新平台接入时在此登记
-CLIENT_ROLE_PLATFORMS: Dict[ClientRole, str] = {
+# 系统 API 调用方只能操作自己角色对应归属方的实例，新的归属方接入时在此登记
+CLIENT_ROLE_OWNERS: Dict[ClientRole, str] = {
     ClientRole.APP_SPARK: "app_spark",
 }
 
 
-def get_platform_by_client_role(role: ClientRole) -> Optional[str]:
-    """Get the platform of the system API client role, return None if the role is not a platform."""
-    return CLIENT_ROLE_PLATFORMS.get(role)
+def get_owner_by_client_role(role: ClientRole) -> Optional[str]:
+    """Get the owner of the system API client role, return None if the role is not registered as an owner."""
+    return CLIENT_ROLE_OWNERS.get(role)
 
 
 @dataclass
-class PlatformServiceInstanceInfo:
+class StandaloneServiceInstanceInfo:
     """The instance and its credentials, the keys of credentials are identical to the env variables
     injected into the application."""
 
@@ -77,96 +77,55 @@ class PlatformServiceInstanceInfo:
 
 
 @dataclass
-class PlatformServicePlan:
-    """The service and plan used by a platform.
+class StandaloneServicePlan:
+    """The plan used by an owner.
 
     :param params_tmpl: The extra provision params templates.
     """
 
-    service: RemoteServiceObj
     plan_id: str
     params_tmpl: Dict[str, str]
 
 
-def get_platform_service_plan(platform: str, service_name: str) -> PlatformServicePlan:
-    """Get the plan configured by `settings.PLATFORM_SERVICE_PLANS` for the platform and service.
+class StandaloneServiceInstanceManager:
+    """Manage the standalone service instances of an owner.
 
-    NOTE: The platform plans are ordinary plans of the remote service, they are listed together with the
-    plans for applications and are not isolated in code. Operators must make sure they are not configured
-    in the binding policies of applications, otherwise they will be exposed to ordinary users.
-
-    :raises PlatformServicePlanNotConfigured: When the config is missing or the service/plan is unavailable.
-    """
-    conf = (settings.PLATFORM_SERVICE_PLANS or {}).get(platform, {}).get(service_name) or {}
-    plan_id = conf.get("plan_id")
-    if not plan_id:
-        raise PlatformServicePlanNotConfigured(f"service {service_name} is not configured for platform {platform}")
-
-    store = get_remote_store()
-    service = find_remote_service(service_name)
-    plan = next((p for p in service.get_plans() if _is_same_uuid(p.uuid, plan_id)), None)
-    if not plan:
-        raise PlatformServicePlanNotConfigured(f"active plan {plan_id} not found in service {service_name}")
-    if not store.get_source_config(str(service.uuid)).is_ready:
-        raise PlatformServicePlanNotConfigured(f"remote service {service_name} is not ready")
-    # 相同幂等键的并发申请只建一个实例，依赖远程服务按幂等键创建实例
-    if not service.supports_idempotent_provision():
-        raise PlatformServicePlanNotConfigured(f"remote service {service_name} does not support idempotent provision")
-    return PlatformServicePlan(service=service, plan_id=str(plan.uuid), params_tmpl=conf.get("params") or {})
-
-
-def find_remote_service(service_name: str) -> RemoteServiceObj:
-    """Find the remote service by name.
-
-    :raises PlatformServicePlanNotConfigured: When the service is not found.
-    """
-    try:
-        return RemoteServiceMgr(get_remote_store()).find_by_name(service_name)
-    except ServiceObjNotFound as e:
-        raise PlatformServicePlanNotConfigured(f"remote service {service_name} not found") from e
-
-
-class PlatformServiceInstanceManager:
-    """Manage the service instances of a third-party platform.
-
-    :param platform: The platform, see `CLIENT_ROLE_PLATFORMS`.
+    :param owner: The owner of the instances, see `CLIENT_ROLE_OWNERS`.
     """
 
-    def __init__(self, platform: str):
-        self.platform = platform
+    def __init__(self, owner: str):
+        self.owner = owner
         self.store = get_remote_store()
+        self.service_mgr = RemoteServiceMgr(self.store)
 
-    def ensure(
-        self, service_name: str, idempotency_key: str, tenant_id: str, operator: str = ""
-    ) -> PlatformServiceInstanceInfo:
-        """Provision the instance of the idempotency key if it does not exist, then return its credentials.
+    def ensure(self, service_name: str, key: str, tenant_id: str, operator: str = "") -> StandaloneServiceInstanceInfo:
+        """Provision the instance of the key if it does not exist, then return its credentials.
 
         The instance is registered by the service ID, so that it's still found after the service is renamed.
 
         If the registered instance no longer exists in the remote service, a new one is provisioned.
 
-        :raises PlatformServicePlanNotConfigured: When the service is not found or the plan is not configured.
+        :param key: The idempotency key provided by the owner, the same key maps to the same instance of a service.
+        :raises StandaloneServicePlanNotConfigured: When the service is not found or the plan is not configured.
         :raises ProvisionInstanceError: When unable to provision the instance.
         :raises SvcInstanceNotAvailableError: When unable to retrieve the instance.
         """
-        service = find_remote_service(service_name)
-        record = PlatformServiceInstance.objects.filter(
-            platform=self.platform, service_id=service.uuid, idempotency_key=idempotency_key
-        ).first()
+        service = self._find_service(service_name)
+        record = StandaloneServiceInstance.objects.filter(owner=self.owner, service_id=service.uuid, key=key).first()
         if record:
             try:
                 return self._get_info(record)
             except SvcInstanceNotFound:
                 self._discard(record)
 
-        record = self._provision(service_name, idempotency_key, tenant_id, operator)
+        record = self._provision(service, key, tenant_id, operator)
         try:
             return self._get_info(record)
         except SvcInstanceNotFound as e:
             raise SvcInstanceNotAvailableError(f"instance {record.instance_id} not found after provisioning") from e
 
-    def get(self, instance_id: str) -> Optional[PlatformServiceInstanceInfo]:
-        """Get the instance, return None if it's not an instance of current platform.
+    def get(self, instance_id: str) -> Optional[StandaloneServiceInstanceInfo]:
+        """Get the instance, return None if it's not an instance of current owner.
 
         If the registered instance no longer exists in the remote service, the registration is discarded.
 
@@ -182,7 +141,7 @@ class PlatformServiceInstanceManager:
             return None
 
     def release(self, instance_id: str):
-        """Delete the instance and its registration, do nothing if it's not an instance of current platform.
+        """Delete the instance and its registration, do nothing if it's not an instance of current owner.
 
         The record is kept when the deletion fails, so that the caller can retry.
 
@@ -195,94 +154,130 @@ class PlatformServiceInstanceManager:
         try:
             client = self._get_client(str(record.service_id))
             # 同步删除：异步删除只标记待删除，实际回收依赖 apiserver 按应用解绑记录（UnboundRemoteServiceEngineAppAttachment）
-            # 执行的定时任务，平台实例没有这类记录，异步删除的资源不会被回收
+            # 执行的定时任务，独立实例没有这类记录，异步删除的资源不会被回收
             client.delete_instance_synchronously(str(record.instance_id))
         except RClientResponseError as e:
             if e.status_code != 404:
-                logger.exception("Unable to delete the service instance %s of %s", record.instance_id, self.platform)
+                logger.exception("Unable to delete the service instance %s of %s", record.instance_id, self.owner)
                 raise SvcInstanceDeleteError(f"unable to delete instance {record.instance_id}") from e
             logger.info("The service instance %s has already been deleted", record.instance_id)
         except Exception as e:
-            logger.exception("Unable to delete the service instance %s of %s", record.instance_id, self.platform)
+            logger.exception("Unable to delete the service instance %s of %s", record.instance_id, self.owner)
             raise SvcInstanceDeleteError(f"unable to delete instance {record.instance_id}") from e
 
         record.delete()
-        logger.info("Released the service instance %s of %s", record.instance_id, self.platform)
+        logger.info("Released the service instance %s of %s", record.instance_id, self.owner)
 
-    def _discard(self, record: PlatformServiceInstance):
+    def _discard(self, record: StandaloneServiceInstance):
         logger.warning(
             "The service instance %s of %s no longer exists in the remote service, discard the registration",
             record.instance_id,
-            self.platform,
+            self.owner,
         )
         record.delete()
 
-    def _get_record(self, instance_id: str) -> Optional[PlatformServiceInstance]:
+    def _get_record(self, instance_id: str) -> Optional[StandaloneServiceInstance]:
         try:
             instance_uuid = uuid.UUID(instance_id)
         except ValueError:
             return None
-        return PlatformServiceInstance.objects.filter(platform=self.platform, instance_id=instance_uuid).first()
+        return StandaloneServiceInstance.objects.filter(owner=self.owner, instance_id=instance_uuid).first()
+
+    def _find_service(self, service_name: str) -> RemoteServiceObj:
+        """Find the remote service by name.
+
+        :raises StandaloneServicePlanNotConfigured: When the service is not found.
+        """
+        try:
+            return self.service_mgr.find_by_name(service_name)
+        except ServiceObjNotFound as e:
+            raise StandaloneServicePlanNotConfigured(f"remote service {service_name} not found") from e
+
+    def _get_plan(self, service: RemoteServiceObj) -> StandaloneServicePlan:
+        """Get the plan configured by `settings.STANDALONE_SERVICE_PLANS` for the owner and service.
+
+        NOTE: The standalone plans are ordinary plans of the remote service, they are listed together with the
+        plans for applications and are not isolated in code. Operators must make sure they are not configured
+        in the binding policies of applications, otherwise they will be exposed to ordinary users.
+
+        :raises StandaloneServicePlanNotConfigured: When the config is missing or the service/plan is unavailable.
+        """
+        conf = (settings.STANDALONE_SERVICE_PLANS or {}).get(self.owner, {}).get(service.name) or {}
+        plan_id = conf.get("plan_id")
+        if not plan_id:
+            raise StandaloneServicePlanNotConfigured(
+                f"service {service.name} is not configured for owner {self.owner}"
+            )
+
+        plan = next((p for p in service.get_plans() if _is_same_uuid(p.uuid, plan_id)), None)
+        if not plan:
+            raise StandaloneServicePlanNotConfigured(f"active plan {plan_id} not found in service {service.name}")
+        if not self.store.get_source_config(str(service.uuid)).is_ready:
+            raise StandaloneServicePlanNotConfigured(f"remote service {service.name} is not ready")
+        # 相同幂等键的并发申请只建一个实例，依赖远程服务按幂等键创建实例
+        if not service.supports_idempotent_provision():
+            raise StandaloneServicePlanNotConfigured(
+                f"remote service {service.name} does not support idempotent provision"
+            )
+        return StandaloneServicePlan(plan_id=str(plan.uuid), params_tmpl=conf.get("params") or {})
 
     def _provision(
-        self, service_name: str, idempotency_key: str, tenant_id: str, operator: str
-    ) -> PlatformServiceInstance:
+        self, service: RemoteServiceObj, key: str, tenant_id: str, operator: str
+    ) -> StandaloneServiceInstance:
         """Provision the instance and register it."""
-        plan = get_platform_service_plan(self.platform, service_name)
-        service_id = str(plan.service.uuid)
-        params = self._render_params(plan.params_tmpl, idempotency_key, tenant_id, operator)
+        plan = self._get_plan(service)
+        service_id, service_name = str(service.uuid), service.name
+        params = self._render_params(plan.params_tmpl, key, tenant_id, operator)
 
         try:
             client = self._get_client(service_id)
             instance_id = client.idempotent_provision_instance(service_id, plan.plan_id, params=params)["uuid"]
         except Exception as e:
-            logger.exception("Unable to provision the service instance of %s/%s", self.platform, service_name)
+            logger.exception("Unable to provision the service instance of %s/%s", self.owner, service_name)
             raise ProvisionInstanceError(f"unable to provision instance for service {service_name}") from e
 
         # 建实例成功但写入失败时，下次申请会通过幂等键找回同一实例，不会重复创建
-        record, created = PlatformServiceInstance.objects.get_or_create(
-            platform=self.platform,
+        record, created = StandaloneServiceInstance.objects.get_or_create(
+            owner=self.owner,
             service_id=service_id,
-            idempotency_key=idempotency_key,
+            key=key,
             defaults={"tenant_id": tenant_id, "plan_id": plan.plan_id, "instance_id": instance_id},
         )
         if created:
-            logger.info("Provisioned the service instance %s for %s/%s", instance_id, self.platform, service_name)
+            logger.info("Provisioned the service instance %s for %s/%s", instance_id, self.owner, service_name)
         elif not _is_same_uuid(record.instance_id, instance_id):
             logger.warning(
                 "The service instance of %s/%s/%s is registered as %s, but the remote service returned %s",
-                self.platform,
+                self.owner,
                 service_name,
-                idempotency_key,
+                key,
                 record.instance_id,
                 instance_id,
             )
         return record
 
-    def _render_params(
-        self, params_tmpl: Dict[str, str], idempotency_key: str, tenant_id: str, operator: str
-    ) -> Dict[str, str]:
+    def _render_params(self, params_tmpl: Dict[str, str], key: str, tenant_id: str, operator: str) -> Dict[str, str]:
         params = {
-            key: safe_jinja2.StrFormatCompatTemplate(tmpl).render(
-                platform=self.platform, idempotency_key=idempotency_key, tenant_id=tenant_id, operator=operator
+            name: safe_jinja2.StrFormatCompatTemplate(tmpl).render(
+                owner=self.owner, key=key, tenant_id=tenant_id, operator=operator
             )
-            for key, tmpl in params_tmpl.items()
+            for name, tmpl in params_tmpl.items()
         }
         if operator:
             params.setdefault("operator", operator)
-        # 远程服务按 engine_app_name 识别实例，加上平台前缀以免不同平台的幂等键冲突，且不允许被配置覆盖
-        params["engine_app_name"] = f"{self.platform}-{idempotency_key}"
+        # 远程服务按 engine_app_name 识别实例，加上归属方前缀以免不同归属方的键冲突，且不允许被配置覆盖
+        params["engine_app_name"] = f"{self.owner}-{key}"
         return params
 
-    def _get_info(self, record: PlatformServiceInstance) -> PlatformServiceInstanceInfo:
+    def _get_info(self, record: StandaloneServiceInstance) -> StandaloneServiceInstanceInfo:
         service_id, instance_id = str(record.service_id), str(record.instance_id)
         try:
-            service = RemoteServiceMgr(self.store).get(service_id)
+            service = self.service_mgr.get(service_id)
             instance_data = self._get_client(service_id).retrieve_instance(instance_id)
         except Exception as e:
             if isinstance(e, RClientResponseError) and e.status_code == 404:
                 raise SvcInstanceNotFound(f"instance {instance_id} not found in remote service") from e
-            logger.exception("Unable to retrieve the service instance %s of %s", instance_id, self.platform)
+            logger.exception("Unable to retrieve the service instance %s of %s", instance_id, self.owner)
             raise SvcInstanceNotAvailableError(f"unable to retrieve instance {instance_id}") from e
 
         if not _is_same_uuid(instance_data.get("uuid"), instance_id):
@@ -297,7 +292,7 @@ class PlatformServiceInstanceManager:
             field_prefix=service.name,
             create_time=arrow.get(created).datetime if created else timezone.now(),
         )
-        return PlatformServiceInstanceInfo(
+        return StandaloneServiceInstanceInfo(
             instance_id=instance_id, credentials={key: str(value) for key, value in instance.credentials.items()}
         )
 

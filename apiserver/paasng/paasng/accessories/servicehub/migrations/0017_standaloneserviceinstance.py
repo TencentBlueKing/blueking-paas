@@ -12,20 +12,20 @@ class Migration(migrations.Migration):
 
     operations = [
         migrations.CreateModel(
-            name='PlatformServiceInstance',
+            name='StandaloneServiceInstance',
             fields=[
                 ('id', models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
                 ('created', models.DateTimeField(auto_now_add=True)),
                 ('updated', models.DateTimeField(auto_now=True)),
-                ('platform', models.CharField(max_length=32, verbose_name='平台')),
+                ('owner', models.CharField(max_length=32, verbose_name='归属方')),
                 ('service_id', paasng.utils.models.Char32UUIDField(verbose_name='远程增强服务 ID')),
                 ('plan_id', paasng.utils.models.Char32UUIDField(verbose_name='远程增强服务 Plan ID')),
                 ('instance_id', paasng.utils.models.Char32UUIDField(unique=True, verbose_name='远程增强服务实例 ID')),
-                ('idempotency_key', models.CharField(help_text='由平台提供，同一平台、同一服务下相同的幂等键对应同一个实例', max_length=64, verbose_name='幂等键')),
+                ('key', models.CharField(help_text='幂等键，由归属方提供，同一归属方、同一服务下相同的键对应同一个实例', max_length=64, verbose_name='键')),
                 ('tenant_id', models.CharField(db_index=True, default='default', help_text='本条数据的所属租户', max_length=32, verbose_name='租户 ID')),
             ],
             options={
-                'unique_together': {('platform', 'service_id', 'idempotency_key')},
+                'unique_together': {('owner', 'service_id', 'key')},
             },
         ),
     ]

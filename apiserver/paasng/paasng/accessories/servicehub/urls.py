@@ -146,16 +146,16 @@ urlpatterns += [
         views.SysRelatedApplicationsInfoViewSet.as_view({"get": "retrieve_related_applications_info"}),
         name="sys.api.services.mysql.retrieve_related_applications_info",
     ),
-    # Service instances used by third-party platforms without applications, e.g. AppSpark
+    # Standalone service instances used by third-party systems without applications, e.g. AppSpark
     re_path(
-        r"^sys/api/platform_services/services/(?P<service_name>[\w-]{1,64})/instances/$",
-        views.SysPlatformServiceInstanceViewSet.as_view({"post": "ensure"}),
-        name="sys.api.platform_services.services.instances",
+        r"^sys/api/standalone_services/services/(?P<service_name>[\w-]{1,64})/instances/$",
+        views.SysStandaloneServiceInstanceViewSet.as_view({"post": "ensure"}),
+        name="sys.api.standalone_services.services.instances",
     ),
     re_path(
-        r"^sys/api/platform_services/instances/(?P<instance_id>[0-9a-fA-F-]{32,36})/$",
-        views.SysPlatformServiceInstanceViewSet.as_view({"get": "retrieve", "delete": "release"}),
-        name="sys.api.platform_services.instances.detail",
+        r"^sys/api/standalone_services/instances/(?P<instance_id>[0-9a-fA-F-]{32,36})/$",
+        views.SysStandaloneServiceInstanceViewSet.as_view({"get": "retrieve", "delete": "release"}),
+        name="sys.api.standalone_services.instances.detail",
     ),
 ]
 

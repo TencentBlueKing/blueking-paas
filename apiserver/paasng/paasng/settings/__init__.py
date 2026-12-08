@@ -1214,14 +1214,15 @@ SERVICE_REMOTE_ENDPOINTS: List[Dict] = get_service_remote_endpoints(settings)
 if hasattr(SERVICE_REMOTE_ENDPOINTS, "to_list"):
     SERVICE_REMOTE_ENDPOINTS = SERVICE_REMOTE_ENDPOINTS.to_list()
 
-# 第三方平台（不经开发者中心应用）直接使用的远程增强服务方案，按平台、服务名配置，未配置的服务不可申请。
-# 格式：{"<platform>": {"<service_name>": {"plan_id": "<plan uuid>", "params": {<额外的申请参数模板>}}}}
-# - 平台由系统 API 调用方的角色决定，如 APP_SPARK 角色对应 "app_spark"
-# - params 可选，模板中可用的变量：platform、idempotency_key、tenant_id、operator
-# - 这些方案不参与常规的方案选择，应配置独立的实例池，并放通平台侧的访问来源 IP
-# - 注意：平台方案与普通方案同属一个远程增强服务，在方案列表中会一起出现，代码不做隔离，
+# 独立增强服务实例（不归属于开发者中心应用，由第三方系统直接申请）使用的远程增强服务方案，
+# 按归属方、服务名配置，未配置的服务不可申请。
+# 格式：{"<owner>": {"<service_name>": {"plan_id": "<plan uuid>", "params": {<额外的申请参数模板>}}}}
+# - 归属方由系统 API 调用方的角色决定，如 APP_SPARK 角色对应 "app_spark"
+# - params 可选，模板中可用的变量：owner、key（申请时的幂等键）、tenant_id、operator
+# - 这些方案不参与常规的方案选择，应配置独立的实例池，并放通归属方的访问来源 IP
+# - 注意：这些方案与普通方案同属一个远程增强服务，在方案列表中会一起出现，代码不做隔离，
 #   由运维保证不将其配置到应用的绑定策略中暴露给普通用户
-PLATFORM_SERVICE_PLANS: Dict[str, Dict[str, Dict]] = settings.get("PLATFORM_SERVICE_PLANS", {})
+STANDALONE_SERVICE_PLANS: Dict[str, Dict[str, Dict]] = settings.get("STANDALONE_SERVICE_PLANS", {})
 
 # ---------------
 # 应用市场相关配置

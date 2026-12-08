@@ -78,8 +78,9 @@ class ServiceDisallowedError(BindServicePlanError):
     """raised when the binding policy disallows the module from using the service"""
 
 
-class PlatformServicePlanNotConfigured(BaseServicesException):
-    """The plan of the service is not configured for the third-party platform, or the service/plan is not available"""
+class StandaloneServicePlanNotConfigured(BaseServicesException):
+    """The plan of the service is not configured for the owner of standalone instances, or the service/plan is
+    not available"""
 
 
 # Plan Selector Errors start

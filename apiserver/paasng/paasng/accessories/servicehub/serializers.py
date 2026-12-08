@@ -297,24 +297,24 @@ class PossiblePlansOutputSLZ(serializers.Serializer):
     env_specific_plans = serializers.DictField(help_text="环境特定方案列表", default=None, read_only=True)
 
 
-class PlatformServiceInstanceEnsureInputSLZ(serializers.Serializer):
-    """申请平台增强服务实例"""
+class StandaloneServiceInstanceEnsureInputSLZ(serializers.Serializer):
+    """申请独立增强服务实例"""
 
     # 只允许小写：本地登记表与远程服务的幂等记录在常见的数据库排序规则下比较时都不区分大小写
-    idempotency_key = serializers.RegexField(
+    key = serializers.RegexField(
         r"^[a-z0-9_-]+$",
         max_length=64,
-        help_text="幂等键，同一平台、同一服务下相同的幂等键对应同一个实例",
+        help_text="幂等键，同一调用方、同一服务下相同的键对应同一个实例",
     )
     tenant_id = serializers.CharField(help_text="实例所属租户 ID", max_length=32)
     operator = serializers.CharField(help_text="操作人用户名", required=False, default="", allow_blank=True)
 
 
-class PlatformServiceInstanceOutputSLZ(serializers.Serializer):
-    """平台增强服务实例及其连接信息"""
+class StandaloneServiceInstanceOutputSLZ(serializers.Serializer):
+    """独立增强服务实例及其连接信息"""
 
     instance_id = serializers.CharField(help_text="增强服务实例 ID")
     credentials = serializers.DictField(
-        help_text="连接信息，键名与正式环境注入应用的环境变量名一致，如 MYSQL_HOST",
+        help_text="连接信息；包含明文敏感信息",
         child=serializers.CharField(),
     )

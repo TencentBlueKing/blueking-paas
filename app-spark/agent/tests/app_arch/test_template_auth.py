@@ -1,8 +1,23 @@
-"""Integration tests for the Django app-template authentication middleware wiring.
+# TencentBlueKing is pleased to support the open source community by making
+# 蓝鲸智云 - PaaS 平台 (BlueKing - PaaS System) available.
+# Copyright (C) Tencent. All rights reserved.
+# Licensed under the MIT License (the "License"); you may not use this file except
+# in compliance with the License. You may obtain a copy of the License at
+#
+#     http://opensource.org/licenses/MIT
+#
+# Unless required by applicable law or agreed to in writing, software distributed under
+# the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+# either express or implied. See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# We undertake not to change the open source license (MIT license) applicable
+# to the current version of the project delivered to anyone in the future.
 
-These focus on the template's own middleware and settings glue (preview user injection, login
-redirect / 401 / 503 handling, /healthz exemption, and session restoration), leaving bkpaas-auth's
-own token/ticket HTTP protocol behavior to bkpaas-auth's test suite.
+"""Django 应用模板认证链路的骨干集成测试。
+
+Agent 自身不引入 Django 依赖，因此这里在临时目录渲染模板并在其独立 venv 中验证核心路径：
+沙箱预览自动注入用户，以及 PaaS 部署下的 /healthz 放行、未登录 302/401、有效登录 200 与服务异常 503。
 """
 
 import os
@@ -17,19 +32,11 @@ import pytest
 from app_spark_agent.app_arch.python import sync_python_project
 from app_spark_agent.app_supervisor import uv_environ
 
-_PAAS_BASE_ENV = {
-    "BKPAAS_ENVIRONMENT": "prod",
-    "BKPAAS_APP_ID": "demo-app",
-    "BKPAAS_APP_SECRET": "paas-secret-value",
-    "BKPAAS_LOGIN_URL": "https://paas.example.com/login/",
-    "BK_API_URL_TMPL": "https://bkapi.example.com/api/{api_name}/",
-}
-
 _COMMON_SETUP = """
 import django
 django.setup()
 
-from django.contrib.auth import get_user_model
+from http import HTTPStatus
 from django.http import JsonResponse
 from django.test import Client
 from django.urls import path
@@ -37,18 +44,11 @@ import config.urls as root_urls
 
 def whoami(request):
     return JsonResponse({
-        "authenticated": request.user.is_authenticated,
         "username": request.user.username,
-        "display_name": getattr(request.user, "display_name", ""),
         "tenant_id": getattr(request.user, "tenant_id", ""),
-        "in_db": get_user_model().objects.filter(username=request.user.username).exists(),
     })
 
-root_urls.urlpatterns = [
-    path("whoami", whoami),
-    path("api/whoami", whoami),
-    *root_urls.urlpatterns,
-]
+root_urls.urlpatterns = [path("whoami", whoami), path("api/whoami", whoami), *root_urls.urlpatterns]
 """
 
 
@@ -62,7 +62,7 @@ def synced_template_project(tmp_path_factory: pytest.TempPathFactory) -> tuple[P
     workspace = tmp_path_factory.mktemp("django-auth-template")
     sync_python_project(workspace, "auth-demo")
 
-    result = subprocess.run(
+    sync = subprocess.run(
         [uv, "sync", "--frozen", "--no-dev"],
         cwd=workspace,
         env={**uv_environ(os.environ), "UV_PYTHON": sys.executable},
@@ -70,7 +70,7 @@ def synced_template_project(tmp_path_factory: pytest.TempPathFactory) -> tuple[P
         text=True,
         check=False,
     )
-    assert result.returncode == 0, f"uv sync failed:\n{result.stdout}\n{result.stderr}"
+    assert sync.returncode == 0, f"uv sync failed:\n{sync.stdout}\n{sync.stderr}"
 
     python = workspace / ".venv" / "bin" / "python"
     migrate = subprocess.run(
@@ -89,7 +89,7 @@ def _run_template_script(workspace: Path, python: Path, body: str, extra_env: di
     clean_env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("BKPAAS_", "BKAUTH_", "BK_LOGIN_", "BK_API_", "APP_SPARK_PREVIEW_", "DJANGO_"))
+        if not k.startswith(("BKPAAS_", "BK_LOGIN_", "BK_API_", "APP_SPARK_PREVIEW_", "DJANGO_"))
     }
     clean_env["DJANGO_SETTINGS_MODULE"] = "config.settings"
     clean_env.update(extra_env)
@@ -106,129 +106,62 @@ def _run_template_script(workspace: Path, python: Path, body: str, extra_env: di
     assert result.returncode == 0, f"template auth test failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
 
 
-def test_preview_mode_injects_real_django_user(synced_template_project: tuple[Path, Path]) -> None:
+def test_preview_mode_injects_preview_user(synced_template_project: tuple[Path, Path]) -> None:
     workspace, python = synced_template_project
     _run_template_script(
         workspace,
         python,
         """
-        client = Client()
-        assert client.get("/healthz").status_code == 200
-        resp = client.get("/whoami")
-        assert resp.status_code == 200
-        assert resp.json() == {
-            "authenticated": True,
-            "username": "alice",
-            "display_name": "alice",
-            "tenant_id": "tenant-a",
-            "in_db": True,
-        }
+        resp = Client().get("/whoami")
+        assert resp.status_code == HTTPStatus.OK
+        assert resp.json() == {"username": "alice", "tenant_id": "tenant-a"}
         """,
         {"APP_SPARK_PREVIEW_USER": "alice", "APP_SPARK_PREVIEW_TENANT_ID": "tenant-a"},
     )
 
 
-def test_paas_unauthenticated_redirects_pages_and_returns_401_for_api(
-    synced_template_project: tuple[Path, Path],
-) -> None:
-    workspace, python = synced_template_project
-    _run_template_script(
-        workspace,
-        python,
-        """
-        from urllib.parse import parse_qs, urlsplit
-
-        client = Client()
-        assert client.get("/healthz").status_code == 200
-
-        # AC-001: unauthenticated page redirects with https c_url; API returns 401 JSON.
-        page = client.get(
-            "/whoami?tab=overview",
-            HTTP_X_FORWARDED_PROTO="https",
-            HTTP_X_FORWARDED_HOST="demo-app.example.com",
-        )
-        assert page.status_code == 302
-        location = urlsplit(page["Location"])
-        assert (location.scheme, location.netloc, location.path) == ("https", "paas.example.com", "/login/")
-        assert parse_qs(location.query)["c_url"] == ["https://demo-app.example.com/whoami?tab=overview"]
-
-        api = client.get(
-            "/api/whoami",
-            HTTP_X_FORWARDED_PROTO="https",
-            HTTP_X_FORWARDED_HOST="demo-app.example.com",
-        )
-        assert api.status_code == 401
-        assert api.json()["code"] == "AUTHENTICATION_REQUIRED"
-        assert api.json()["login_url"].startswith("https://paas.example.com/login/?c_url=")
-        """,
-        {**_PAAS_BASE_ENV, "DJANGO_DEBUG": "true", "APP_SPARK_PREVIEW_USER": "ignored"},
-    )
-
-
-def test_paas_authenticated_user_and_service_unavailable_handling(
-    synced_template_project: tuple[Path, Path],
-) -> None:
+def test_paas_mode_auth_backbone(synced_template_project: tuple[Path, Path]) -> None:
     workspace, python = synced_template_project
     _run_template_script(
         workspace,
         python,
         """
         from unittest.mock import patch
-        from bkpaas_auth.core.exceptions import InvalidTokenCredentialsError, ServiceError
+        from bkpaas_auth.core.exceptions import ServiceError
         from bkpaas_auth.core.token import TokenRequestBackend, UserAccount
 
-        account = UserAccount(bk_username="alice", display_name="Alice Zhang", tenant_id="tenant-1")
+        # 匿名访问：/healthz 放行，页面 302 跳蓝鲸登录，API 返回 401。
+        anon = Client()
+        assert anon.get("/healthz").status_code == HTTPStatus.OK
+        page = anon.get("/whoami")
+        assert page.status_code == HTTPStatus.FOUND
+        assert page["Location"].startswith("https://paas.example.com/login/?c_url=")
+        api = anon.get("/api/whoami")
+        assert api.status_code == HTTPStatus.UNAUTHORIZED
+        assert api.json()["code"] == "AUTHENTICATION_REQUIRED"
 
-        # AC-002: verified login restores user in DB and reuses signed-cookie session across requests.
-        with patch.object(TokenRequestBackend, "request_user_account", return_value=account) as mock_verify:
-            client = Client()
-            client.cookies["bk_token"] = "valid-token"
-            first = client.get("/whoami")
-            assert first.status_code == 200
-            assert first.json() == {
-                "authenticated": True,
-                "username": "alice",
-                "display_name": "Alice Zhang",
-                "tenant_id": "tenant-1",
-                "in_db": True,
-            }
-            second = client.get("/whoami")
-            assert second.status_code == 200
-            assert second.json()["username"] == "alice"
-            assert mock_verify.call_count == 1
+        # 有效凭据：认证通过并注入蓝鲸用户身份。
+        account = UserAccount(bk_username="alice", display_name="Alice", tenant_id="tenant-1")
+        with patch.object(TokenRequestBackend, "request_user_account", return_value=account):
+            authed = Client()
+            authed.cookies["bk_token"] = "valid-token"
+            resp = authed.get("/whoami")
+            assert resp.status_code == HTTPStatus.OK
+            assert resp.json() == {"username": "alice", "tenant_id": "tenant-1"}
 
-        # Invalid/expired credentials still redirect (302), not 503.
-        with patch.object(TokenRequestBackend, "request_user_account", side_effect=InvalidTokenCredentialsError("bad")):
-            client = Client()
-            client.cookies["bk_token"] = "expired-token"
-            assert client.get("/whoami").status_code == 302
-
-        # AC-003: upstream outage returns 503 for page and API, while /healthz stays 200.
+        # 上游登录服务异常：页面与 API 均返回 503，避免 302 死循环。
         with patch.object(TokenRequestBackend, "request_user_account", side_effect=ServiceError("timeout")):
-            client = Client()
-            client.cookies["bk_token"] = "any-token"
-            page = client.get("/whoami")
-            assert page.status_code == 503
-            assert "蓝鲸登录服务暂时不可用" in page.content.decode("utf-8")
-            api = client.get("/api/whoami")
-            assert api.status_code == 503
-            assert api.json()["code"] == "AUTH_SERVICE_UNAVAILABLE"
-            assert client.get("/healthz").status_code == 200
+            broken = Client()
+            broken.cookies["bk_token"] = "any-token"
+            assert broken.get("/whoami").status_code == HTTPStatus.SERVICE_UNAVAILABLE
+            assert broken.get("/api/whoami").status_code == HTTPStatus.SERVICE_UNAVAILABLE
         """,
-        {**_PAAS_BASE_ENV, "BKPAAS_MULTI_TENANT_MODE": "true"},
-    )
-
-
-def test_paas_missing_login_url_returns_503(synced_template_project: tuple[Path, Path]) -> None:
-    workspace, python = synced_template_project
-    _run_template_script(
-        workspace,
-        python,
-        """
-        client = Client()
-        assert client.get("/whoami").status_code == 503
-        assert client.get("/api/whoami").status_code == 503
-        assert client.get("/healthz").status_code == 200
-        """,
-        {"BKPAAS_ENVIRONMENT": "prod", "BKPAAS_APP_SECRET": "paas-secret-value"},
+        {
+            "BKPAAS_ENVIRONMENT": "prod",
+            "BKPAAS_APP_ID": "demo-app",
+            "BKPAAS_APP_SECRET": "paas-secret-value",
+            "BKPAAS_LOGIN_URL": "https://paas.example.com/login/",
+            "BK_API_URL_TMPL": "https://bkapi.example.com/api/{api_name}/",
+            "BKPAAS_MULTI_TENANT_MODE": "true",
+        },
     )

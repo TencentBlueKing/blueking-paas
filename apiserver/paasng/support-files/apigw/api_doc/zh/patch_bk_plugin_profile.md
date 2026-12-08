@@ -17,7 +17,7 @@
 | 参数名称 | 参数类型 | 必须 | 参数说明 |
 | :--- | :--- | :--- | :--- |
 | introduction | string 或 null | 否 | 插件简介，最长 512 字符；未传不变，空字符串或 null 清空 |
-| contact | string 或 null | 否 | 联系人员，使用 `;` 分隔的用户名，最长 128 字符；未传不变，空值清空 |
+| contact | string 或 null | 否 | 联系人员，使用 `,` 分隔的用户名，最长 128 字符；未传不变，空值清空 |
 | tag | int 或 null | 否 | 插件分类 ID，必须是已存在的分类；未传不变，null 清除分类 |
 | distributors | string 数组 | 否 | 插件使用方代号列表；未传不变，传入时整体替换，空数组清空 |
 
@@ -27,8 +27,9 @@
 
 ```bash
 curl -X PATCH \
+  -H 'Content-Type: application/json' \
   -H 'X-Bkapi-Authorization: {"bk_app_code": "bk_aidev", "bk_app_secret": "***"}' \
-  -d '{"introduction": "智能体插件简介", "tag": 1, "distributors": ["bkchat"]}' \
+  -d '{"introduction": "智能体插件简介", "contact": "user1,user2", "tag": 1, "distributors": ["bkchat"]}' \
   --insecure \
   https://bkapi.example.com/prod/system/bk_plugins/ai-test/profile/
 ```
@@ -38,7 +39,7 @@ curl -X PATCH \
 ```json
 {
     "introduction": "智能体插件简介",
-    "contact": "user1;user2",
+    "contact": "user1,user2",
     "tag": 1,
     "api_gw_name": "bp-ai-test",
     "api_gw_id": 1,
@@ -51,7 +52,7 @@ curl -X PATCH \
 | 字段 | 类型 | 是否必填 | 描述 |
 | --- | --- | --- | --- |
 | introduction | null 或 string | 否 | 插件简介 |
-| contact | null 或 string | 否 | 联系人员，使用 `;` 分隔的用户名 |
+| contact | null 或 string | 否 | 联系人员，使用 `,` 分隔的用户名 |
 | tag | null 或 int | 否 | 插件分类 ID |
 | api_gw_name | null 或 string | 否 | 已绑定的 API 网关名称 |
 | api_gw_id | null 或 int | 否 | 已绑定的 API 网关 ID |

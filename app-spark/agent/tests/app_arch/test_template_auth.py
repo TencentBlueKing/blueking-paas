@@ -87,9 +87,7 @@ def synced_template_project(tmp_path_factory: pytest.TempPathFactory) -> tuple[P
 
 def _run_template_script(workspace: Path, python: Path, body: str, extra_env: dict[str, str]) -> None:
     clean_env = {
-        k: v
-        for k, v in os.environ.items()
-        if not k.startswith(("BKPAAS_", "BK_LOGIN_", "BK_API_", "APP_SPARK_PREVIEW_", "DJANGO_"))
+        k: v for k, v in os.environ.items() if not k.startswith(("BKPAAS_", "BK_LOGIN_", "BK_API_", "DJANGO_"))
     }
     clean_env["DJANGO_SETTINGS_MODULE"] = "config.settings"
     clean_env.update(extra_env)
@@ -114,9 +112,9 @@ def test_preview_mode_injects_preview_user(synced_template_project: tuple[Path, 
         """
         resp = Client().get("/whoami")
         assert resp.status_code == HTTPStatus.OK
-        assert resp.json() == {"username": "alice", "tenant_id": "tenant-a"}
+        assert resp.json() == {"username": "dev_user", "tenant_id": "default"}
         """,
-        {"APP_SPARK_PREVIEW_USER": "alice", "APP_SPARK_PREVIEW_TENANT_ID": "tenant-a"},
+        {},
     )
 
 

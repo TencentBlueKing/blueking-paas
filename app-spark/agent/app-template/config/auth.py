@@ -1,7 +1,6 @@
 """BlueKing authentication backend and middleware for the workspace application."""
 
 import logging
-import os
 from collections.abc import Callable
 from http import HTTPStatus
 from typing import Any
@@ -60,20 +59,19 @@ def _is_api_request(request: HttpRequest) -> bool:
 
 
 class PreviewUserMiddleware:
-    """沙箱预览与本地开发（未设置 BKPAAS_ENVIRONMENT）下自动注入真实 Django 用户。"""
+    """沙箱预览与本地开发（未设置 BKPAAS_ENVIRONMENT）下自动注入默认 Django 预览用户。"""
+
+    PREVIEW_USERNAME = "dev_user"
+    PREVIEW_TENANT_ID = "default"
 
     def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
         self.get_response = get_response
-        # AppSpark 控制面拉起沙箱预览时会透传当前开发者的用户名与租户 ID，使预览态与线上行为一致；
-        # 开发者本地直接启动未设置这两个环境变量时，回退到默认开发账号。
-        self.username = os.environ.get("APP_SPARK_PREVIEW_USER", "").strip() or "dev_user"
-        self.tenant_id = os.environ.get("APP_SPARK_PREVIEW_TENANT_ID", "").strip() or "default"
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
         user_model = get_user_model()
-        user, _ = user_model._default_manager.get_or_create(**{user_model.USERNAME_FIELD: self.username})
-        user.display_name = self.username
-        user.tenant_id = self.tenant_id
+        user, _ = user_model._default_manager.get_or_create(**{user_model.USERNAME_FIELD: self.PREVIEW_USERNAME})
+        user.display_name = self.PREVIEW_USERNAME
+        user.tenant_id = self.PREVIEW_TENANT_ID
         request.user = user
         return self.get_response(request)
 

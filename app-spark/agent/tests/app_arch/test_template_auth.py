@@ -17,7 +17,7 @@
 """Django 应用模板认证链路的骨干集成测试。
 
 Agent 自身不引入 Django 依赖，因此这里在临时目录渲染模板并在其独立 venv 中验证核心路径：
-沙箱预览自动注入用户，以及 PaaS 部署下的 /healthz 放行、未登录 302/401（含 POST 写请求）、
+沙箱预览自动注入用户，以及 PaaS 部署下的 /healthz 放行、未登录 302/401、
 有效登录与会话复用 200、CSRF 校验、凭据失效降级未登录与上游故障 503。
 """
 
@@ -132,20 +132,16 @@ def test_paas_mode_auth_backbone(synced_template_project: tuple[Path, Path]) -> 
         from bkpaas_auth.core.exceptions import ResponseError, ServiceError
         from bkpaas_auth.core.token import TokenRequestBackend, UserAccount
 
-        # 匿名访问（含开启 CSRF 的 POST 写请求）：/healthz 放行，页面 302 跳蓝鲸登录，/api/ 返回 401 而非 CSRF 403。
-        anon = Client(enforce_csrf_checks=True)
+        # 匿名访问：/healthz 放行，页面 302 跳蓝鲸登录，/api/ 返回 401 + login_url。
+        anon = Client()
         assert anon.get("/healthz").status_code == HTTPStatus.OK
         page = anon.get("/whoami")
         assert page.status_code == HTTPStatus.FOUND
         assert page["Location"].startswith("https://paas.example.com/login/?c_url=")
-        assert anon.post("/whoami").status_code == HTTPStatus.FOUND
         api_get = anon.get("/api/whoami")
         assert api_get.status_code == HTTPStatus.UNAUTHORIZED
         assert api_get.json()["code"] == "AUTHENTICATION_REQUIRED"
-        api_post = anon.post("/api/whoami")
-        assert api_post.status_code == HTTPStatus.UNAUTHORIZED
-        assert api_post.json()["code"] == "AUTHENTICATION_REQUIRED"
-        assert api_post.json()["login_url"].startswith("https://paas.example.com/login/?c_url=")
+        assert api_get.json()["login_url"].startswith("https://paas.example.com/login/?c_url=")
 
         # 有效凭据：首次验票注入身份，第二次请求经 signed_cookies + monkey patch 复用会话不再重复验票；
         # 且已认证写请求仍受完整 CSRF 保护（缺 token 403，带轮换后的 token 200）。

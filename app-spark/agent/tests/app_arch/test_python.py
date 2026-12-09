@@ -250,6 +250,12 @@ def test_django_template_settings_switch_by_bkpaas_environment(monkeypatch: pyte
     assert "bkpaas_auth.middlewares.CookieLoginMiddleware" in prod.MIDDLEWARE
     assert "config.auth.BkLoginRequiredMiddleware" in prod.MIDDLEWARE
     assert "django.middleware.clickjacking.XFrameOptionsMiddleware" in prod.MIDDLEWARE
+    assert prod.MIDDLEWARE.index("config.auth.BkLoginRequiredMiddleware") < prod.MIDDLEWARE.index(
+        "django.middleware.csrf.CsrfViewMiddleware"
+    )
+    assert prod.MIDDLEWARE.index("django.middleware.csrf.CsrfViewMiddleware") < prod.MIDDLEWARE.index(
+        "bkpaas_auth.middlewares.CookieLoginMiddleware"
+    )
     assert prod.X_FRAME_OPTIONS == "SAMEORIGIN"
 
     # PaaS 环境下缺少密钥必须拒绝启动，防止回退到开发占位密钥。

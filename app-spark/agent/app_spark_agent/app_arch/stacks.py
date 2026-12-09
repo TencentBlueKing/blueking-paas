@@ -59,9 +59,10 @@ DJANGO_INSTRUCTIONS = """
 - NEVER listen on a port yourself, and NEVER hard-code one. The launcher decides the port and
   passes it to the server on the command line, so the application has no say in it;
 - BlueKing authentication is already wired in `config/auth.py` and `config/settings.py` (with an
-  anonymous `/healthz` endpoint): on Developer Center deployments every page and API enforces
-  BlueKing login automatically, while sandbox preview injects a local `User` so the app stays
-  previewable. Use `request.user` (`request.user.username`, `request.user.display_name`,
+  anonymous `/healthz` endpoint): on Developer Center deployments every page enforces BlueKing login
+  with a 302 redirect and JSON/AJAX endpoints under `/api/` return 401 JSON with `login_url`, while
+  sandbox preview injects a local `User` so the app stays previewable. Always place JSON/AJAX
+  endpoints under `/api/`, use `request.user` (`request.user.username`, `request.user.display_name`,
   `request.user.tenant_id`, or `ForeignKey(settings.AUTH_USER_MODEL)`) directly in views,
   templates, and models; do NOT build custom login/register pages, and do NOT remove or alter
   `config/auth.py` or the authentication middleware.

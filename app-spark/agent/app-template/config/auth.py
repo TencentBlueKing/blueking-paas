@@ -6,13 +6,7 @@ from http import HTTPStatus
 from typing import Any
 
 from bkpaas_auth.backends import DjangoAuthUserCompatibleBackend
-from bkpaas_auth.core.exceptions import (
-    AccessPermissionDenied,
-    InvalidTokenCredentialsError,
-    ResponseError,
-    ServiceError,
-)
-from bkpaas_auth.monkey import patch_middleware_get_user
+from bkpaas_auth.core.exceptions import ServiceError
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.middleware import LoginRequiredMiddleware
@@ -24,6 +18,32 @@ logger = logging.getLogger(__name__)
 
 # 标记当前请求遭遇上游登录服务故障，供登录拦截中间件返回 503 而非盲目 302 跳转。
 AUTH_SERVICE_ERROR_ATTR = "_bkauth_service_error"
+AUTH_SERVICE_UNAVAILABLE_CODE = "AUTH_SERVICE_UNAVAILABLE"
+AUTH_SERVICE_UNAVAILABLE_DETAIL = "蓝鲸登录服务暂时不可用，请稍后重试。"
+AUTHENTICATION_REQUIRED_CODE = "AUTHENTICATION_REQUIRED"
+AUTHENTICATION_REQUIRED_DETAIL = "请先登录蓝鲸账号后再访问。"
+
+
+class _RequestBackendProxy:
+    """透传 bkpaas_auth 的 request_backend，仅在验票服务异常或响应畸形时向当前请求打标。"""
+
+    def __init__(self, inner: Any, request: HttpRequest) -> None:
+        self._inner = inner
+        self._request = request
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def request_user_account(self, **credentials: Any) -> Any:
+        try:
+            return self._inner.request_user_account(**credentials)
+        except (ServiceError, KeyError, ValueError) as exc:
+            # 仅窄化捕获验票阶段的网络/响应解析异常，不记录原始 credentials 避免凭据泄露。
+            logger.warning("BlueKing login service unavailable during authentication: %s", type(exc).__name__)
+            setattr(self._request, AUTH_SERVICE_ERROR_ATTR, True)
+            if isinstance(exc, ServiceError):
+                raise
+            raise ServiceError("malformed login service response") from exc
 
 
 class SparkBkAuthBackend(DjangoAuthUserCompatibleBackend):
@@ -33,29 +53,24 @@ class SparkBkAuthBackend(DjangoAuthUserCompatibleBackend):
         if not auth_credentials:
             return None
 
-        # 父类默认会把 ServiceError 与无效凭据同样吞掉并返回 None；这里单独捕获上游异常并打标记。
+        # 复用父类完整认证与用户关联流程，不依赖 bkpaas_auth 私有方法；
+        # 注意：APIGW 模式下过期/无效 bk_token 会抛 ResponseError（bkpaas_auth 未区分为 InvalidTokenCredentialsError），
+        # 交由父类按未登录（返回 None -> 302/401）处理，否则用户凭据过期后会卡在 503。
+        raw_backend = self.request_backend
+        self.request_backend = _RequestBackendProxy(raw_backend, request)
         try:
-            user_account = self.request_backend.request_user_account(**auth_credentials)
-            bk_user = self._create_user_from_account(user_account)
-        except AccessPermissionDenied:
-            raise
-        except (InvalidTokenCredentialsError, ResponseError) as exc:
-            self._log_authentication_error(exc)
-            return None
-        except (ServiceError, ImproperlyConfigured, KeyError, ValueError) as exc:
-            # 不记录原始 auth_credentials（bk_token / bk_ticket），避免凭据泄露进日志。
-            logger.warning("BlueKing login service unavailable during authentication: %s", type(exc).__name__)
+            return super().authenticate(request, auth_credentials)
+        except ImproperlyConfigured:
+            logger.exception("BlueKing authentication configuration error")
             setattr(request, AUTH_SERVICE_ERROR_ATTR, True)
             return None
-
-        return self.connect_to_django_user(bk_user)
+        finally:
+            self.request_backend = raw_backend
 
 
 def _is_api_request(request: HttpRequest) -> bool:
-    if request.path.startswith("/api/") or request.headers.get("X-Requested-With") == "XMLHttpRequest":
-        return True
-    accept = request.headers.get("Accept", "")
-    return "application/json" in accept and "text/html" not in accept
+    """约定 JSON/AJAX 接口统一挂在 /api/ 路径下，未登录时返回 401 JSON 而非 302 跳转。"""
+    return request.path.startswith("/api/")
 
 
 class PreviewUserMiddleware:
@@ -70,6 +85,8 @@ class PreviewUserMiddleware:
     def __call__(self, request: HttpRequest) -> HttpResponse:
         user_model = get_user_model()
         user, _ = user_model._default_manager.get_or_create(**{user_model.USERNAME_FIELD: self.PREVIEW_USERNAME})
+        # Django 内置 auth.User 无这两个数据库字段，不能合并进 get_or_create(defaults=...)；
+        # 运行时动态挂载，对齐 bkpaas_auth（DjangoAuthUserCompatibleBackend）在生产态提供的属性。
         user.display_name = self.PREVIEW_USERNAME
         user.tenant_id = self.PREVIEW_TENANT_ID
         request.user = user
@@ -82,31 +99,27 @@ class BkLoginRequiredMiddleware(LoginRequiredMiddleware):
     # 蓝鲸统一登录回调参数固定为 c_url（而非 Django 默认的 next）。
     redirect_field_name = "c_url"
 
-    def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
-        # 补丁 Django AuthenticationMiddleware.get_user，使 bkpaas_auth 能从会话恢复用户而不重复验票。
-        patch_middleware_get_user()
-        super().__init__(get_response)
-
     def handle_no_permission(self, request: HttpRequest, view_func: Any) -> HttpResponse:
         login_url = getattr(settings, "LOGIN_URL", "").strip()
         if getattr(request, AUTH_SERVICE_ERROR_ATTR, False) or not login_url:
             if _is_api_request(request):
                 return JsonResponse(
-                    {"code": "AUTH_SERVICE_UNAVAILABLE", "detail": "蓝鲸登录服务暂时不可用，请稍后重试。"},
+                    {"code": AUTH_SERVICE_UNAVAILABLE_CODE, "detail": AUTH_SERVICE_UNAVAILABLE_DETAIL},
                     status=HTTPStatus.SERVICE_UNAVAILABLE,
                 )
             return HttpResponse(
-                "蓝鲸登录服务暂时不可用，请稍后重试。",
+                AUTH_SERVICE_UNAVAILABLE_DETAIL,
                 status=HTTPStatus.SERVICE_UNAVAILABLE,
                 content_type="text/plain; charset=utf-8",
             )
 
+        # 依赖 settings.USE_X_FORWARDED_HOST=True 与 SECURE_PROXY_SSL_HEADER 还原 Ingress 转发前的原始回调地址。
         response = redirect_to_login(request.build_absolute_uri(), login_url, self.redirect_field_name)
         if _is_api_request(request):
             return JsonResponse(
                 {
-                    "code": "AUTHENTICATION_REQUIRED",
-                    "detail": "请先登录蓝鲸账号后再访问。",
+                    "code": AUTHENTICATION_REQUIRED_CODE,
+                    "detail": AUTHENTICATION_REQUIRED_DETAIL,
                     "login_url": response["Location"],
                 },
                 status=HTTPStatus.UNAUTHORIZED,

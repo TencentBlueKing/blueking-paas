@@ -44,6 +44,7 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "bkpaas_auth",
+    "config.ProjectConfig",
 ]
 
 AUTHENTICATION_BACKENDS = [
@@ -98,10 +99,16 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
 ]
 if BKPAAS_ENVIRONMENT:
+    # BkLoginRequiredMiddleware 仅在 process_view 拦截，插在 CsrfViewMiddleware 之前可让匿名写请求
+    # 先返回 401/302 而非 CSRF 403；同时保持 CsrfViewMiddleware.process_request 先于 CookieLoginMiddleware，
+    # 避免覆盖登录时轮换的新 CSRF token。
+    MIDDLEWARE.insert(
+        MIDDLEWARE.index("django.middleware.csrf.CsrfViewMiddleware"),
+        "config.auth.BkLoginRequiredMiddleware",
+    )
     MIDDLEWARE.extend(
         [
             "bkpaas_auth.middlewares.CookieLoginMiddleware",
-            "config.auth.BkLoginRequiredMiddleware",
             "django.middleware.clickjacking.XFrameOptionsMiddleware",
         ]
     )

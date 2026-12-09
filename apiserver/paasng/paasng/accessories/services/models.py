@@ -17,7 +17,7 @@
 
 import json
 import logging
-from typing import TYPE_CHECKING, Any, Dict, NamedTuple, Optional, Set
+from typing import TYPE_CHECKING, Any, Dict, NamedTuple, Optional
 
 from blue_krill.models.fields import EncryptField
 from django.db import models
@@ -91,25 +91,13 @@ class Service(UuidAuditedModel):
         return provider_cls(config=plan.get_config())
 
     @staticmethod
-    def format_credentials(raw_credentials: Dict, prefix: str, protected_keys: Optional[Set] = None) -> Dict:
+    def format_credentials(raw_credentials: Dict, prefix: str) -> Dict:
         """Add prefix to all key of raw_credentials, and make sure all key is UpperCase.
-
-        :param protected_keys: the keys in protected_keys will be skip format.
 
         >>> Service.format_credentials({'host': 'xxx', 'port': 80}, prefix='rabbitmq')
         {'RABBITMQ_HOST': 'xxx', 'RABBITMQ_PORT': 80}
-
-        >>> Service.format_credentials({'host': 'xxx', 'port': 80}, prefix='rabbitmq', protected_keys={"host"})
-        {'host': 'xxx', 'RABBITMQ_PORT': 80}
         """
-        credentials = {}
-        for raw_key, value in list(raw_credentials.items()):
-            if protected_keys is None or raw_key not in protected_keys:
-                key = "{prefix}_{key}".format(prefix=prefix, key=raw_key).upper()
-            else:
-                key = raw_key
-            credentials[key] = value
-        return credentials
+        return {f"{prefix}_{raw_key}".upper(): value for raw_key, value in raw_credentials.items()}
 
     @staticmethod
     def merge_credentials(credentials: Dict[str, Any], tls_env_vars: Dict[str, str]) -> Dict[str, Any]:

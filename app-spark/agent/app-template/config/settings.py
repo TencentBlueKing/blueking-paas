@@ -51,10 +51,6 @@ AUTHENTICATION_BACKENDS = [
     "bkpaas_auth.backends.DjangoAuthUserCompatibleBackend",
 ]
 
-# 使用签名 Cookie 存会话，避免多线程 worker 额外争抢 SQLite 写锁。
-SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
-SESSION_COOKIE_HTTPONLY = True
-
 # 蓝鲸统一登录配置：直接复用开发者中心注入的环境变量，无需单独配置。
 # bkpaas_auth 验票时固定读取 BKAUTH_TOKEN_APP_CODE / BKAUTH_TOKEN_SECRET_KEY，直接绑定平台注入的应用凭据。
 LOGIN_URL = os.environ.get("BKPAAS_LOGIN_URL") or os.environ.get("BK_LOGIN_URL", "")

@@ -65,7 +65,7 @@ class PaasModeTests(unittest.TestCase):
         assert api.json()["code"] == "AUTHENTICATION_REQUIRED"
         assert api.json()["login_url"].startswith("https://paas.example.com/login/?c_url=")
 
-        # 有效登录首次验票，第二次请求经 signed_cookies + ProjectConfig.ready() 补丁复用会话。
+        # 有效登录首次验票，第二次请求经会话 + ProjectConfig.ready() 补丁复用用户。
         account = UserAccount(bk_username="alice", display_name="Alice", tenant_id="tenant-1")
         with patch.object(TokenRequestBackend, "request_user_account", return_value=account) as mock_req:
             client.cookies["bk_token"] = "valid-token"

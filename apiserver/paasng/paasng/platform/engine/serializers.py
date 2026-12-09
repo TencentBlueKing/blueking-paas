@@ -94,11 +94,7 @@ class CreateDeploymentSLZ(serializers.Serializer):
     version_name = serializers.CharField(
         required=True,
         max_length=SOURCE_VERSION_NAME_MAX_LENGTH,
-        error_messages={
-            "max_length": _(
-                "版本名称不能超过 {max_length} 个字符，当前选择的是镜像 Tag 时，请改用更短的 Tag 或从源码构建部署"
-            ),
-        },
+        error_messages={"max_length": _("版本名称不能超过 {max_length} 个字符")},
         help_text="版本名称: 如 Tag Name/Branch Name/trunk/package_name",
     )
     revision = serializers.CharField(

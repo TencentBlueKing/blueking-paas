@@ -40,7 +40,10 @@ from paasng.infras.sysapi_client.constants import ClientRole
 from paasng.platform.applications.models import Application
 from tests.utils.mocks.services import StubRemoteServiceClient, make_remote_service_data, store_remote_services
 
-pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
+pytestmark = [
+    pytest.mark.django_db(databases=["default", "workloads"]),
+    pytest.mark.xdist_group(name="remote-services"),
+]
 
 MYSQL_SERVICE_ID = "2b8f1ed2-91ba-4d41-8a0c-0a6c4c9f3a11"
 MYSQL_PLAN_ID = "5f9c1a4e-3c7d-4b2a-9e51-6d2f0b8a7c33"

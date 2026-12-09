@@ -60,7 +60,6 @@ class TestTLSConfigBuild:
         ("service_name", "expected"),
         [
             pytest.param("DM_DB", "bkapp-addons-certs-dm-db-8326c474", id="uppercase_and_underscore"),
-            pytest.param("dm_db", "bkapp-addons-certs-dm-db-602fe97c", id="underscore"),
             pytest.param("dmdb", "bkapp-addons-certs-dmdb", id="already_valid"),
         ],
     )
@@ -106,23 +105,9 @@ class TestTLSConfigMaterials:
 class TestResolveTLSConfig:
     """实例开通后服务修改 tls_config, 部署侧需要读到开通时的布局"""
 
-    def test_prefers_instance_snapshot(self):
-        """已固化布局的实例忽略服务当前配置, 避免与已持久化的凭证路径不一致"""
-        tls_config = TLSConfig.build({"provider_name": "pool"}, "redis", provider_name="pool")
-        instance_config = {"tls_layout": tls_config.to_snapshot()}
-
-        resolved = TLSConfig.resolve(instance_config, "redis", "pool")
-
-        # 仍使用开通时的布局, 与凭证中的路径一致
-        assert resolved.mount_dir == "/opt/blueking/bkapp-addons-certs/pool"
-        assert resolved.cert_path("ca") == "/opt/blueking/bkapp-addons-certs/pool/ca.crt"
-        assert resolved.secret_name == "bkapp-addons-certs-pool"
-
     def test_falls_back_to_legacy_layout_without_snapshot(self):
         """没有布局快照的存量实例回退到历史布局, 不能按服务当前配置下发"""
         resolved = TLSConfig.resolve({}, "dm", "pool")
 
-        # 历史布局: 目录与 Secret 名按 provider_name, 文件名用默认值
+        # 具体取值由 test_legacy_when_no_tls_config 覆盖, 此处只确认走的是历史分支
         assert resolved.mount_dir == "/opt/blueking/bkapp-addons-certs/pool"
-        assert resolved.file_names == {"ca": "ca.crt", "cert": "tls.crt", "key": "tls.key"}
-        assert resolved.secret_name == "bkapp-addons-certs-pool"

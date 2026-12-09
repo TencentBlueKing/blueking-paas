@@ -17,25 +17,17 @@
 
 """增强服务 TLS 证书相关配置的校验"""
 
-from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
 from paasng.accessories.services.tls import DEFAULT_FILE_NAMES, TLSConfig
-from paasng.utils.serializers import ConfigVarReservedKeyValidator
+from paasng.utils.serializers import field_env_var_key
+from paasng.utils.validators import validate_safe_filename
 
 # 证书文件名会原样作为 k8s Secret 的 data key 下发
 FILE_NAME_REGEX = r"^[-._a-zA-Z0-9]{1,253}$"
 # 挂载目录必须是绝对路径
 MOUNT_DIR_REGEX = r"^(/[^/\0]+)+$"
-# 环境变量名规范
-ENV_VAR_NAME_REGEX = r"^[A-Za-z_][A-Za-z0-9_]*$"
-
-# 环境变量名最终会注入应用容器, 与用户自配环境变量使用同一套保留名/保留前缀校验
-RESERVED_ENV_VAR_VALIDATOR = ConfigVarReservedKeyValidator(
-    protected_key_list=settings.CONFIGVAR_PROTECTED_NAMES,
-    protected_prefix_list=settings.CONFIGVAR_PROTECTED_PREFIXES,
-)
 
 
 class TLSFileNamesSLZ(serializers.Serializer):
@@ -46,9 +38,9 @@ class TLSFileNamesSLZ(serializers.Serializer):
     key = serializers.RegexField(FILE_NAME_REGEX, required=False, allow_blank=True)
 
     def validate(self, attrs: dict) -> dict:
+        # 文件名不能是 . / .., 也不能包含路径分隔符而逃出挂载目录
         for value in filter(None, attrs.values()):
-            if value in {".", ".."} or value.startswith(".."):
-                raise serializers.ValidationError(_("文件名不能是 . 或 .., 且不能以 .. 开头"))
+            validate_safe_filename(value)
 
         # 唯一性要按补齐默认值后的完整映射判断
         file_names = {kind: attrs.get(kind) or default for kind, default in DEFAULT_FILE_NAMES.items()}
@@ -60,18 +52,11 @@ class TLSFileNamesSLZ(serializers.Serializer):
 class TLSEnvVarNamesSLZ(serializers.Serializer):
     """证书路径注入的环境变量名, 缺省时使用平台内置的凭证 key"""
 
-    ca = serializers.RegexField(
-        ENV_VAR_NAME_REGEX, required=False, allow_blank=True, validators=[RESERVED_ENV_VAR_VALIDATOR]
-    )
-    cert = serializers.RegexField(
-        ENV_VAR_NAME_REGEX, required=False, allow_blank=True, validators=[RESERVED_ENV_VAR_VALIDATOR]
-    )
-    key = serializers.RegexField(
-        ENV_VAR_NAME_REGEX, required=False, allow_blank=True, validators=[RESERVED_ENV_VAR_VALIDATOR]
-    )
-    mount_dir = serializers.RegexField(
-        ENV_VAR_NAME_REGEX, required=False, allow_blank=True, validators=[RESERVED_ENV_VAR_VALIDATOR]
-    )
+    # 最终会注入应用容器, 与用户自配环境变量共用同一套规范与保留名校验
+    ca = field_env_var_key(required=False, allow_blank=True)
+    cert = field_env_var_key(required=False, allow_blank=True)
+    key = field_env_var_key(required=False, allow_blank=True)
+    mount_dir = field_env_var_key(required=False, allow_blank=True)
 
     def validate(self, attrs: dict) -> dict:
         # 客户端证书与私钥必须成对配置, 单向认证可以只配置 ca

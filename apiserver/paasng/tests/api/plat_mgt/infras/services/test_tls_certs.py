@@ -87,6 +87,7 @@ class TestServiceTLSConfig:
             pytest.param({"file_names": {"ca": "same.pem", "cert": "same.pem"}}, id="file_name_duplicated"),
             pytest.param({"env_var_names": {"cert": "DM_CLIENT_CERT"}}, id="env_var_cert_without_key"),
             pytest.param({"env_var_names": {"ca": "1DM"}}, id="env_var_invalid_name"),
+            pytest.param({"env_var_names": {"ca": "dm_ca"}}, id="env_var_lowercase_name"),
             pytest.param({"env_var_names": {"ca": "DMDB_CERT"}}, id="env_var_conflicts_with_legacy_key"),
             pytest.param(
                 {"env_var_names": {"cert": "DM_SSL_PATH", "key": "DM_KEY", "mount_dir": "DM_SSL_PATH"}},

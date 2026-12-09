@@ -265,11 +265,12 @@ class ConfigVarReservedKeyValidator:
         return value
 
 
-def field_env_var_key():
+def field_env_var_key(required: bool = True, allow_blank: bool = False) -> serializers.RegexField:
     return serializers.RegexField(
         RE_CONFIG_VAR_KEY,
         max_length=1024,
-        required=True,
+        required=required,
+        allow_blank=allow_blank,
         error_messages={"invalid": _("格式错误，只能以大写字母开头，由大写字母、数字与下划线组成。")},
         validators=[
             ConfigVarReservedKeyValidator(

@@ -40,15 +40,19 @@ class PlanUpsertInputSLZ(BasePlanObjSLZ):
     properties = serializers.JSONField(required=False, default=dict)
 
 
-def get_tls_layout(plan: PlanObj) -> dict:
-    """方案对应的 TLS 挂载布局, 添加实例时据此展示证书路径与环境变量名"""
-    if not (service := plan.service) or not service.config.get("tls"):
-        return {}
-    tls_config = TLSConfig.build(service.config, service.name, service.config.get("provider_name"))
-    return tls_config.to_snapshot()
+class TLSConfigMixin(serializers.Serializer):
+    """输出方案对应服务的 TLS 挂载布局, 添加实例时据此展示证书路径与环境变量名"""
+
+    tls_config = serializers.SerializerMethodField(help_text="已补齐默认值的 TLS 挂载配置")
+
+    def get_tls_config(self, plan: PlanObj) -> dict:
+        if not (service := plan.service) or not service.config.get("tls"):
+            return {}
+        tls_config = TLSConfig.build(service.config, service.name, service.config.get("provider_name"))
+        return tls_config.to_snapshot()
 
 
-class PlanWithSvcSLZ(BasePlanObjSLZ):
+class PlanWithSvcSLZ(TLSConfigMixin, BasePlanObjSLZ):
     tenant_id = serializers.CharField(help_text="所属租户")
 
     service_name = serializers.CharField(source="service.name", read_only=True)
@@ -56,7 +60,6 @@ class PlanWithSvcSLZ(BasePlanObjSLZ):
     service_config = serializers.JSONField(source="service.config", default={}, read_only=True)
 
     pre_created_instances = serializers.SerializerMethodField()
-    tls_config = serializers.SerializerMethodField(help_text="已补齐默认值的 TLS 挂载配置")
 
     def get_pre_created_instances(self, plan: PlanObj) -> list:
         # 若非资源池类型的服务, 不返回预创建实例
@@ -65,15 +68,11 @@ class PlanWithSvcSLZ(BasePlanObjSLZ):
             return PreCreatedInstanceOutputSLZ(pre_created_instances, many=True).data
         return []
 
-    def get_tls_config(self, plan: PlanObj) -> dict:
-        return get_tls_layout(plan)
 
-
-class PlanWithPreCreatedInstanceSLZ(BasePlanObjSLZ):
+class PlanWithPreCreatedInstanceSLZ(TLSConfigMixin, BasePlanObjSLZ):
     tenant_id = serializers.CharField(help_text="所属租户")
 
     pre_created_instances = serializers.SerializerMethodField()
-    tls_config = serializers.SerializerMethodField(help_text="已补齐默认值的 TLS 挂载配置")
 
     def get_pre_created_instances(self, plan: PlanObj) -> list:
         # 若非资源池类型的服务, 不返回预创建实例
@@ -81,6 +80,3 @@ class PlanWithPreCreatedInstanceSLZ(BasePlanObjSLZ):
             pre_created_instances = PreCreatedInstance.objects.filter(plan__uuid=plan.uuid)
             return PreCreatedInstanceOutputSLZ(pre_created_instances, many=True).data
         return []
-
-    def get_tls_config(self, plan: PlanObj) -> dict:
-        return get_tls_layout(plan)

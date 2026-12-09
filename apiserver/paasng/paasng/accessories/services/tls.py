@@ -36,7 +36,11 @@ LEGACY_CREDENTIAL_KEYS: dict[str, str] = {"ca": "ca", "cert": "cert", "key": "ce
 
 
 def has_cert_contents(tls: Mapping[str, Any]) -> bool:
-    """实例是否配置了任何证书内容"""
+    """实例是否配置了任何证书内容
+
+    注意与 `_effective_kinds` 的区别: 只有 cert 没有 key 时也算填了证书 (enable_tls 为真),
+    只是不会下发任何文件.
+    """
     return any(tls.get(kind) for kind in CERT_KINDS)
 
 

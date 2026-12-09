@@ -82,27 +82,28 @@ class ResourcePoolProvider(BaseProvider):
 
             tls = cfg.get("tls") or {}
             service = instance.plan.service
-            tls_config = TLSConfig.build(service.config, service.name, service.provider_name)
-
             # 证书内容会在部署时候以 Secret 形式挂载到容器中
-            tls_env_vars = tls_config.build_env_vars(tls) if has_cert_contents(tls) else {}
+            enable_tls = has_cert_contents(tls)
+            instance_config = {
+                "__pk__": str(instance.pk),
+                "is_pre_created": True,
+                "provider_name": service.provider_name,
+                "enable_tls": enable_tls,
+                "recyclable": cfg.get("recyclable", False),
+            }
+
+            tls_env_vars = {}
+            if enable_tls:
+                tls_config = TLSConfig.build(service.config, service.name, service.provider_name)
+                tls_env_vars = tls_config.build_env_vars(tls)
+                # 固化开通时的布局, 服务后续修改 tls_config 不影响已分配实例
+                instance_config["tls_layout"] = tls_config.to_snapshot()
+
             if tls and tls.get("insecure_skip_verify") in [True, "true", "True"]:
                 # 兼容各类 True 的情况
                 creds["insecure_skip_verify"] = "true"
 
-            return InstanceData(
-                credentials=creds,
-                tls_env_vars=tls_env_vars,
-                config={
-                    "__pk__": str(instance.pk),
-                    "is_pre_created": True,
-                    "provider_name": service.provider_name,
-                    "enable_tls": has_cert_contents(tls),
-                    "recyclable": cfg.get("recyclable", False),
-                    # 固化开通时的布局, 服务后续修改 tls_config 不影响已分配实例
-                    "tls_layout": tls_config.to_snapshot(),
-                },
-            )
+            return InstanceData(credentials=creds, tls_env_vars=tls_env_vars, config=instance_config)
 
     def delete(self, instance_data: InstanceData) -> None:
         """如果实例可回收, 则将实例重新放回资源池."""

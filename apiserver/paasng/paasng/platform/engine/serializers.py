@@ -73,9 +73,7 @@ class DeploymentAdvancedOptionsSLZ(serializers.Serializer):
         allow_null=True,
         allow_blank=True,
         max_length=MAX_IMAGE_TAG_LENGTH,
-        error_messages={
-            "max_length": _("镜像 Tag 不能超过 {max_length} 个字符").format(max_length=MAX_IMAGE_TAG_LENGTH),
-        },
+        error_messages={"max_length": _("镜像 Tag 不能超过 {max_length} 个字符")},
     )
     build_id = serializers.CharField(
         help_text="构建产物ID, 提供该ID时将跳过构建", required=False, allow_null=True, allow_blank=True
@@ -99,7 +97,7 @@ class CreateDeploymentSLZ(serializers.Serializer):
         error_messages={
             "max_length": _(
                 "版本名称不能超过 {max_length} 个字符，当前选择的是镜像 Tag 时，请改用更短的 Tag 或从源码构建部署"
-            ).format(max_length=SOURCE_VERSION_NAME_MAX_LENGTH),
+            ),
         },
         help_text="版本名称: 如 Tag Name/Branch Name/trunk/package_name",
     )

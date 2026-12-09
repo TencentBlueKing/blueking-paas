@@ -25,7 +25,7 @@ import django
 django.setup()
 
 import config.urls as root_urls
-from bkpaas_auth.core.exceptions import ResponseError, ServiceError
+from bkpaas_auth.core.exceptions import ResponseError
 from bkpaas_auth.core.token import TokenRequestBackend, UserAccount
 from django.http import HttpRequest, JsonResponse
 from django.test import Client
@@ -97,22 +97,9 @@ class PaasModeTests(unittest.TestCase):
             assert ok_post.json()["username"] == "alice"
 
     def test_expired_token_falls_back_to_anonymous(self) -> None:
-        # APIGW 模式下过期/无效 bk_token 抛 ResponseError，应按未登录处理而非卡在 503。
         with patch.object(TokenRequestBackend, "request_user_account", side_effect=ResponseError("invalid token")):
             client = Client()
             client.cookies["bk_token"] = "expired-token"
 
             assert client.get("/whoami").status_code == HTTPStatus.FOUND
             assert client.get("/api/whoami").status_code == HTTPStatus.UNAUTHORIZED
-
-    def test_upstream_failure_returns_503(self) -> None:
-        for exc in (ServiceError("timeout"), KeyError("data")):
-            with (
-                self.subTest(exc=type(exc).__name__),
-                patch.object(TokenRequestBackend, "request_user_account", side_effect=exc),
-            ):
-                client = Client()
-                client.cookies["bk_token"] = "any-token"
-
-                assert client.get("/whoami").status_code == HTTPStatus.SERVICE_UNAVAILABLE
-                assert client.get("/api/whoami").status_code == HTTPStatus.SERVICE_UNAVAILABLE

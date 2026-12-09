@@ -48,7 +48,7 @@ INSTALLED_APPS = [
 ]
 
 AUTHENTICATION_BACKENDS = [
-    "config.auth.SparkBkAuthBackend",
+    "bkpaas_auth.backends.DjangoAuthUserCompatibleBackend",
 ]
 
 # 使用签名 Cookie 存会话，避免多线程 worker 额外争抢 SQLite 写锁。

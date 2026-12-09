@@ -30,9 +30,12 @@ def is_rel_tls_enabled(rel: EngineAppInstanceRel) -> bool:
     return cfg and cfg.get("provider_name") and cfg.get("enable_tls")
 
 
-def get_tls_config(rel: EngineAppInstanceRel) -> TLSConfig:
-    """获取实例生效的 TLS 挂载配置"""
-    cfg = rel.get_instance().config
+def get_tls_config(rel: EngineAppInstanceRel, instance_config: dict | None = None) -> TLSConfig:
+    """获取实例生效的 TLS 挂载配置
+
+    :param instance_config: 已知的实例 config, 传入可避免重复查询远程实例
+    """
+    cfg = instance_config if instance_config is not None else rel.get_instance().config
     service = rel.get_service()
     return TLSConfig.resolve(cfg, service.name, cfg.get("provider_name"))
 

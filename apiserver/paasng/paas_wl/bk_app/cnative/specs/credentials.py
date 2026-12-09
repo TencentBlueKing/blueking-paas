@@ -65,9 +65,14 @@ class ImageCredentialsManager(_ImageCredentialsManager):
     kres = contextmanager(_kres)
 
 
-def get_tls_certs_from_addons_rel(rel: EngineAppInstanceRel) -> Dict[str, str] | None:
-    """获取增强服务 TLS 证书内容, key 为证书文件名"""
-    cfg = rel.get_instance().config
+def get_tls_certs_from_addons_rel(
+    rel: EngineAppInstanceRel, instance_config: Dict | None = None
+) -> Dict[str, str] | None:
+    """获取增强服务 TLS 证书内容, key 为证书文件名
+
+    :param instance_config: 已知的实例 config, 传入可避免重复查询远程实例
+    """
+    cfg = instance_config if instance_config is not None else rel.get_instance().config
 
     tls = None
     # 预先创建的资源实例 -> 资源池类型，证书数据存在 PreCreatedInstance.config 中
@@ -92,14 +97,16 @@ def deploy_addons_tls_certs(env: ModuleEnvironment):
 
     for rel in list_provisioned_tls_enabled_rels(env):
         svc_inst = rel.get_instance()
+        tls_config = get_tls_config(rel, svc_inst.config)
 
-        tls_certs = get_tls_certs_from_addons_rel(rel)
+        tls_certs = get_tls_certs_from_addons_rel(rel, svc_inst.config)
         if not tls_certs:
             logger.warning("%s, service instance %s cannot generate tls certs, skip...", env_info, svc_inst.uuid)
             continue
 
-        secret_name = get_tls_config(rel).secret_name
         # Q: 为什么不使用 SecretType.TLS 类型？
         # A: 因为 TLS 类型的 Secret 会强制检查 tls.crt, tls.key 是否存在，但是我们如果只使用单向认证，
         # 则只需要也只会提供 ca.crt，此时如果使用 TLS 类型的 Secret 会出错，因此还是使用 Opaque 类型的 Secret 即可
-        secret_kmodel.upsert(Secret(app=env.wl_app, name=secret_name, type=SecretType.OPAQUE, data=tls_certs))
+        secret_kmodel.upsert(
+            Secret(app=env.wl_app, name=tls_config.secret_name, type=SecretType.OPAQUE, data=tls_certs)
+        )

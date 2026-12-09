@@ -21,19 +21,18 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from app_spark_agent import settings
-from app_spark_agent.app_arch.python import build_uvicorn_args
+from app_spark_agent.app_arch.python import build_server_args
+from app_spark_agent.app_arch.stacks import AppStack, resolve_workspace_stack
 from app_spark_agent.app_supervisor.process import ProcessSpec
 from app_spark_agent.app_supervisor.project_env import project_python, project_venv, strip_agent_environ
 from app_spark_agent.app_supervisor.types import APP_PORT_ENV
 
 
-def build_app_spec(workspace: Path, port: int) -> ProcessSpec:
-    """Describe the uvicorn child that serves the workspace application.
-
-    Runs the project's own interpreter, which sync_project_environment has just built.
-    """
+def build_app_spec(workspace: Path, port: int, *, stack: AppStack | None = None) -> ProcessSpec:
+    """Describe the server child that serves the workspace application."""
+    resolved = resolve_workspace_stack(workspace) if stack is None else stack
     return ProcessSpec(
-        argv=(str(project_python(workspace)), *build_uvicorn_args(port)),
+        argv=(str(project_python(workspace)), *build_server_args(port, stack=resolved)),
         cwd=workspace,
         env=build_child_environ(workspace, port),
         log_path=Path(settings.APP_LOG_PATH),

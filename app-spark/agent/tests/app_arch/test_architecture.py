@@ -1,4 +1,4 @@
-"""Developer Center manifest rendering and the AppArchitecture entry point."""
+"""Developer Center manifest rendering, stack detection, and the AppArchitecture entry point."""
 
 import shlex
 from pathlib import Path
@@ -16,15 +16,43 @@ from app_spark_agent.app_arch.python import (
     PYTHON_VERSION_FILENAME,
     build_proc_command,
 )
+from app_spark_agent.app_arch.stacks import AppStack, resolve_workspace_stack
 from app_spark_agent.app_supervisor.app_spec import build_app_spec
 
 
 def test_app_desc_contains_the_canonical_command_and_service_port(tmp_path: Path) -> None:
-    spec = build_app_spec(tmp_path, DEPLOY_PORT)
-
-    assert build_proc_command(DEPLOY_PORT) == shlex.join(("python", *spec.argv[1:]))
+    django_command = build_proc_command(DEPLOY_PORT, stack=AppStack.DJANGO)
+    assert shlex.split(django_command) == [
+        "sh",
+        "-c",
+        (
+            "python manage.py migrate --noinput && "
+            "exec python -m gunicorn config.wsgi:application --bind 0.0.0.0:5000 "
+            "--workers 1 --threads 4 --access-logfile - --error-logfile -"
+        ),
+    ]
     assert (
-        render_app_desc()
+        render_app_desc(stack=AppStack.DJANGO)
+        == f"""specVersion: 3
+module:
+  language: Python
+  spec:
+    processes:
+      - name: web
+        procCommand: {django_command}
+        services:
+          - name: web
+            exposedType:
+              name: bk/http
+            targetPort: 5000
+            port: 80
+"""
+    )
+
+    fastapi_spec = build_app_spec(tmp_path, DEPLOY_PORT, stack=AppStack.FASTAPI)
+    assert build_proc_command(DEPLOY_PORT, stack=AppStack.FASTAPI) == shlex.join(("python", *fastapi_spec.argv[1:]))
+    assert (
+        render_app_desc(stack=AppStack.FASTAPI)
         == """specVersion: 3
 module:
   language: Python
@@ -42,6 +70,38 @@ module:
     )
 
 
+def test_resolve_workspace_stack_handles_new_explicit_and_legacy_workspaces(tmp_path: Path) -> None:
+    # Empty workspace defaults to Django.
+    assert resolve_workspace_stack(tmp_path) is AppStack.DJANGO
+
+    # Missing pyproject.toml still checks entry files before defaulting.
+    (tmp_path / "main.py").write_text("app = None\n")
+    assert resolve_workspace_stack(tmp_path) is AppStack.FASTAPI
+    (tmp_path / "main.py").unlink()
+
+    # Legacy FastAPI workspace without [tool.app-spark] stays FastAPI even if django is added
+    # without a manage.py skeleton.
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "legacy"\ndependencies = ["fastapi>=0.143.0", "django>=6.0.8"]\n'
+    )
+    assert resolve_workspace_stack(tmp_path) is AppStack.FASTAPI
+
+    # Explicit [tool.app-spark] marker wins even if both frameworks appear in dependencies.
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "hybrid"\ndependencies = ["fastapi>=0.143.0", "django>=6.0.8"]\n'
+        '[tool.app-spark]\ntemplate = "django"\n'
+    )
+    assert resolve_workspace_stack(tmp_path) is AppStack.DJANGO
+
+    # Fallback to entry-file markers when pyproject.toml is malformed or names neither framework.
+    (tmp_path / "pyproject.toml").write_text("not valid toml = [\n")
+    (tmp_path / "main.py").write_text("app = None\n")
+    assert resolve_workspace_stack(tmp_path) is AppStack.FASTAPI
+
+    (tmp_path / "manage.py").write_text("# django\n")
+    assert resolve_workspace_stack(tmp_path) is AppStack.DJANGO
+
+
 def test_sync_creates_repairs_and_then_leaves_architecture_files_alone(tmp_path: Path) -> None:
     architecture = AppArchitecture(tmp_path)
 
@@ -50,7 +110,7 @@ def test_sync_creates_repairs_and_then_leaves_architecture_files_alone(tmp_path:
     assert created.status is FileSyncStatus.SYNCED
     assert created.files == SYNC_FILENAMES
     assert created.changed == SYNC_FILENAMES
-    assert (tmp_path / APP_DESC_FILENAME).read_text() == render_app_desc()
+    assert (tmp_path / APP_DESC_FILENAME).read_text() == render_app_desc(stack=AppStack.DJANGO)
     assert (tmp_path / PYTHON_VERSION_FILENAME).read_text() == f"{PYTHON_VERSION}\n"
 
     (tmp_path / APP_DESC_FILENAME).write_text("stale\n")
@@ -59,7 +119,7 @@ def test_sync_creates_repairs_and_then_leaves_architecture_files_alone(tmp_path:
 
     assert repaired.status is FileSyncStatus.SYNCED
     assert repaired.changed == SYNC_FILENAMES
-    assert (tmp_path / APP_DESC_FILENAME).read_text() == render_app_desc()
+    assert (tmp_path / APP_DESC_FILENAME).read_text() == render_app_desc(stack=AppStack.DJANGO)
     before = {name: (tmp_path / name).stat().st_mtime_ns for name in SYNC_FILENAMES}
 
     unchanged = architecture.sync()
@@ -67,6 +127,16 @@ def test_sync_creates_repairs_and_then_leaves_architecture_files_alone(tmp_path:
     assert unchanged.status is FileSyncStatus.UNCHANGED
     assert unchanged.changed == ()
     assert {name: (tmp_path / name).stat().st_mtime_ns for name in SYNC_FILENAMES} == before
+
+
+def test_sync_preserves_legacy_fastapi_app_desc(tmp_path: Path) -> None:
+    """Syncing a legacy FastAPI workspace must keep its main:app command instead of switching to Django."""
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "old"\ndependencies = ["fastapi>=0.143.0"]\n')
+
+    result = AppArchitecture(tmp_path).sync()
+
+    assert result.status is FileSyncStatus.SYNCED
+    assert (tmp_path / APP_DESC_FILENAME).read_text() == render_app_desc(stack=AppStack.FASTAPI)
 
 
 def test_init_on_an_existing_project_keeps_it_but_repairs_platform_configuration(tmp_path: Path) -> None:
@@ -82,7 +152,8 @@ def test_init_on_an_existing_project_keeps_it_but_repairs_platform_configuration
     )
     assert (tmp_path / "pyproject.toml").read_text() == "# the user's own\n"
     assert not (tmp_path / "uv.lock").exists()
-    assert (tmp_path / APP_DESC_FILENAME).read_text() == render_app_desc()
+    assert not (tmp_path / "manage.py").exists()
+    assert (tmp_path / APP_DESC_FILENAME).read_text() == render_app_desc(stack=AppStack.DJANGO)
 
     assert architecture.init_project("todo-board") == FileSyncResult(
         status=FileSyncStatus.UNCHANGED,

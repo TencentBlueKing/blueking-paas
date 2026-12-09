@@ -12,9 +12,9 @@ apigateway:
 
 # 更新了 resource.yaml 后必须修改 title
 release:
-  version: 1.4.18
-  title: "Grant AppSpark the APIs to interrupt deployments and take apps offline."
-  comment: "Grant bk-app-spark sys_interrupt_deployment, sys_module_offline and sys_get_offline_result; document the error codes of sys_module_offline."
+  version: 1.4.19
+  title: "Add patch_bk_plugin_profile for AIDEV."
+  comment: "Add a system API for AIDEV to partially update a bk_plugin's profile (introduction, contact, tag and distributors) with AIDEV-only permission."
 
 stages:
   - name: "prod"
@@ -147,6 +147,7 @@ grant_permissions:
       - "uni_apps_query_by_username"
       - "granted_ai_agent_distributors"
       - "delete_ai_agent_distributors"
+      - "patch_bk_plugin_profile"
       - "sys_module_offline"
       - "sys_get_offline_result"
       - "sys_get_repo_branches"

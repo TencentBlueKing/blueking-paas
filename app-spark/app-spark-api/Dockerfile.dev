@@ -25,8 +25,8 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY agent/app_spark_agent ./app_spark_agent
 RUN uv sync --frozen --no-dev
 
-# 预热 init_project 用的依赖缓存。每个生成项目仍会自建 .venv，所以模板自己的 .venv 装完就删掉。
-COPY agent/app-template/pyproject.toml agent/app-template/uv.lock ./app-template/
+# 预热 init_project 用的依赖缓存并带上完整骨架模板。每个生成项目仍会自建 .venv，所以模板自己的 .venv 装完就删掉。
+COPY agent/app-template ./app-template/
 RUN uv sync --frozen --no-dev --project app-template \
     && rm -rf app-template/.venv
 

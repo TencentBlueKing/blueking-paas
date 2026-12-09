@@ -428,6 +428,29 @@ def test_file_tools_cannot_see_sibling_state_dir(
         assert "outside" in read_file_result(agent, outside)
 
 
+async def test_agent_instructions_switch_dynamically_for_restored_legacy_fastapi_workspace(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """The same Agent instance picks Django for empty workspaces and FastAPI after restoring legacy code."""
+    monkeypatch.setattr(settings, "MODEL_API_KEY", "not-used-by-this-test")
+    seen_instructions: list[str] = []
+
+    async def capture(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        seen_instructions.append(info.instructions or "")
+        yield "ok"
+
+    agent = create_agent(tmp_path)
+    model = FunctionModel(stream_function=capture)
+
+    await agent.run("turn 1", model=model)
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "old"\ndependencies = ["fastapi>=0.143.0"]\n')
+    await agent.run("turn 2", model=model)
+
+    assert "config.wsgi:application" in seen_instructions[0]
+    assert "main:app" in seen_instructions[1]
+
+
 def test_create_agent_rejects_file_workspace(tmp_path: Path) -> None:
     path = tmp_path / "file"
     path.write_text("content")

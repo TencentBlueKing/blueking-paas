@@ -36,7 +36,12 @@ import pytest
 
 from app_spark_agent import settings
 from app_spark_agent.app_arch.python import PYTHON_VERSION
-from app_spark_agent.app_supervisor import AppLaunchFailed, sync_project_environment, uv_environ
+from app_spark_agent.app_supervisor import (
+    AppLaunchFailed,
+    run_pre_start_command,
+    sync_project_environment,
+    uv_environ,
+)
 from app_spark_agent.app_supervisor import project_env as project_env_mod
 
 TEMPLATE = Path(__file__).parents[1] / "app-template"
@@ -56,11 +61,11 @@ class TestTemplate:
         assert promised is not None
         assert {name.strip() for name in promised.group(1).split(",")} == dependency_names(TEMPLATE / "pyproject.toml")
 
-    def test_uvicorn_is_pinned_to_one_version(self) -> None:
-        """启动命令是平台拼的，uvicorn 的命令行在不同版本间会变，所以只认一个版本。"""
+    def test_gunicorn_is_pinned_to_one_version(self) -> None:
+        """启动命令是平台拼的，gunicorn 的命令行在不同版本间会变，所以只认一个版本。"""
         dependencies = tomllib.loads((TEMPLATE / "pyproject.toml").read_text())["project"]["dependencies"]
 
-        assert [dep for dep in dependencies if dep.startswith("uvicorn")] == ["uvicorn==0.54.0"]
+        assert [dep for dep in dependencies if dep.startswith("gunicorn")] == ["gunicorn==27.0.1"]
 
     def test_python_version_matches_the_project_template(self) -> None:
         project = tomllib.loads((TEMPLATE / "pyproject.toml").read_text())["project"]
@@ -251,3 +256,31 @@ class TestSyncProjectEnvironment:
         install_fake_uv(monkeypatch, tmp_path, "echo ok")
 
         await sync_project_environment(workspace, tmp_path / "missing-dir" / "app.log")
+
+
+class TestRunPreStartCommand:
+    async def test_runs_pre_start_command_in_project_env_and_surfaces_failures(self, tmp_path: Path) -> None:
+        workspace = tmp_path / "workspace"
+        python = workspace / ".venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        python.chmod(0o755)
+        log = tmp_path / "app.log"
+
+        # Succeeds and appends stdout to the shared app log.
+        await run_pre_start_command(
+            workspace,
+            ("-c", 'import os; print("migrated", os.environ["TEST_FLAG"])'),
+            log,
+            env={**os.environ, "TEST_FLAG": "yes"},
+        )
+        assert "migrated yes" in log.read_text()
+
+        # Non-zero exit raises AppLaunchFailed with the output tail.
+        with pytest.raises(AppLaunchFailed, match=r"exited with 3\):\nbad migration$"):
+            await run_pre_start_command(
+                workspace,
+                ("-c", 'import sys; print("bad migration"); sys.exit(3)'),
+                log,
+                env=dict(os.environ),
+            )

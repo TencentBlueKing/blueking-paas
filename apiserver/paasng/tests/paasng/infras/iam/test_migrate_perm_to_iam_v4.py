@@ -16,6 +16,7 @@
 # to the current version of the project delivered to anyone in the future.
 
 import json
+from http import HTTPStatus
 from io import StringIO
 from pathlib import Path
 from typing import Dict, List
@@ -28,7 +29,7 @@ from django.core.management.base import CommandError
 from paasng.infras.iam import utils
 from paasng.infras.iam.base.dto import UserGroup
 from paasng.infras.iam.constants import APP_DEFAULT_ROLES
-from paasng.infras.iam.exceptions import BKIAMApiError
+from paasng.infras.iam.exceptions import BKIAMApiHTTPError
 from paasng.infras.iam.members.models import ApplicationGradeManager, ApplicationUserGroup
 from paasng.platform.applications.constants import ApplicationRole
 from paasng.platform.applications.models import Application
@@ -53,6 +54,14 @@ V3_MEMBERS = {
     ApplicationRole.DEVELOPER: ["dev1", "dev2"],
     ApplicationRole.OPERATOR: ["ops1"],
 }
+
+
+def _missing_members_error(usernames: List[str]) -> BKIAMApiHTTPError:
+    """V4 对不存在的用户返回 400 INVALID_REQUEST，并整批拒绝"""
+    return BKIAMApiHTTPError(
+        f"request bkiam api failed, detail: INVALID_REQUEST: some users or departments not found {usernames}",
+        status_code=HTTPStatus.BAD_REQUEST,
+    )
 
 
 def _create_app_with_v3_perm(settings) -> Application:
@@ -288,10 +297,8 @@ class TestMemberFailureTolerance:
         """批量加成员失败时逐人重试，把影响收敛到单个失效账号"""
 
         def add_members(group_id, usernames, expired_after_days, operator=None):
-            if len(usernames) > 1:
-                raise BKIAMApiError("batch add failed")
-            if usernames[0] == "dev2":
-                raise BKIAMApiError("user not found")
+            if "dev2" in usernames:
+                raise _missing_members_error(["dev2"])
 
         v4_backend.add_user_group_members.side_effect = add_members
 
@@ -307,6 +314,18 @@ class TestMemberFailureTolerance:
 
         # 单个成员失败不影响本地 ID 改写
         assert ApplicationGradeManager.objects.get(app_code=bk_app_with_v3_perm.code).grade_manager_id == V4_SPACE_ID
+
+    def test_other_bad_request_aborts_without_one_by_one_retry(self, migrate, bk_app_with_v3_perm, v4_backend):
+        """非账号缺失导致的 400 视为系统性错误，不逐人重试，避免全部成员被记为失败却把应用记为成功"""
+        v4_backend.add_user_group_members.side_effect = BKIAMApiHTTPError(
+            "INVALID_REQUEST: invalid members", status_code=HTTPStatus.BAD_REQUEST
+        )
+
+        with pytest.raises(CommandError, match="迁移失败"):
+            migrate()
+
+        assert v4_backend.add_user_group_members.call_count == 1
+        assert ApplicationGradeManager.objects.get(app_code=bk_app_with_v3_perm.code).grade_manager_id == V3_SPACE_ID
 
 
 @pytest.mark.usefixtures("_mock_backends")
@@ -341,3 +360,126 @@ class TestVerifyOnly:
             migrate("--verify-only")
 
         assert "没有迁移记录" in migrate.output
+
+    def test_unmigrated_snapshot_record_is_not_treated_as_migrated(self, migrate, bk_app_with_v3_perm, v4_backend):
+        """只写入了 V3 预快照但尚未完成迁移（v4_id 为 None）的应用，对账时须按无迁移记录报错"""
+        migrate.mapping_file.write_text(
+            json.dumps(
+                [
+                    {
+                        "app_code": bk_app_with_v3_perm.code,
+                        "grade_manager": {"v3_id": V3_SPACE_ID, "v4_id": None},
+                        "user_groups": [],
+                    }
+                ]
+            )
+        )
+
+        with pytest.raises(CommandError, match="无迁移记录"):
+            migrate("--verify-only")
+
+        v4_backend.fetch_management_space_members.assert_not_called()
+
+
+@pytest.mark.usefixtures("_mock_backends")
+class TestMappingSnapshotAndCrashRecovery:
+    def test_snapshots_before_v4_writes_and_recovers_after_midway_interrupt(
+        self, migrate, settings, bk_app_with_v3_perm, v3_backend, v4_backend
+    ):
+        """发起任何 V4 写操作前先落盘 V3 快照；中途异常中断后重跑仍能取回原始 V3 ID"""
+        second_app = _create_app_with_v3_perm(settings)
+        apps = sorted([bk_app_with_v3_perm.code, second_app.code])
+        first_code, second_code = apps[0], apps[1]
+
+        snapshot_observed_before_write = False
+
+        def create_space(app_code, app_name, bk_space_id=None, init_members=None):
+            nonlocal snapshot_observed_before_write
+            if app_code == first_code:
+                # 第一次调 V4 写接口时，磁盘上必须已经有全部待迁移应用的 V3 ID 快照
+                disk_records = {item["app_code"]: item for item in migrate.read_json("mapping.json")}
+                assert set(disk_records) == {first_code, second_code}
+                assert disk_records[first_code]["grade_manager"] == {"v3_id": V3_SPACE_ID, "v4_id": None}
+                assert disk_records[second_code]["grade_manager"] == {"v3_id": V3_SPACE_ID, "v4_id": None}
+                snapshot_observed_before_write = True
+                return V4_SPACE_ID
+            raise KeyboardInterrupt("simulated interrupt")
+
+        v4_backend.create_management_space.side_effect = create_space
+
+        with pytest.raises(KeyboardInterrupt):
+            migrate("--apps", first_code, second_code)
+
+        assert snapshot_observed_before_write is True
+        # 第一个应用本地 ID 已改写为 V4，且 finally 已将其 v4_id 刷盘；第二个应用仍保留预快照的 v3_id
+        assert ApplicationGradeManager.objects.get(app_code=first_code).grade_manager_id == V4_SPACE_ID
+        disk_records = {item["app_code"]: item for item in migrate.read_json("mapping.json")}
+        assert disk_records[first_code]["grade_manager"] == {"v3_id": V3_SPACE_ID, "v4_id": V4_SPACE_ID}
+        assert disk_records[second_code]["grade_manager"] == {"v3_id": V3_SPACE_ID, "v4_id": None}
+
+        # 恢复正常后重跑：两个应用都必须从映射文件读取 V3_SPACE_ID，绝不能拿本地表的 V4_SPACE_ID 查 V3
+        v3_backend.reset_mock()
+        v4_backend.create_management_space.side_effect = None
+        v4_backend.create_management_space.return_value = V4_SPACE_ID
+
+        migrate("--apps", first_code, second_code)
+
+        assert [call.args[0] for call in v3_backend.fetch_management_space_members.call_args_list] == [
+            V3_SPACE_ID,
+            V3_SPACE_ID,
+        ]
+
+
+@pytest.mark.usefixtures("_mock_backends")
+class TestManagerFallback:
+    def test_writes_all_v3_managers_in_one_call(self, migrate, bk_app_with_v3_perm, v3_backend, v4_backend):
+        """V4 不校验空间管理员，V3 管理员（含离职账号）一次性写入，不做逐人降级"""
+        v3_backend.fetch_management_space_members.return_value = ["admin_left", "admin_ok"]
+
+        migrate()
+
+        v4_backend.create_management_space.assert_called_once()
+        assert v4_backend.create_management_space.call_args.kwargs["init_members"] == ["admin_left", "admin_ok"]
+        v4_backend.add_management_space_members.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("cli_args", "expected_managers"),
+        [
+            # 创建者可用：回退为创建者
+            ((), ["creator_user"]),
+            # 创建者被排除：回退为 --fallback-manager
+            (("--exclude-users", "creator_user", "--fallback-manager", "paas_fallback"), ["paas_fallback"]),
+        ],
+    )
+    def test_falls_back_when_no_v3_managers(
+        self, migrate, bk_app_with_v3_perm, v3_backend, v4_backend, cli_args, expected_managers
+    ):
+        """V3 无可用分级管理员时，按 创建者 -> --fallback-manager 顺序回退"""
+        v3_backend.fetch_management_space_members.return_value = []
+
+        with mock.patch(f"{COMMAND_MODULE}.get_username_by_bkpaas_user_id", return_value="creator_user"):
+            migrate(*cli_args)
+
+        assert v4_backend.create_management_space.call_args.kwargs["init_members"] == expected_managers
+        record = migrate.read_json("migrate_iam_v4_success_records.json")[0]
+        assert record["managers"] == expected_managers
+
+    def test_fails_when_no_manager_candidate_and_no_fallback_manager(
+        self, migrate, bk_app_with_v3_perm, v3_backend, v4_backend
+    ):
+        """V3 无可用分级管理员、创建者不可用且未传 --fallback-manager 时，迁移报错且不发起任何 V4 写请求"""
+        v3_backend.fetch_management_space_members.return_value = []
+
+        with (
+            mock.patch(f"{COMMAND_MODULE}.get_username_by_bkpaas_user_id", return_value="creator_left"),
+            pytest.raises(CommandError, match="迁移失败"),
+        ):
+            migrate("--exclude-users", "creator_left")
+
+        v4_backend.create_management_space.assert_not_called()
+        failed = migrate.read_json("migrate_iam_v4_failed_records.json")
+        assert "--fallback-manager" in failed[0]["exception"]
+
+    def test_rejects_excluded_fallback_manager(self, migrate, bk_app_with_v3_perm):
+        with pytest.raises(CommandError, match="--fallback-manager"):
+            migrate("--exclude-users", "user_x", "--fallback-manager", "user_x")

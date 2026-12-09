@@ -6,9 +6,10 @@
 #
 #     http://opensource.org/licenses/MIT
 #
-# Unless required by applicable law or agreed to in writing, the License is distributed on an
-# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
-# License for the specific language governing permissions and limitations under the License.
+# Unless required by applicable law or agreed to in writing, software distributed under
+# the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+# either express or implied. See the License for the specific language governing permissions and
+# limitations under the License.
 #
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
@@ -68,6 +69,9 @@ def sync_text_files(workspace: Path, rendered: Mapping[str, str]) -> FileSyncRes
         try:
             if path.is_file() and path.read_bytes() == payload:
                 continue
+
+            # Template files may live under subdirectories such as config/settings.py.
+            path.parent.mkdir(parents=True, exist_ok=True)
             write_atomic(path, payload)
         except OSError as exc:
             return FileSyncResult(

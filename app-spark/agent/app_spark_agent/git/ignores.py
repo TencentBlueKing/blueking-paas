@@ -47,13 +47,17 @@ GITIGNORE_LANGUAGES: tuple[GitignoreLanguage, ...] = (
     GitignoreLanguage("node", "Node.gitignore"),
 )
 
-# OS / editor noise the language templates do not cover. Same intent as the old hand list.
+# OS / editor noise and runtime artifacts the language templates do not cover.
 # .app-spark/ is where the Runtime downloads user attachments: never project history, never
-# part of a published package.
+# part of a published package. /staticfiles/ is collectstatic output; db.sqlite3-wal and
+# db.sqlite3-shm are SQLite sidecar files (temporary while preview/default DB uses SQLite).
 PLATFORM_EXTRAS: tuple[str, ...] = (
     ".DS_Store",
     "Thumbs.db",
     "/.app-spark/",
+    "db.sqlite3-wal",
+    "db.sqlite3-shm",
+    "/staticfiles/",
 )
 
 # Templates treat env files as secrets. This platform's restore contract keeps them: a

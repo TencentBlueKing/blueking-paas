@@ -30,8 +30,6 @@ from paas_wl.infras.cluster.models import Cluster
 from paasng.accessories.servicehub.constants import Category
 from paasng.accessories.servicehub.manager import ServiceObjNotFound
 from paasng.accessories.services.models import Plan, Service, ServiceCategory
-
-# 添加以下导入
 from paasng.bk_plugins.bk_plugins.models import BkPluginDistributor
 from paasng.core.tenant.user import DEFAULT_TENANT_ID
 from paasng.plat_admin.system.applications import (
@@ -382,6 +380,48 @@ def fake_good_client():
     fake_client.revoke_permissions.return_value = empty_payload
     fake_client.update_gateway_status.return_value = empty_payload
     return fake_client
+
+
+class TestSysBkPluginProfileUpdate:
+    """测试应用态接口特有的行为"""
+
+    @pytest.fixture
+    def ai_plugin_app(self, bk_plugin_app):
+        """AIDEV 可管理的 AI Agent 插件应用"""
+        bk_plugin_app.is_ai_agent_app = True
+        bk_plugin_app.save(update_fields=["is_ai_agent_app"])
+        return bk_plugin_app
+
+    def _url(self, code: str) -> str:
+        return reverse("sys.api.bk_plugins.profile.update", kwargs={"code": code})
+
+    def test_patch_updates_profile(self, ai_plugin_app, sys_aidev_api_client):
+        """AIDEV 更新档案字段, 正常生效"""
+        resp = sys_aidev_api_client.patch(
+            self._url(ai_plugin_app.code), data={"introduction": "new intro"}, format="json"
+        )
+
+        assert resp.status_code == 200
+        profile = ai_plugin_app.bk_plugin_profile
+        profile.refresh_from_db()
+        assert profile.introduction == "new intro"
+
+    def test_non_aidev_client_denied(self, ai_plugin_app, sys_api_client):
+        """持有 MANAGE_APPLICATIONS 的 BASIC_MAINTAINER 也被拒"""
+        resp = sys_api_client.patch(self._url(ai_plugin_app.code), data={"introduction": "x"}, format="json")
+        assert resp.status_code == 403
+
+    def test_non_ai_agent_app_rejected(self, bk_app, sys_aidev_api_client):
+        """AIDEV 不能操作非 AI Agent 插件应用"""
+        resp = sys_aidev_api_client.patch(self._url(bk_app.code), data={"introduction": "x"}, format="json")
+        assert resp.status_code == 403
+
+    def test_ai_agent_non_plugin_app_rejected(self, bk_app, sys_aidev_api_client):
+        """AI Agent 但非插件没有插件档案"""
+        bk_app.is_ai_agent_app = True
+        bk_app.save(update_fields=["is_ai_agent_app"])
+        resp = sys_aidev_api_client.patch(self._url(bk_app.code), data={"introduction": "x"}, format="json")
+        assert resp.status_code == 400
 
 
 class TestSysBkPluginAIGrantedDistributors:

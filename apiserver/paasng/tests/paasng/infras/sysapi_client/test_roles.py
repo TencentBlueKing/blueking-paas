@@ -51,6 +51,22 @@ class TestClientPermChecker:
         assert perm_checker.role_can_do(ClientRole.NOBODY, ClientAction.MANAGE_CLOUD_API) is False
 
     @pytest.mark.parametrize(
+        ("role", "expected"),
+        [
+            (ClientRole.NOBODY, False),
+            (ClientRole.BASIC_READER, False),
+            (ClientRole.LIGHT_APP_MAINTAINER, False),
+            (ClientRole.BASIC_MAINTAINER, False),
+            (ClientRole.LESSCODE, False),
+            (ClientRole.APP_SPARK, False),
+            (ClientRole.AIDEV, True),
+        ],
+    )
+    def test_manage_plugin_profile_perms(self, role: ClientRole, expected: bool):
+        """编辑插件档案 (简介, 联系人, 分类, 使用方), 只给 AIDEV 使用"""
+        assert ClientPermChecker().role_can_do(role, ClientAction.MANAGE_PLUGIN_PROFILE) is expected
+
+    @pytest.mark.parametrize(
         ("action", "expected"),
         [
             (ClientAction.UPLOAD_SOURCE_PACKAGE, True),

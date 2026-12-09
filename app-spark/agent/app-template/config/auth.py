@@ -27,7 +27,7 @@ AUTHENTICATION_REQUIRED_DETAIL = "请先登录蓝鲸账号后再访问。"
 class _RequestBackendProxy:
     """透传 bkpaas_auth 的 request_backend，仅在验票服务异常或响应畸形时向当前请求打标。"""
 
-    def __init__(self, inner: Any, request: HttpRequest) -> None:
+    def __init__(self, inner: Any, request: HttpRequest | None) -> None:
         self._inner = inner
         self._request = request
 
@@ -40,7 +40,8 @@ class _RequestBackendProxy:
         except (ServiceError, KeyError, ValueError) as exc:
             # 仅窄化捕获验票阶段的网络/响应解析异常，不记录原始 credentials 避免凭据泄露。
             logger.warning("BlueKing login service unavailable during authentication: %s", type(exc).__name__)
-            setattr(self._request, AUTH_SERVICE_ERROR_ATTR, True)
+            if self._request is not None:
+                setattr(self._request, AUTH_SERVICE_ERROR_ATTR, True)
             if isinstance(exc, ServiceError):
                 raise
             raise ServiceError("malformed login service response") from exc
@@ -49,7 +50,9 @@ class _RequestBackendProxy:
 class SparkBkAuthBackend(DjangoAuthUserCompatibleBackend):
     """区分无效凭据与上游登录服务故障，避免登录服务不可用时陷入 302 重定向死循环。"""
 
-    def authenticate(self, request: HttpRequest, auth_credentials: dict[str, Any] | None = None, **kwargs: Any) -> Any:
+    def authenticate(
+        self, request: HttpRequest | None, auth_credentials: dict[str, Any] | None = None, **kwargs: Any
+    ) -> Any:
         if not auth_credentials:
             return None
 
@@ -59,18 +62,14 @@ class SparkBkAuthBackend(DjangoAuthUserCompatibleBackend):
         raw_backend = self.request_backend
         self.request_backend = _RequestBackendProxy(raw_backend, request)
         try:
-            return super().authenticate(request, auth_credentials)
+            return super().authenticate(request, auth_credentials)  # type: ignore[arg-type]
         except ImproperlyConfigured:
             logger.exception("BlueKing authentication configuration error")
-            setattr(request, AUTH_SERVICE_ERROR_ATTR, True)
+            if request is not None:
+                setattr(request, AUTH_SERVICE_ERROR_ATTR, True)
             return None
         finally:
             self.request_backend = raw_backend
-
-
-def _is_api_request(request: HttpRequest) -> bool:
-    """约定 JSON/AJAX 接口统一挂在 /api/ 路径下，未登录时返回 401 JSON 而非 302 跳转。"""
-    return request.path.startswith("/api/")
 
 
 class PreviewUserMiddleware:
@@ -100,9 +99,11 @@ class BkLoginRequiredMiddleware(LoginRequiredMiddleware):
     redirect_field_name = "c_url"
 
     def handle_no_permission(self, request: HttpRequest, view_func: Any) -> HttpResponse:
-        login_url = getattr(settings, "LOGIN_URL", "").strip()
+        # 约定 JSON/AJAX 接口统一挂在 /api/ 路径下，未登录或上游故障时返回 JSON 而非重定向/纯文本。
+        is_api = request.path.startswith("/api/")
+        login_url = (getattr(settings, "LOGIN_URL", None) or "").strip()
         if getattr(request, AUTH_SERVICE_ERROR_ATTR, False) or not login_url:
-            if _is_api_request(request):
+            if is_api:
                 return JsonResponse(
                     {"code": AUTH_SERVICE_UNAVAILABLE_CODE, "detail": AUTH_SERVICE_UNAVAILABLE_DETAIL},
                     status=HTTPStatus.SERVICE_UNAVAILABLE,
@@ -115,7 +116,7 @@ class BkLoginRequiredMiddleware(LoginRequiredMiddleware):
 
         # 依赖 settings.USE_X_FORWARDED_HOST=True 与 SECURE_PROXY_SSL_HEADER 还原 Ingress 转发前的原始回调地址。
         response = redirect_to_login(request.build_absolute_uri(), login_url, self.redirect_field_name)
-        if _is_api_request(request):
+        if is_api:
             return JsonResponse(
                 {
                     "code": AUTHENTICATION_REQUIRED_CODE,

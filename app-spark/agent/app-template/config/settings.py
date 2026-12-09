@@ -57,8 +57,7 @@ SESSION_COOKIE_HTTPONLY = True
 
 # 蓝鲸统一登录配置：直接复用开发者中心注入的环境变量，无需单独配置。
 # bkpaas_auth 验票时固定读取 BKAUTH_TOKEN_APP_CODE / BKAUTH_TOKEN_SECRET_KEY，直接绑定平台注入的应用凭据。
-BK_LOGIN_URL = os.environ.get("BKPAAS_LOGIN_URL") or os.environ.get("BK_LOGIN_URL", "")
-LOGIN_URL = BK_LOGIN_URL
+LOGIN_URL = os.environ.get("BKPAAS_LOGIN_URL") or os.environ.get("BK_LOGIN_URL", "")
 BKAUTH_TOKEN_APP_CODE = os.environ.get("BKPAAS_APP_ID", "")
 BKAUTH_TOKEN_SECRET_KEY = os.environ.get("BKPAAS_APP_SECRET", "")
 
@@ -77,7 +76,7 @@ BKAUTH_ENABLE_MULTI_TENANT_MODE = (
 # - bk_token 优先由 BK_API_URL_TMPL 拼出 bk-login 网关地址（多租户模式必需），无模板时回退 /api/v3/is_login/。
 if BKAUTH_BACKEND_TYPE == "bk_ticket":
     BKAUTH_USER_INFO_APIGW_URL = ""
-    BKAUTH_USER_COOKIE_VERIFY_URL = f"{BK_LOGIN_URL.rstrip('/')}/user/get_info/" if BK_LOGIN_URL else ""
+    BKAUTH_USER_COOKIE_VERIFY_URL = f"{LOGIN_URL.rstrip('/')}/user/get_info/" if LOGIN_URL else ""
 else:
     _api_url_tmpl = os.environ.get("BK_API_URL_TMPL", "")
     BKAUTH_USER_INFO_APIGW_URL = (
@@ -85,7 +84,7 @@ else:
         if "{api_name}" in _api_url_tmpl
         else ""
     )
-    BKAUTH_USER_COOKIE_VERIFY_URL = f"{BK_LOGIN_URL.rstrip('/')}/api/v3/is_login/" if BK_LOGIN_URL else ""
+    BKAUTH_USER_COOKIE_VERIFY_URL = f"{LOGIN_URL.rstrip('/')}/api/v3/is_login/" if LOGIN_URL else ""
 
 # PaaS 部署环境（设置了 BKPAAS_ENVIRONMENT）强制蓝鲸登录校验并开启点击劫持防护；
 # 沙箱预览环境注入本地预览用户，且省略 XFrameOptionsMiddleware 以便平台 UI 通过跨源 iframe 嵌入预览。

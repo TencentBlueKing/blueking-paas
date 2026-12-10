@@ -26,7 +26,8 @@ from paasng.accessories.services.models import Plan, Service, ServiceCategory
 from paasng.core.tenant.user import DEFAULT_TENANT_ID
 from paasng.misc.audit.constants import OperationEnum, OperationTarget
 from paasng.misc.audit.models import AdminOperationRecord
-from paasng.plat_mgt.infras.services.views.plans import MASKED_CONTENT, _to_audit_data
+from paasng.plat_mgt.infras.services.views.plans import _to_audit_data
+from paasng.utils.masked_curlify import MASKED_CONTENT
 
 pytestmark = pytest.mark.django_db
 

@@ -32,30 +32,37 @@ from paasng.infras.accounts.permissions.constants import PlatMgtAction
 from paasng.infras.accounts.permissions.plat_mgt import plat_mgt_perm_class
 from paasng.misc.audit.constants import OperationEnum, OperationTarget
 from paasng.misc.audit.service import DataDetail, add_plat_mgt_audit_record
+from paasng.plat_mgt.infras.services.constants import (
+    PLAN_CONFIG_NESTED_SENSITIVE_KEYS,
+    PLAN_CONFIG_SENSITIVE_KEY_KEYWORDS,
+)
 from paasng.plat_mgt.infras.services.serializers import (
     BasePlanObjSLZ,
     PlanUpsertInputSLZ,
     PlanWithSvcSLZ,
 )
 from paasng.utils.error_codes import error_codes
+from paasng.utils.masked_curlify import MASKED_CONTENT
 
-MASKED_CONTENT = "******"
 
-
-def _desensitize_config(value: Any, *, in_tls: bool = False) -> Any:
+def _desensitize_config(value: Any, *, parent_key: str = "") -> Any:
     """递归脱敏方案配置中的密码及 TLS 私钥字段，避免敏感凭证写入审计日志"""
     if isinstance(value, Mapping):
+        nested_sensitive_keys = PLAN_CONFIG_NESTED_SENSITIVE_KEYS.get(parent_key, ())
         result = {}
         for key, item in value.items():
             key_lower = str(key).lower()
-            is_sensitive = "password" in key_lower or "passwd" in key_lower or (in_tls and key_lower == "key")
+            is_sensitive = (
+                any(keyword in key_lower for keyword in PLAN_CONFIG_SENSITIVE_KEY_KEYWORDS)
+                or key_lower in nested_sensitive_keys
+            )
             if is_sensitive and item not in (None, ""):
                 result[key] = MASKED_CONTENT
             else:
-                result[key] = _desensitize_config(item, in_tls=(key_lower == "tls"))
+                result[key] = _desensitize_config(item, parent_key=key_lower)
         return result
     if isinstance(value, list):
-        return [_desensitize_config(item, in_tls=in_tls) for item in value]
+        return [_desensitize_config(item, parent_key=parent_key) for item in value]
     return value
 
 

@@ -182,7 +182,21 @@ class TestPlanAuditDesensitize:
         """远程服务 create_plan 将 config 序列化为 JSON 字符串时也应正确脱敏，空密码保持原值"""
         raw = {
             "name": "remote-plan",
-            "config": json.dumps({"host": "10.0.0.2", "password": "remote-secret", "tls": {"key": ""}}),
+            "config": json.dumps(
+                {
+                    "host": "10.0.0.2",
+                    "password": "remote-secret",
+                    "tls": {"key": ""},
+                    "other": {"key": "non-sensitive-key"},
+                    "my_tls": {"key": "not-tls-key"},
+                }
+            ),
         }
         masked = _to_audit_data(raw)
-        assert masked["config"] == {"host": "10.0.0.2", "password": MASKED_CONTENT, "tls": {"key": ""}}
+        assert masked["config"] == {
+            "host": "10.0.0.2",
+            "password": MASKED_CONTENT,
+            "tls": {"key": ""},
+            "other": {"key": "non-sensitive-key"},
+            "my_tls": {"key": "not-tls-key"},
+        }

@@ -18,10 +18,5 @@
 # 预分配实例下, TLS 的字符串类型的配置项, 需要进行 Base64 编码/解码 处理
 TLS_STRING_FIELDS = ("ca", "cert", "key")
 
-# 方案配置审计日志中需要脱敏的敏感字段关键字（大小写不敏感，命中子串即脱敏）
-PLAN_CONFIG_SENSITIVE_KEY_KEYWORDS = ("password", "passwd")
-
-# 方案配置审计日志中按父级字段上下文脱敏的字段映射（key 为父级字段名，value 为其下需脱敏的字段名）
-PLAN_CONFIG_NESTED_SENSITIVE_KEYS = {
-    "tls": ("key",),
-}
+# 方案配置审计日志中需要脱敏的敏感字段（大小写不敏感；普通关键字按字段名子串匹配，含 "." 的按路径后缀精确匹配，如 "tls.key"）
+PLAN_CONFIG_SENSITIVE_KEYS = ("password", "passwd", "tls.key")

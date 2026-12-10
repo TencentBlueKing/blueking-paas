@@ -16,17 +16,32 @@
 # to the current version of the project delivered to anyone in the future.
 
 import logging
+from unittest import mock
 
 import pytest
 from django_dynamic_fixture import G
 
 from paasng.bk_plugins.bk_plugins.apigw import safe_sync_apigw
 from paasng.bk_plugins.bk_plugins.models import BkPluginDistributor
+from paasng.infras.iam.helpers import add_role_members
+from paasng.infras.iam.permissions.resources.application import AppAction
+from paasng.platform.applications.constants import ApplicationRole
 from paasng.platform.engine.models import ConfigVar
+from paasng.utils.basic import get_username_by_bkpaas_user_id
+from tests.utils.auth import create_user
 
 logger = logging.getLogger(__name__)
 
 pytestmark = pytest.mark.django_db
+
+
+def authenticate_as_role(api_client, bk_app, role: ApplicationRole):
+    """Log in a non-owner member so the creator's permission exemption does not apply."""
+
+    user = create_user()
+    add_role_members(bk_app.code, role, get_username_by_bkpaas_user_id(user.pk))
+    api_client.force_authenticate(user=user)
+    return user
 
 
 @pytest.fixture(autouse=True)
@@ -67,6 +82,30 @@ class TestDistributorRels:
         api_client.put(f"/api/bk_plugins/{bk_plugin_app.code}/distributors/", {"distributors": ["sample-dis-1"]})
         resp = api_client.get(f"/api/bk_plugins/{bk_plugin_app.code}/distributors/")
         assert len(resp.json()) == 1
+
+    def test_operator_reads_but_cannot_change_gateway(self, bk_plugin_app, api_client):
+        authenticate_as_role(api_client, bk_plugin_app, ApplicationRole.OPERATOR)
+        code = bk_plugin_app.code
+        assert api_client.get(f"/api/bk_plugins/{code}/distributors/").status_code == 200
+        assert api_client.put(f"/api/bk_plugins/{code}/distributors/", {"distributors": []}).status_code == 403
+
+    def test_cloud_api_denial_does_not_save_profile(self, bk_plugin_app, api_client):
+        def allow_except_cloud_api(user, application, action):
+            return action != AppAction.MANAGE_CLOUD_API
+
+        # 只有基础开发、没有云 API 管理时，带 distributors 的档案请求不能先落库。
+        with mock.patch(
+            "paasng.infras.accounts.permissions.application.user_has_app_action_perm",
+            side_effect=allow_except_cloud_api,
+        ):
+            response = api_client.patch(
+                f"/api/bk_plugins/{bk_plugin_app.code}/profile/",
+                {"introduction": "hacked", "distributors": []},
+            )
+
+        assert response.status_code == 403
+        bk_plugin_app.bk_plugin_profile.refresh_from_db()
+        assert bk_plugin_app.bk_plugin_profile.introduction != "hacked"
 
 
 class TestPluginConfigurationViewSet:

@@ -3,6 +3,7 @@ name = "app"
 version = "0.1.0"
 requires-python = ">=3.14"
 dependencies = [
+    "bkpaas-auth>=4.4.0,<5.0.0",
     "django>=6.0.8,<6.1",
     # The platform starts the application with this gunicorn's command line. Keep it pinned.
     "gunicorn==27.0.1",

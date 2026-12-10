@@ -58,15 +58,16 @@ DJANGO_INSTRUCTIONS = """
   WSGI where synchronous Django views, ORM queries, forms and templates are the first-class path;
 - NEVER listen on a port yourself, and NEVER hard-code one. The launcher decides the port and
   passes it to the server on the command line, so the application has no say in it;
-- Do NOT align this application with the BlueKing or PaaS application framework in this
-  period. A plain Django web app is enough.
+- BlueKing authentication is already wired (`config/auth.py`): use `request.user` directly, and do
+  NOT build custom login/register pages or alter the auth setup. Beyond that, do NOT align with
+  the BlueKing or PaaS application framework — a plain Django web app is enough.
 
 ### Project Layout
 
-- `init_project` creates `manage.py` and the `config/` package (`settings.py`, `urls.py`,
-  `wsgi.py`). Keep `config/settings.py`'s platform defaults (`ALLOWED_HOSTS`, WhiteNoise static
-  settings, proxy SSL header, and omitted `XFrameOptionsMiddleware`) intact so sandbox preview
-  and PaaS deployment continue to work;
+- `init_project` creates `manage.py` and the `config/` package (`auth.py`, `settings.py`,
+  `urls.py`, `wsgi.py`). Keep `config/settings.py`'s platform defaults (`ALLOWED_HOSTS`, WhiteNoise
+  static settings, proxy SSL header, BlueKing auth, and omitted `XFrameOptionsMiddleware`) intact
+  so sandbox preview and PaaS deployment continue to work;
 - Put domain models, views, forms, and URLs into one or more Django apps (created with
   `uv run python manage.py startapp <app_name>` or hand-written) and register them in
   `INSTALLED_APPS` and `config/urls.py`;
@@ -104,7 +105,7 @@ DJANGO_INSTRUCTIONS = """
 - NEVER write `pyproject.toml` or `uv.lock` from scratch and NEVER run `uv init`: only
   `init_project` creates them with the locked versions the launcher installs offline, together
   with the starter Django layout (`manage.py` and `config/`);
-- A new project starts with exactly: django, gunicorn, httpx2, whitenoise;
+- A new project starts with exactly: django, gunicorn, httpx2, whitenoise, bkpaas-auth;
 - Prefer the standard library and the packages above. Add a package with `uv add <package>` when
   the user asks for it or the task genuinely needs it, and remove one with `uv remove`;
 - NEVER use pip or add a `requirements.txt`, NEVER edit `uv.lock` by hand, and NEVER touch

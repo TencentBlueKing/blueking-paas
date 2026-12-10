@@ -135,6 +135,13 @@ Runtime 只凭环境变量装配起来，这正是外部控制面启动它的方
 `test_replication.py` 在环回端口上跑一个假控制面，验证「跑完一轮 → 换一个状态目录全空的新进程 → 对话接着上一轮继续」，
 并且两代 Runtime 的 `seq` 拼成一条不重号的序列。
 
+### 应用模板
+
+`tests/app_template/` 覆盖需要真正在 Django 环境中运行的模板链路（如 `config/auth.py` 中间件与蓝鲸登录态复用）。
+Agent 自身不引入 Django 依赖，因此这组测试在临时目录渲染 `app-template/`，通过 `uv sync --frozen --no-dev`
+装配独立 `.venv`，再以子进程运行该目录下的标准 `unittest` 用例（如 `auth_cases.py`）。默认随 `make test` 运行，
+本机缺少 `uv` 时跳过；不涉及 Django 运行时的模板静态/配置单测仍放在 `tests/app_arch/`。
+
 ### 真实 Forgejo（需显式开启）
 
 认证与传输是本地裸仓库假不出来的部分（tag 走另一个 ref 命名空间，权限可能和分支不同），放在 `tests/live_forgejo/`：

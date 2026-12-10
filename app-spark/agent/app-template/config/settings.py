@@ -8,6 +8,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Developer Center injects BKPAAS_ENVIRONMENT ("stag" / "prod") and BKPAAS_APP_SECRET at runtime.
 # Build-time collectstatic and sandbox preview leave BKPAAS_ENVIRONMENT unset.
 BKPAAS_ENVIRONMENT = os.environ.get("BKPAAS_ENVIRONMENT", "")
+BKPAAS_ENGINE_REGION = os.environ.get("BKPAAS_ENGINE_REGION", "default")
 
 # In Developer Center deployments DEBUG must always stay False; sandbox/local defaults to True.
 if BKPAAS_ENVIRONMENT:
@@ -42,10 +43,47 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "bkpaas_auth",
+    "config.ProjectConfig",
 ]
 
-# XFrameOptionsMiddleware is enabled on Developer Center deployments for clickjacking protection,
-# and omitted in sandbox preview so the platform UI can embed the app inside a cross-origin iframe.
+AUTHENTICATION_BACKENDS = [
+    "bkpaas_auth.backends.DjangoAuthUserCompatibleBackend",
+]
+
+# 蓝鲸统一登录配置：直接复用开发者中心注入的环境变量，无需单独配置。
+# bkpaas_auth 验票时固定读取 BKAUTH_TOKEN_APP_CODE / BKAUTH_TOKEN_SECRET_KEY，直接绑定平台注入的应用凭据。
+LOGIN_URL = os.environ.get("BKPAAS_LOGIN_URL") or os.environ.get("BK_LOGIN_URL", "")
+BKAUTH_TOKEN_APP_CODE = os.environ.get("BKPAAS_APP_ID", "")
+BKAUTH_TOKEN_SECRET_KEY = os.environ.get("BKPAAS_APP_SECRET", "")
+
+# 内部版（ieod）使用 bk_ticket，社区/企业版使用 bk_token。
+BKAUTH_BACKEND_TYPE = "bk_ticket" if BKPAAS_ENGINE_REGION == "ieod" else "bk_token"
+
+# 仅在 PaaS 运行时开启多租户校验，避免沙箱预览和构建期 collectstatic 因缺少网关环境变量触发启动检查失败。
+BKAUTH_ENABLE_MULTI_TENANT_MODE = (
+    bool(BKPAAS_ENVIRONMENT)
+    and BKAUTH_BACKEND_TYPE == "bk_token"
+    and os.environ.get("BKPAAS_MULTI_TENANT_MODE", "").lower() == "true"
+)
+
+# 按登录体系推导验票接口：
+# - bk_ticket（ieod）不走网关，直接请求登录服务的 /user/get_info/；
+# - bk_token 优先由 BK_API_URL_TMPL 拼出 bk-login 网关地址（多租户模式必需），无模板时回退 /api/v3/is_login/。
+if BKAUTH_BACKEND_TYPE == "bk_ticket":
+    BKAUTH_USER_INFO_APIGW_URL = ""
+    BKAUTH_USER_COOKIE_VERIFY_URL = f"{LOGIN_URL.rstrip('/')}/user/get_info/" if LOGIN_URL else ""
+else:
+    _api_url_tmpl = os.environ.get("BK_API_URL_TMPL", "")
+    BKAUTH_USER_INFO_APIGW_URL = (
+        f"{_api_url_tmpl.format(api_name='bk-login').rstrip('/')}/prod/login/api/v3/open/bk-tokens/userinfo/"
+        if "{api_name}" in _api_url_tmpl
+        else ""
+    )
+    BKAUTH_USER_COOKIE_VERIFY_URL = f"{LOGIN_URL.rstrip('/')}/api/v3/is_login/" if LOGIN_URL else ""
+
+# PaaS 部署环境（设置了 BKPAAS_ENVIRONMENT）强制蓝鲸登录校验并开启点击劫持防护；
+# 沙箱预览环境通过 ImpersonateStaticUserMiddleware 注入静态预览用户，且省略 XFrameOptionsMiddleware 以便跨源 iframe 嵌入。
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
@@ -56,8 +94,16 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
 ]
 if BKPAAS_ENVIRONMENT:
-    MIDDLEWARE.append("django.middleware.clickjacking.XFrameOptionsMiddleware")
+    MIDDLEWARE.extend(
+        [
+            "bkpaas_auth.middlewares.CookieLoginMiddleware",
+            "config.auth.BkLoginRequiredMiddleware",
+            "django.middleware.clickjacking.XFrameOptionsMiddleware",
+        ]
+    )
     X_FRAME_OPTIONS = "SAMEORIGIN"
+else:
+    MIDDLEWARE.append("config.auth.ImpersonateStaticUserMiddleware")
 
 ROOT_URLCONF = "config.urls"
 

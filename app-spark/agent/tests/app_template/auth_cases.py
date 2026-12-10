@@ -14,7 +14,7 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-"""在渲染后的 Django 模板独立 venv 内运行的认证冒烟测试，由 test_template_auth.py 驱动。"""
+"""在渲染后的 Django 模板独立 venv 内运行的认证冒烟测试，由 test_auth.py 驱动。"""
 
 import unittest
 from http import HTTPStatus
@@ -30,6 +30,8 @@ from django.http import HttpRequest, JsonResponse
 from django.test import Client
 from django.urls import path
 
+_BROWSER_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+
 
 def _whoami(request: HttpRequest) -> JsonResponse:
     return JsonResponse(
@@ -41,11 +43,11 @@ def _whoami(request: HttpRequest) -> JsonResponse:
     )
 
 
-root_urls.urlpatterns = [path("whoami", _whoami), path("api/whoami", _whoami), *root_urls.urlpatterns]
+root_urls.urlpatterns = [path("whoami", _whoami), *root_urls.urlpatterns]
 
 
 class PreviewModeTests(unittest.TestCase):
-    def test_injects_default_preview_user(self) -> None:
+    def test_injects_configured_static_user(self) -> None:
         resp = Client().get("/whoami")
         assert resp.status_code == HTTPStatus.OK
         assert resp.json() == {"username": "dev_user", "display_name": "dev_user", "tenant_id": "default"}
@@ -56,14 +58,17 @@ class PaasModeTests(unittest.TestCase):
         client = Client()
         assert client.get("/healthz").status_code == HTTPStatus.OK
 
-        page = client.get("/whoami")
+        # 浏览器导航明确偏好 text/html，未登录时跳转蓝鲸登录页。
+        page = client.get("/whoami", HTTP_ACCEPT=_BROWSER_ACCEPT)
         assert page.status_code == HTTPStatus.FOUND
         assert page["Location"].startswith("https://paas.example.com/login/?c_url=")
 
-        api = client.get("/api/whoami")
-        assert api.status_code == HTTPStatus.UNAUTHORIZED
-        assert api.json()["code"] == "AUTHENTICATION_REQUIRED"
-        assert api.json()["login_url"].startswith("https://paas.example.com/login/?c_url=")
+        # 显式请求 JSON 或未偏好 HTML（如 fetch/curl 默认 Accept: */*）时返回 401 JSON。
+        for accept in ("application/json", "*/*"):
+            api = client.get("/whoami", HTTP_ACCEPT=accept)
+            assert api.status_code == HTTPStatus.UNAUTHORIZED
+            assert api.json()["code"] == "AUTHENTICATION_REQUIRED"
+            assert api.json()["login_url"].startswith("https://paas.example.com/login/?c_url=")
 
         # 有效登录首次验票，第二次请求经会话 + ProjectConfig.ready() 补丁复用用户。
         account = UserAccount(bk_username="alice", display_name="Alice", tenant_id="tenant-1")

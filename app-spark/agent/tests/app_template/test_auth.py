@@ -17,7 +17,7 @@
 """Django 应用模板认证链路的骨干集成测试。
 
 Agent 自身不引入 Django 依赖，因此这里在临时目录渲染模板并在其独立 venv 中运行
-_template_auth_cases.py 里的标准 unittest 用例。
+auth_cases.py 里的标准 unittest 用例。
 """
 
 import os
@@ -86,7 +86,7 @@ def _run_template_suite(workspace: Path, python: Path, suite: str, extra_env: di
     env.update(extra_env)
 
     result = subprocess.run(
-        [str(python), "-m", "unittest", "-v", f"_template_auth_cases.{suite}"],
+        [str(python), "-m", "unittest", "-v", f"auth_cases.{suite}"],
         cwd=workspace,
         env=env,
         capture_output=True,

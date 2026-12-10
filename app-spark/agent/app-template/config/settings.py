@@ -83,7 +83,7 @@ else:
     BKAUTH_USER_COOKIE_VERIFY_URL = f"{LOGIN_URL.rstrip('/')}/api/v3/is_login/" if LOGIN_URL else ""
 
 # PaaS 部署环境（设置了 BKPAAS_ENVIRONMENT）强制蓝鲸登录校验并开启点击劫持防护；
-# 沙箱预览环境注入本地预览用户，且省略 XFrameOptionsMiddleware 以便平台 UI 通过跨源 iframe 嵌入预览。
+# 沙箱预览环境通过 ImpersonateStaticUserMiddleware 注入静态预览用户，且省略 XFrameOptionsMiddleware 以便跨源 iframe 嵌入。
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
@@ -103,7 +103,9 @@ if BKPAAS_ENVIRONMENT:
     )
     X_FRAME_OPTIONS = "SAMEORIGIN"
 else:
-    MIDDLEWARE.append("config.auth.PreviewUserMiddleware")
+    IMPERSONATE_STATIC_USERNAME = "dev_user"
+    IMPERSONATE_STATIC_TENANT_ID = "default"
+    MIDDLEWARE.append("config.auth.ImpersonateStaticUserMiddleware")
 
 ROOT_URLCONF = "config.urls"
 

@@ -225,7 +225,9 @@ def test_django_template_settings_switch_by_bkpaas_environment(monkeypatch: pyte
     assert sandbox.DEBUG is True
     assert sandbox.SECRET_KEY == "dev-insecure-change-me"
     assert sandbox.BKAUTH_ENABLE_MULTI_TENANT_MODE is False
-    assert "config.auth.PreviewUserMiddleware" in sandbox.MIDDLEWARE
+    assert sandbox.IMPERSONATE_STATIC_USERNAME == "dev_user"
+    assert sandbox.IMPERSONATE_STATIC_TENANT_ID == "default"
+    assert "config.auth.ImpersonateStaticUserMiddleware" in sandbox.MIDDLEWARE
     assert "bkpaas_auth.middlewares.CookieLoginMiddleware" not in sandbox.MIDDLEWARE
     assert "config.auth.BkLoginRequiredMiddleware" not in sandbox.MIDDLEWARE
     assert "django.middleware.clickjacking.XFrameOptionsMiddleware" not in sandbox.MIDDLEWARE
@@ -246,7 +248,7 @@ def test_django_template_settings_switch_by_bkpaas_environment(monkeypatch: pyte
         == "https://bkapi.example.com/api/bk-login/prod/login/api/v3/open/bk-tokens/userinfo/"
     )
     assert prod.BKAUTH_USER_COOKIE_VERIFY_URL == "https://paas.example.com/login/api/v3/is_login/"
-    assert "config.auth.PreviewUserMiddleware" not in prod.MIDDLEWARE
+    assert "config.auth.ImpersonateStaticUserMiddleware" not in prod.MIDDLEWARE
     assert "bkpaas_auth.middlewares.CookieLoginMiddleware" in prod.MIDDLEWARE
     assert "config.auth.BkLoginRequiredMiddleware" in prod.MIDDLEWARE
     assert "django.middleware.clickjacking.XFrameOptionsMiddleware" in prod.MIDDLEWARE
@@ -258,17 +260,97 @@ def test_django_template_settings_switch_by_bkpaas_environment(monkeypatch: pyte
         load_template_settings()
 
 
-def test_django_template_settings_select_bk_ticket_for_ieod(monkeypatch: pytest.MonkeyPatch) -> None:
-    """ieod 区域自动切换 bk_ticket、禁用多租户并拼接对应验票地址。"""
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        pytest.param(
+            {
+                "BKPAAS_LOGIN_URL": "https://paas.example.com/login",
+                "BK_API_URL_TMPL": "https://bkapi.example.com/api/{api_name}",
+                "BKPAAS_MULTI_TENANT_MODE": "true",
+            },
+            {
+                "BKAUTH_BACKEND_TYPE": "bk_token",
+                "BKAUTH_ENABLE_MULTI_TENANT_MODE": True,
+                "BKAUTH_USER_INFO_APIGW_URL": (
+                    "https://bkapi.example.com/api/bk-login/prod/login/api/v3/open/bk-tokens/userinfo/"
+                ),
+                "BKAUTH_USER_COOKIE_VERIFY_URL": "https://paas.example.com/login/api/v3/is_login/",
+            },
+            id="bk_token_apigw_without_trailing_slashes",
+        ),
+        pytest.param(
+            {"BK_LOGIN_URL": "https://legacy.example.com/login/"},
+            {
+                "BKAUTH_BACKEND_TYPE": "bk_token",
+                "BKAUTH_ENABLE_MULTI_TENANT_MODE": False,
+                "BKAUTH_USER_INFO_APIGW_URL": "",
+                "BKAUTH_USER_COOKIE_VERIFY_URL": "https://legacy.example.com/login/api/v3/is_login/",
+            },
+            id="bk_token_fallback_bk_login_url_no_apigw",
+        ),
+        pytest.param(
+            {
+                "BKPAAS_LOGIN_URL": "https://paas.example.com/login/",
+                "BK_API_URL_TMPL": "https://bkapi.example.com/static-url/",
+            },
+            {
+                "BKAUTH_BACKEND_TYPE": "bk_token",
+                "BKAUTH_ENABLE_MULTI_TENANT_MODE": False,
+                "BKAUTH_USER_INFO_APIGW_URL": "",
+                "BKAUTH_USER_COOKIE_VERIFY_URL": "https://paas.example.com/login/api/v3/is_login/",
+            },
+            id="bk_token_apigw_tmpl_without_placeholder",
+        ),
+        pytest.param(
+            {},
+            {
+                "BKAUTH_BACKEND_TYPE": "bk_token",
+                "BKAUTH_ENABLE_MULTI_TENANT_MODE": False,
+                "BKAUTH_USER_INFO_APIGW_URL": "",
+                "BKAUTH_USER_COOKIE_VERIFY_URL": "",
+            },
+            id="bk_token_missing_login_url_and_apigw",
+        ),
+        pytest.param(
+            {
+                "BKPAAS_ENGINE_REGION": "ieod",
+                "BKPAAS_LOGIN_URL": "https://login.example.com/",
+                "BK_API_URL_TMPL": "https://bkapi.example.com/api/{api_name}/",
+                "BKPAAS_MULTI_TENANT_MODE": "true",
+            },
+            {
+                "BKAUTH_BACKEND_TYPE": "bk_ticket",
+                "BKAUTH_ENABLE_MULTI_TENANT_MODE": False,
+                "BKAUTH_USER_INFO_APIGW_URL": "",
+                "BKAUTH_USER_COOKIE_VERIFY_URL": "https://login.example.com/user/get_info/",
+            },
+            id="bk_ticket_ieod_ignores_apigw_and_multi_tenant",
+        ),
+        pytest.param(
+            {"BKPAAS_ENGINE_REGION": "ieod"},
+            {
+                "BKAUTH_BACKEND_TYPE": "bk_ticket",
+                "BKAUTH_ENABLE_MULTI_TENANT_MODE": False,
+                "BKAUTH_USER_INFO_APIGW_URL": "",
+                "BKAUTH_USER_COOKIE_VERIFY_URL": "",
+            },
+            id="bk_ticket_ieod_missing_login_url",
+        ),
+    ],
+)
+def test_django_template_settings_auth_url_derivation(
+    monkeypatch: pytest.MonkeyPatch,
+    env: dict[str, str],
+    expected: dict[str, object],
+) -> None:
+    """覆盖 settings.py 中按区域与环境变量推导验票 URL 的所有 if/else 分支。"""
     _clear_template_auth_env(monkeypatch)
     monkeypatch.setenv("BKPAAS_ENVIRONMENT", "prod")
-    monkeypatch.setenv("BKPAAS_ENGINE_REGION", "ieod")
     monkeypatch.setenv("BKPAAS_APP_SECRET", "paas-secret-value")
-    monkeypatch.setenv("BKPAAS_LOGIN_URL", "https://login.example.com/")
-    monkeypatch.setenv("BKPAAS_MULTI_TENANT_MODE", "true")
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
 
-    ieod = load_template_settings()
-    assert ieod.BKAUTH_BACKEND_TYPE == "bk_ticket"
-    assert ieod.BKAUTH_ENABLE_MULTI_TENANT_MODE is False
-    assert ieod.BKAUTH_USER_INFO_APIGW_URL == ""
-    assert ieod.BKAUTH_USER_COOKIE_VERIFY_URL == "https://login.example.com/user/get_info/"
+    loaded = load_template_settings()
+    actual = {key: getattr(loaded, key) for key in expected}
+    assert actual == expected

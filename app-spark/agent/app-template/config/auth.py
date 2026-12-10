@@ -16,22 +16,25 @@ AUTH_SERVICE_UNAVAILABLE_CODE = "AUTH_SERVICE_UNAVAILABLE"
 AUTH_SERVICE_UNAVAILABLE_DETAIL = "蓝鲸登录服务暂时不可用，请稍后重试。"
 
 
-class PreviewUserMiddleware:
-    """沙箱预览与本地开发（未设置 BKPAAS_ENVIRONMENT）下自动注入默认 Django 预览用户。"""
+DEFAULT_STATIC_USERNAME = "dev_user"
+DEFAULT_STATIC_TENANT_ID = "default"
 
-    PREVIEW_USERNAME = "dev_user"
-    PREVIEW_TENANT_ID = "default"
+
+class ImpersonateStaticUserMiddleware:
+    """将请求统一伪装为配置的静态 Django 用户（当前用于沙箱预览与本地开发）。"""
 
     def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
         self.get_response = get_response
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
+        username = getattr(settings, "IMPERSONATE_STATIC_USERNAME", DEFAULT_STATIC_USERNAME)
+        tenant_id = getattr(settings, "IMPERSONATE_STATIC_TENANT_ID", DEFAULT_STATIC_TENANT_ID)
         user_model = get_user_model()
-        user, _ = user_model._default_manager.get_or_create(**{user_model.USERNAME_FIELD: self.PREVIEW_USERNAME})
+        user, _ = user_model._default_manager.get_or_create(**{user_model.USERNAME_FIELD: username})
         # Django 内置 auth.User 无这两个数据库字段，不能合并进 get_or_create(defaults=...)；
         # 运行时动态挂载，对齐 bkpaas_auth（DjangoAuthUserCompatibleBackend）在生产态提供的属性。
-        user.display_name = self.PREVIEW_USERNAME
-        user.tenant_id = self.PREVIEW_TENANT_ID
+        user.display_name = username
+        user.tenant_id = tenant_id
         request.user = user
         return self.get_response(request)
 
@@ -43,11 +46,12 @@ class BkLoginRequiredMiddleware(LoginRequiredMiddleware):
     redirect_field_name = "c_url"
 
     def handle_no_permission(self, request: HttpRequest, view_func: Any) -> HttpResponse:
-        # 约定 JSON/AJAX 接口统一挂在 /api/ 路径下，未登录时返回 401 JSON 而非 302 跳转。
-        is_api = request.path.startswith("/api/")
+        # 按 HTTP Accept 头协商响应格式（对齐 DRF 默认渲染器优先级）：浏览器导航带 text/html 走 302，
+        # 客户端偏好 JSON 或未指定偏好（如 fetch/curl 的 Accept: */*）时返回 JSON。
+        expects_json = request.get_preferred_type(["application/json", "text/html"]) == "application/json"
         login_url = (getattr(settings, "LOGIN_URL", None) or "").strip()
         if not login_url:
-            if is_api:
+            if expects_json:
                 return JsonResponse(
                     {"code": AUTH_SERVICE_UNAVAILABLE_CODE, "detail": AUTH_SERVICE_UNAVAILABLE_DETAIL},
                     status=HTTPStatus.SERVICE_UNAVAILABLE,
@@ -60,7 +64,7 @@ class BkLoginRequiredMiddleware(LoginRequiredMiddleware):
 
         # 依赖 settings.USE_X_FORWARDED_HOST=True 与 SECURE_PROXY_SSL_HEADER 还原 Ingress 转发前的原始回调地址。
         response = redirect_to_login(request.build_absolute_uri(), login_url, self.redirect_field_name)
-        if is_api:
+        if expects_json:
             return JsonResponse(
                 {
                     "code": AUTHENTICATION_REQUIRED_CODE,

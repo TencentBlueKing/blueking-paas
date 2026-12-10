@@ -542,6 +542,25 @@ IS_ALLOW_CREATE_BK_PLUGIN_APP = False
 ## RabbitMQ 增强服务地址
 # RSVC_BUNDLE_RABBITMQ_ENDPOINT_URL: http://localhost:5672
 
+## 独立增强服务实例（不归属于开发者中心应用，由第三方系统直接申请）使用的远程增强服务方案，按服务名配置方案列表，未配置的服务不可申请。
+## owners 为可使用该方案的归属方，归属方由系统 API 调用方的角色决定，如 APP_SPARK 角色对应 app_spark。
+## name 为方案名，调用方申请时必须传入；一个归属方可使用同一服务下的多个方案，但其可用方案的 name 不能重复。
+## 需要隔离的归属方使用不同的方案，共用实例池的归属方写在同一个方案的 owners 中。
+## 注意：这些方案与普通方案同属一个增强服务，会一起出现在方案列表中，请勿将其配置到应用的绑定策略中暴露给普通用户。
+## params 可选，为额外的申请参数模板，可用变量：owner、key（申请时的幂等键）、tenant_id、operator
+# STANDALONE_SERVICE_PLANS:
+#   mysql:
+#     - name: default
+#       plan_id: 00000000-0000-0000-0000-000000000000
+#       owners: [app_spark]
+#   bk_repo:
+#     - name: default
+#       plan_id: 00000000-0000-0000-0000-000000000000
+#       owners: [app_spark]
+#       params:
+#         tenant_id: '{tenant_id}'
+#         app_developers: '["{operator}"]'
+
 ## ------------------------------------ 应用市场相关配置 ------------------------------------
 
 ## 蓝鲸桌面数据库 Host

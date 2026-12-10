@@ -2465,6 +2465,74 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn: Create an AppSpark application with system API credentials
+  /system/standalone_services/services/{service_name}/instances/:
+    post:
+      operationId: sys_ensure_standalone_service_instance
+      description: 应用态申请独立增强服务实例（不归属于应用），相同幂等键已申请过时直接返回该实例
+      tags:
+      - 增强服务
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /{env.BKPAAS_SUB_PATH}backend/sys/api/standalone_services/services/{service_name}/instances/
+          matchSubpath: false
+          timeout: 120
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Provision a standalone add-on service instance which does not belong to any application, return the existing one if the idempotency key has been used
+  /system/standalone_services/instances/{instance_id}/:
+    get:
+      operationId: sys_get_standalone_service_instance
+      description: 应用态查询独立增强服务实例的连接信息
+      tags:
+      - 增强服务
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /{env.BKPAAS_SUB_PATH}backend/sys/api/standalone_services/instances/{instance_id}/
+          matchSubpath: false
+          timeout: 30
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Get the credentials of a standalone add-on service instance
+    delete:
+      operationId: sys_release_standalone_service_instance
+      description: 应用态释放独立增强服务实例（回收资源并删除登记）
+      tags:
+      - 增强服务
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: delete
+          path: /{env.BKPAAS_SUB_PATH}backend/sys/api/standalone_services/instances/{instance_id}/
+          matchSubpath: false
+          timeout: 60
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Release a standalone add-on service instance, the resources are recycled and the registration is deleted
   /accounts/user_profile/:
     post:
       operationId: register_user_profile

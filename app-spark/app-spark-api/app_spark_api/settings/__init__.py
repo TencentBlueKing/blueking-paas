@@ -152,6 +152,7 @@ INSTALLED_APPS = [
     "app_spark_api.repository.storage.apps.StorageConfig",
     "app_spark_api.repository.git.apps.GitConfig",
     "app_spark_api.publication.apps.PublicationConfig",
+    "app_spark_api.addons.apps.AddonsConfig",
 ]
 
 
@@ -314,6 +315,11 @@ BKPAAS_APIGW_NAME = settings.get("BKPAAS_APIGW_NAME", "bkpaas3")
 ## 开发者中心前端站点地址，只用来拼发布结果里的开发者中心页面链接（日志、部署管理、环境变量、成员、
 ## 部署详情）。网关模板只能拼出 API 地址，拼不出页面地址。留空时这些链接为空，发布本身不受影响。
 BKPAAS_URL = settings.get("BKPAAS_URL", "")
+
+## 项目可申请的增强服务在本部署开发者中心的注册名，键是服务类型（见 addons.constants.AddonKind），
+## 值是注册名，如 {"mysql": "gcs_mysql"}。注册名由部署决定，开发者中心没有按类型查服务的接口，只能配置。
+## 没配的类型用默认注册名（mysql 默认为 mysql）。方案名是与开发者中心约定的逻辑名，不随部署变，不在这里配。
+BKPAAS_ADDON_SERVICE_NAMES: dict[str, str] = dict(settings.get("BKPAAS_ADDON_SERVICE_NAMES") or {})
 
 ## 用户态 access_token 的签发地址。AGENT_MODEL_SOURCE 为 bkaidev 时必填。
 ## 支持直连 auth api 或 SSM 两种 backend，由 BKAUTH_BACKEND_TYPE 决定：bk_token 用 SSM，其余用 auth api。

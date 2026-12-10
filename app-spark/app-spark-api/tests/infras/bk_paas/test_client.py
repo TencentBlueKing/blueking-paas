@@ -14,7 +14,7 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-"""网关根地址和开发者中心页面链接按配置拼出来；校验应用 ID 和名称、中断、下架的请求按约定发出。"""
+"""网关根地址和开发者中心页面链接按配置拼出来；校验应用 ID 和名称、中断、下架、预览库的请求按约定发出。"""
 
 import json
 
@@ -23,6 +23,7 @@ import pytest
 
 from app_spark_api.infras.bk_paas import (
     AppFieldError,
+    BkPaaSApiError,
     BkPaaSClient,
     BkPaaSConfigurationError,
     BkPaaSUnavailableError,
@@ -127,6 +128,101 @@ async def test_get_archive_result_converts_err_detail_to_error_detail():
         == "/api/bkpaas3/prod/system/bkapps/applications/demo/modules/default/offlines/o-1/result/"
     )
     assert (result.status, result.error_detail, result.is_finished) == ("failed", "boom", True)
+
+
+async def test_ensuring_a_standalone_instance_posts_the_plan_and_key():
+    requests: list[httpx2.Request] = []
+    credentials = {"MYSQL_HOST": "10.0.0.1", "MYSQL_PASSWORD": "s3cret"}
+    answer = httpx2.Response(200, json={"instance_id": "i-1", "credentials": credentials})
+
+    async with make_client(answer, requests) as client:
+        instance = await client.ensure_standalone_instance(
+            "mysql", plan="default", key="preview-spark-demo", tenant_id="t1", operator="alice"
+        )
+
+    assert requests[0].method == "POST"
+    assert requests[0].url.path == "/api/bkpaas3/prod/system/standalone_services/services/mysql/instances/"
+    assert json.loads(requests[0].content) == {
+        "plan": "default",
+        "key": "preview-spark-demo",
+        "tenant_id": "t1",
+        "operator": "alice",
+    }
+    assert (instance.instance_id, instance.credentials) == ("i-1", credentials)
+    assert "s3cret" not in repr(instance)
+
+
+async def test_ensuring_without_an_operator_leaves_it_out():
+    requests: list[httpx2.Request] = []
+    answer = httpx2.Response(200, json={"instance_id": "i-1", "credentials": {}})
+
+    async with make_client(answer, requests) as client:
+        await client.ensure_standalone_instance("mysql", plan="default", key="preview-spark-demo", tenant_id="t1")
+
+    assert json.loads(requests[0].content) == {"plan": "default", "key": "preview-spark-demo", "tenant_id": "t1"}
+
+
+async def test_a_refused_ensure_keeps_the_developer_center_code():
+    answer = httpx2.Response(400, json={"code": "STANDALONE_SERVICE_NOT_CONFIGURED", "detail": "未配置"})
+
+    async with make_client(answer, []) as client:
+        with pytest.raises(BkPaaSApiError) as exc_info:
+            await client.ensure_standalone_instance("mysql", plan="default", key="preview-spark-demo", tenant_id="t1")
+
+    assert (exc_info.value.code, exc_info.value.message) == ("STANDALONE_SERVICE_NOT_CONFIGURED", "未配置")
+
+
+async def test_getting_a_standalone_instance_reads_its_credentials():
+    requests: list[httpx2.Request] = []
+    answer = httpx2.Response(200, json={"instance_id": "i-1", "credentials": {"MYSQL_HOST": "10.0.0.1"}})
+
+    async with make_client(answer, requests) as client:
+        instance = await client.get_standalone_instance("i-1")
+
+    assert (requests[0].method, requests[0].url.path) == (
+        "GET",
+        "/api/bkpaas3/prod/system/standalone_services/instances/i-1/",
+    )
+    assert instance is not None
+    assert instance.credentials == {"MYSQL_HOST": "10.0.0.1"}
+
+
+async def test_an_instance_the_developer_center_no_longer_has_is_none():
+    answer = httpx2.Response(404, json={"code": "STANDALONE_SERVICE_INSTANCE_NOT_FOUND", "detail": "not found"})
+
+    async with make_client(answer, []) as client:
+        assert await client.get_standalone_instance("i-1") is None
+
+
+async def test_a_gateway_404_is_not_mistaken_for_a_released_instance():
+    """The gateway answers 404 for a resource it does not publish; that is a misconfiguration."""
+    answer = httpx2.Response(404, json={"code": 1640401, "message": "resource not found"})
+
+    async with make_client(answer, []) as client:
+        with pytest.raises(BkPaaSApiError):
+            await client.get_standalone_instance("i-1")
+
+
+async def test_releasing_a_standalone_instance_accepts_an_empty_204():
+    requests: list[httpx2.Request] = []
+
+    async with make_client(httpx2.Response(204), requests) as client:
+        await client.release_standalone_instance("i-1")
+
+    assert (requests[0].method, requests[0].url.path) == (
+        "DELETE",
+        "/api/bkpaas3/prod/system/standalone_services/instances/i-1/",
+    )
+
+
+async def test_a_failed_release_raises_the_developer_center_error():
+    answer = httpx2.Response(400, json={"code": "CANNOT_DESTROY_SERVICE", "detail": "删除失败"})
+
+    async with make_client(answer, []) as client:
+        with pytest.raises(BkPaaSApiError) as exc_info:
+            await client.release_standalone_instance("i-1")
+
+    assert exc_info.value.code == "CANNOT_DESTROY_SERVICE"
 
 
 @pytest.mark.parametrize(

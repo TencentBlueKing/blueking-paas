@@ -23,9 +23,13 @@ import re
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 
+import httpx2
 import pytest
 from django.utils import timezone
 
+from app_spark_api.addons.constants import AddonKind
+from app_spark_api.addons.models import ProjectAddon
+from app_spark_api.addons.services import aensure_addon
 from app_spark_api.agent.conversations.entities import MAX_RUN_CONTENT_LENGTH
 from app_spark_api.agent.conversations.models import Conversation, ConversationNumber, ConversationUserMessage
 from app_spark_api.agent.runtime.exceptions import AgentResourceDeletionError
@@ -713,6 +717,50 @@ async def test_deleting_a_project_deletes_its_source_packages(aapi_client, bk_us
     assert fake_bkrepo.objects == {}
 
 
+async def test_deleting_a_project_releases_its_addons(
+    aapi_client, bk_user, deletion_provider, fake_standalone_services
+):
+    project = await make_project(
+        project_id="spark-demo", name="Spark Demo", owner=bk_user, tenant_id=get_tenant(bk_user).id
+    )
+    await aensure_addon(project, AddonKind.MYSQL)
+
+    response = await delete_via_api(aapi_client, "spark-demo")
+
+    assert response.status_code == HTTPStatus.NO_CONTENT
+    assert fake_standalone_services.instances == {}
+    record = await ProjectAddon.objects.aget(project_id="spark-demo")
+    assert (record.preview_instance_id, record.preview_released_at is not None) == ("", True)
+    assert not await Project.objects.filter(pk="spark-demo").aexists()
+
+
+async def test_a_failed_addon_release_keeps_the_project_and_can_be_retried(
+    aapi_client, bk_user, deletion_provider, fake_standalone_services
+):
+    project = await make_project(
+        project_id="spark-demo", name="Spark Demo", owner=bk_user, tenant_id=get_tenant(bk_user).id
+    )
+    await aensure_addon(project, AddonKind.MYSQL)
+    fake_standalone_services.failure = httpx2.Response(
+        400, json={"code": "CANNOT_DESTROY_SERVICE", "detail": "mysql-01 is down"}
+    )
+
+    failed = await delete_via_api(aapi_client, "spark-demo")
+
+    assert failed.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+    assert "add-on service" in failed.json()["detail"]
+    assert "mysql-01" not in failed.json()["detail"]
+    assert await Project.objects.filter(pk="spark-demo").aexists()
+    assert (await ProjectAddon.objects.aget(project_id="spark-demo")).preview_released_at is None
+
+    fake_standalone_services.failure = None
+    succeeded = await delete_via_api(aapi_client, "spark-demo")
+
+    assert succeeded.status_code == HTTPStatus.NO_CONTENT
+    assert fake_standalone_services.instances == {}
+    assert not await Project.objects.filter(pk="spark-demo").aexists()
+
+
 async def test_deleting_a_project_closes_live_conversations_before_stopping_runtimes(
     aapi_client, bk_user, deletion_provider
 ):
@@ -796,6 +844,7 @@ async def test_an_invalid_project_id_is_rejected_before_deletion(aapi_client, de
         ("conversation", "context file"),
         ("repository", "repository"),
         ("package", "source package"),
+        ("addon", "add-on service"),
         ("project", "project record"),
     ],
 )
@@ -823,6 +872,8 @@ async def test_a_deletion_failure_keeps_the_project_visible(
         monkeypatch.setattr(services, "adelete_project_repository", fail_cleanup)
     elif stage == "package":
         monkeypatch.setattr(services, "adelete_project_source_packages", fail_cleanup)
+    elif stage == "addon":
+        monkeypatch.setattr(services, "arelease_project_addons", fail_cleanup)
     else:
         monkeypatch.setattr(Project.objects, "asoft_delete", fail_cleanup)
 

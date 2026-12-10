@@ -47,7 +47,7 @@ class Command(LoadDataCommand):
         # 各服务的信封可选提供 service_plans，以方案 UUID 为键保存完整配置。
         # 未提供时跳过方案导入，避免把去掉密码的 fixture 写入数据库；运维可后续在页面创建。
         raw_plans = _decrypt_envelope().get("service_plans")
-        if raw_plans is None or raw_plans == "":
+        if not raw_plans:
             self.stderr.write(
                 self.style.WARNING(
                     "KMS envelope does not provide service_plans; skipping plan fixtures "
@@ -71,7 +71,7 @@ class Command(LoadDataCommand):
         if self._kms_enabled and obj.object._meta.label_lower == "paas_service.plan":
             plan_id = str(obj.object.pk)
             config = self.plan_configs.get(plan_id)
-            if config is None or config == "" or (isinstance(config, Mapping) and not config):
+            if not config:
                 self.stderr.write(
                     self.style.WARNING(
                         f"Skipping plan fixture {plan_id}: not configured in KMS service_plans; "

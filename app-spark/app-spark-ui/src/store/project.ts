@@ -1543,7 +1543,8 @@ export const useProjectStore = defineStore('project', () => {
    * 提交待确认问题的回答（或跳过）以继续被暂停的对话。
    *
    * 不会新增用户气泡（与后端不写 `ConversationUserMessage` 对齐，确保历史回放一致）；
-   * 仅追加一条空的助手占位消息承载加载点与续跑回复，拒绝时撤回该占位并保留原卡片。
+   * 续跑回复接到这一轮已有的助手消息上，和提问卡片同一张气泡。没有助手消息时才新开一条。
+   * 拒绝时若那条仍是空占位则撤回，提问卡片本身不会被清掉。
    */
   const answerQuestions = async (
     responses: AskUserResponseInput[],
@@ -1572,21 +1573,23 @@ export const useProjectStore = defineStore('project', () => {
     ];
     pendingQuestions.value = [];
 
-    const assistantMessage: ChatMessage = {
-      id: createId(),
-      role: 'assistant',
-      blocks: [{ type: 'text', text: '' }],
-    };
-    messages.value.push(assistantMessage);
-    const liveAssistant = messages.value[messages.value.length - 1];
+    let liveAssistant = currentTurnAssistant(messages.value);
+    if (!liveAssistant) {
+      messages.value.push({
+        id: createId(),
+        role: 'assistant',
+        blocks: [{ type: 'text', text: '' }],
+      });
+      liveAssistant = messages.value[messages.value.length - 1];
+    }
 
     return executeRun({
       payload: createAnswerRunRequest(normalizedResponses, modelId),
       liveAssistant,
       onError: async (error, refused) => {
-        // 续跑请求在服务端被拒：撤回刚压入的空助手气泡，避免对话区留下孤立报错。
+        // 续跑请求在服务端被拒：只撤回仍是空占位的助手气泡，提问卡片有内容不会走到这里。
         if (refused && !messageHasContent(liveAssistant)) {
-          removeMessagesById([assistantMessage.id]);
+          removeMessagesById([liveAssistant.id]);
         }
         if (isApiError(error, ApiErrorCode.ASK_USER_CONFLICT)) {
           try {

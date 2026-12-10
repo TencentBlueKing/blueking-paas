@@ -15,9 +15,7 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-import json
-from collections.abc import Mapping
-from typing import Any, Tuple
+from typing import Tuple
 
 from django.http import Http404
 from drf_yasg.utils import swagger_auto_schema
@@ -32,48 +30,13 @@ from paasng.infras.accounts.permissions.constants import PlatMgtAction
 from paasng.infras.accounts.permissions.plat_mgt import plat_mgt_perm_class
 from paasng.misc.audit.constants import OperationEnum, OperationTarget
 from paasng.misc.audit.service import DataDetail, add_plat_mgt_audit_record
-from paasng.plat_mgt.infras.services.constants import PLAN_CONFIG_SENSITIVE_KEYS
+from paasng.plat_mgt.infras.services.desensitize import desensitize_audit_data
 from paasng.plat_mgt.infras.services.serializers import (
     BasePlanObjSLZ,
     PlanUpsertInputSLZ,
     PlanWithSvcSLZ,
 )
 from paasng.utils.error_codes import error_codes
-from paasng.utils.masked_curlify import MASKED_CONTENT
-
-
-def _is_sensitive_key(key_lower: str, key_path: str) -> bool:
-    for pattern in PLAN_CONFIG_SENSITIVE_KEYS:
-        if "." in pattern:
-            if key_path == pattern or key_path.endswith(f".{pattern}"):
-                return True
-        elif pattern in key_lower:
-            return True
-    return False
-
-
-def _to_audit_data(value: Any, *, parent_path: str = "") -> Any:
-    """递归脱敏审计数据中的密码及 TLS 私钥字段，避免敏感凭证写入审计日志"""
-    if isinstance(value, Mapping):
-        result = {}
-        for key, item in value.items():
-            key_lower = str(key).lower()
-            key_path = f"{parent_path}.{key_lower}" if parent_path else key_lower
-            if _is_sensitive_key(key_lower, key_path) and item not in (None, ""):
-                result[key] = MASKED_CONTENT
-            else:
-                result[key] = _to_audit_data(item, parent_path=key_path)
-        return result
-    if isinstance(value, list):
-        return [_to_audit_data(item, parent_path=parent_path) for item in value]
-    if isinstance(value, str) and value.lstrip().startswith(("{", "[")):
-        try:
-            parsed = json.loads(value)
-        except (ValueError, TypeError):
-            return value
-        if isinstance(parsed, (dict, list)):
-            return _to_audit_data(parsed, parent_path=parent_path)
-    return value
 
 
 class PlanViewSet(viewsets.GenericViewSet):
@@ -131,7 +94,7 @@ class PlanViewSet(viewsets.GenericViewSet):
         slz.is_valid(raise_exception=True)
         data = slz.validated_data
         data["tenant_id"] = tenant_id
-        data_after = DataDetail(data=_to_audit_data(data))
+        data_after = DataDetail(data=desensitize_audit_data(data))
 
         service = mixed_service_mgr.get(uuid=service_id)
         try:
@@ -155,7 +118,7 @@ class PlanViewSet(viewsets.GenericViewSet):
     )
     def destroy(self, request, service_id, tenant_id, plan_id, *args, **kwargs):
         service, plan = self.get_service_and_plan(service_id, plan_id, tenant_id)
-        data_before = DataDetail(data=_to_audit_data(BasePlanObjSLZ(plan).data))
+        data_before = DataDetail(data=desensitize_audit_data(BasePlanObjSLZ(plan).data))
 
         try:
             mixed_plan_mgr.delete(service, plan_id)
@@ -184,7 +147,7 @@ class PlanViewSet(viewsets.GenericViewSet):
         data["tenant_id"] = tenant_id
 
         service, plan = self.get_service_and_plan(service_id, plan_id, tenant_id)
-        data_before = DataDetail(data=_to_audit_data(BasePlanObjSLZ(plan).data))
+        data_before = DataDetail(data=desensitize_audit_data(BasePlanObjSLZ(plan).data))
 
         # 请求未提供的字段沿用当前值，避免被序列化器的默认值（空字典）覆盖
         for field in ("config", "properties"):
@@ -203,7 +166,7 @@ class PlanViewSet(viewsets.GenericViewSet):
             target=OperationTarget.ADDON_PLAN,
             attribute=f"{service.name}" + (f" - {plan.name}" if plan else ""),
             data_before=data_before,
-            data_after=DataDetail(data=_to_audit_data(BasePlanObjSLZ(plan).data)),
+            data_after=DataDetail(data=desensitize_audit_data(BasePlanObjSLZ(plan).data)),
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
 

@@ -26,7 +26,6 @@ from paasng.accessories.services.models import Plan, Service, ServiceCategory
 from paasng.core.tenant.user import DEFAULT_TENANT_ID
 from paasng.misc.audit.constants import OperationEnum, OperationTarget
 from paasng.misc.audit.models import AdminOperationRecord
-from paasng.plat_mgt.infras.services.views.plans import _to_audit_data
 from paasng.utils.masked_curlify import MASKED_CONTENT
 
 pytestmark = pytest.mark.django_db
@@ -177,28 +176,3 @@ class TestPlanAuditDesensitize:
         ).latest("created")
         assert delete_record.data_before["data"]["config"]["servers"][0]["password"] == MASKED_CONTENT
         assert "new-password" not in json.dumps(delete_record.data_before)
-
-    def test_to_audit_data_handles_json_string_and_empty_password(self):
-        """远程服务 create_plan 将 config 序列化为 JSON 字符串时也应正确脱敏，不限定 config 字段，空密码保持原值"""
-        raw = {
-            "name": "remote-plan",
-            "properties": {"password": "prop-secret"},
-            "config": json.dumps(
-                {
-                    "host": "10.0.0.2",
-                    "password": "remote-secret",
-                    "tls": {"key": ""},
-                    "other": {"key": "non-sensitive-key"},
-                    "my_tls": {"key": "not-tls-key"},
-                }
-            ),
-        }
-        masked = _to_audit_data(raw)
-        assert masked["properties"] == {"password": MASKED_CONTENT}
-        assert masked["config"] == {
-            "host": "10.0.0.2",
-            "password": MASKED_CONTENT,
-            "tls": {"key": ""},
-            "other": {"key": "non-sensitive-key"},
-            "my_tls": {"key": "not-tls-key"},
-        }

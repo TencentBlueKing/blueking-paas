@@ -507,3 +507,101 @@ test('loadEarlierHistory 在网络完成后、写入消息列表前触发 onBefo
   assert.equal(store.hasEarlierHistory, false);
   assert.deepEqual(store.messages.map(m => m.id), ['user-1', 'user-2']);
 });
+
+test('切换会话后旧会话的 loadEarlierHistory 失败不会抛出或污染新会话状态', async () => {
+  let rejectStale!: (reason?: unknown) => void;
+  let resolveNext!: (value: { records: []; next_cursor: null; last_seq: number }) => void;
+
+  handlers.getConversation = async (_project, number) => (
+    conversationState({
+      number: number ?? NUMBER,
+      conversation_id: `c${number ?? NUMBER}`,
+      is_live: (number ?? NUMBER) === 1,
+    })
+  );
+  handlers.listHistory = async (_project, number, query) => {
+    if (!query?.cursor) {
+      return { records: [], next_cursor: `cursor-${number}`, last_seq: 1 };
+    }
+    if (number === 1) {
+      return new Promise((_resolve, reject) => {
+        rejectStale = reject;
+      });
+    }
+    return new Promise((resolve) => {
+      resolveNext = resolve;
+    });
+  };
+
+  await store.enterProject(PROJECT, 1);
+  let staleHookCalled = false;
+  const staleLoad = store.loadEarlierHistory(() => {
+    staleHookCalled = true;
+  });
+  await settle();
+  assert.equal(store.loadingEarlier, true);
+
+  // 切到会话 2：立即复位 loadingEarlier，随后在会话 2 发起新的历史加载
+  await store.openConversation(2);
+  assert.equal(store.loadingEarlier, false);
+
+  const nextLoad = store.loadEarlierHistory();
+  await settle();
+  assert.equal(store.loadingEarlier, true);
+
+  // 会话 1 的旧请求随后失败：不应抛异常，也不能把会话 2 仍在途的 loadingEarlier 清掉
+  rejectStale(new Error('network down'));
+  assert.equal(await staleLoad, false);
+  assert.equal(staleHookCalled, false);
+  assert.equal(store.loadingEarlier, true);
+
+  resolveNext({ records: [], next_cursor: null, last_seq: 1 });
+  assert.equal(await nextLoad, false);
+  assert.equal(store.loadingEarlier, false);
+});
+
+test('历史加载失败留有 history-error 占位时提交回答，新开助手气泡不污染报错卡片', async () => {
+  serverState = conversationState({ pending_questions: [samplePendingQuestion] });
+  handlers.listHistory = async () => {
+    throw new Error('history timeout');
+  };
+
+  await assert.rejects(() => store.enterProject(PROJECT, NUMBER));
+  assert.equal(store.messages.length, 1);
+  assert.equal(store.messages[0].id, 'history-error');
+  assert.equal(store.hasPendingQuestions, true);
+
+  const resumeSse = controlledSse();
+  handlers.startConversationRun = async () => resumeSse.response;
+
+  const answering = store.answerQuestions([
+    {
+      tool_call_id: 'call-ask-1',
+      answers: [{ header: 'Style', selected: ['Bold'] }],
+      cancelled: false,
+    },
+  ]);
+  await settle();
+
+  // 续跑期间新开了一条助手气泡，history-error 占位卡片没有被写入 progress
+  assert.equal(store.messages.length, 2);
+  assert.equal(store.messages[0].id, 'history-error');
+  assert.equal(store.messages[0].progress ?? '', '');
+  assert.equal(store.messages[1].role, 'assistant');
+  assert.notEqual(store.messages[1].id, 'history-error');
+
+  resumeSse.send({ type: 'RUN_STARTED', runId: 'run-2' });
+  resumeSse.send({ type: 'TEXT_MESSAGE_START', messageId: 'm-resume', role: 'assistant' });
+  resumeSse.send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm-resume', delta: '收到，继续执行。' });
+  resumeSse.send({ type: 'TEXT_MESSAGE_END', messageId: 'm-resume' });
+  serverState = conversationState({ ui_event_seq: 9, pending_questions: [] });
+  resumeSse.send({ type: 'RUN_FINISHED' });
+  resumeSse.close();
+
+  const ok = await answering;
+  assert.equal(ok, true);
+  // 续跑正文与进度始终落在同一条新气泡上，而不是另开第三条
+  assert.equal(store.messages.length, 2);
+  assert.equal(store.messages[0].id, 'history-error');
+  assert.equal(store.messages[1].blocks.some(block => block.text === '收到，继续执行。'), true);
+});

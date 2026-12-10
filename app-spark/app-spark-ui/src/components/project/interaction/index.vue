@@ -35,6 +35,14 @@
         >
           加载失败，点击重试
         </button>
+        <button
+          v-else
+          type="button"
+          class="interaction-panel__earlier-trigger"
+          @click="handleManualLoadEarlier"
+        >
+          加载更早记录
+        </button>
       </div>
       <ChatMessageList
         :messages="messages"
@@ -79,7 +87,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import Message from '@/common/message';
 import AppIcon from '@/components/AppIcon.vue';
@@ -120,6 +128,17 @@ const LOAD_TOP_THRESHOLD_PX = 160;
 let restoringScroll = false;
 /** 上一次观测到的 scrollTop，用于区分向上翻与向下滚 / 初始贴底。 */
 let lastScrollTop = 0;
+/** 每次切换项目或会话递增，过滤过期历史请求的失败回调与滚动补偿。 */
+let loadEarlierToken = 0;
+/** 本次会话中尚未解码完的历史附件图片监听清理函数，切换会话或卸载时统一释放。 */
+const pendingImageCleanups = new Set<() => void>();
+
+const clearPendingImageCleanups = () => {
+  for (const cleanup of pendingImageCleanups) cleanup();
+  pendingImageCleanups.clear();
+};
+
+onBeforeUnmount(clearPendingImageCleanups);
 const pendingAskUserIds = computed(() => pendingQuestions.value.map(item => item.tool_call_id));
 const askUserContextKey = computed(() => `${projectId.value}:${conversationNumber.value ?? ''}`);
 
@@ -172,9 +191,12 @@ const handleWheel = (event: WheelEvent) => {
   void maybeLoadEarlier();
 };
 
-watch(conversationNumber, () => {
+watch([projectId, conversationNumber], () => {
+  loadEarlierToken += 1;
+  clearPendingImageCleanups();
   pinnedToBottom.value = true;
   loadEarlierFailed.value = false;
+  restoringScroll = false;
   lastScrollTop = 0;
 });
 
@@ -229,6 +251,54 @@ const findVisibleAnchor = (el: HTMLElement): { node: HTMLElement; top: number } 
 };
 
 /**
+ * 为本次新接上的尚未解码历史图片挂载一次性补偿：图片在 `nextTick` 之后才加载完成且位于当前
+ * 视口上方时，按其高度增量补齐 `scrollTop`，避免把用户正在阅读的位置往下推走。
+ */
+const trackPrependedImages = (
+  el: HTMLElement,
+  existingImages: Set<HTMLImageElement>,
+  token: number,
+) => {
+  const images = el.querySelectorAll<HTMLImageElement>('.chat-message__thumb');
+  for (let i = 0; i < images.length; i++) {
+    const img = images[i];
+    if (existingImages.has(img) || img.complete) continue;
+
+    const beforeHeight = img.getBoundingClientRect().height;
+    const cleanup = () => {
+      img.removeEventListener('load', handleLoad);
+      img.removeEventListener('error', handleError);
+      pendingImageCleanups.delete(cleanup);
+    };
+    const handleLoad = () => {
+      cleanup();
+      if (
+        token !== loadEarlierToken
+        || !el.isConnected
+        || !img.isConnected
+        || restoringScroll
+        || pinnedToBottom.value
+      ) {
+        return;
+      }
+      const imgRect = img.getBoundingClientRect();
+      const delta = imgRect.height - beforeHeight;
+      if (delta >= 0.5 && imgRect.top < el.getBoundingClientRect().top) {
+        el.scrollTop += delta;
+        lastScrollTop = el.scrollTop;
+      }
+    };
+    const handleError = () => {
+      cleanup();
+    };
+
+    img.addEventListener('load', handleLoad);
+    img.addEventListener('error', handleError);
+    pendingImageCleanups.add(cleanup);
+  }
+};
+
+/**
  * 往前接一页历史，并把视口钉在用户此刻正在看的那一条上。
  *
  * 关键点：
@@ -236,39 +306,49 @@ const findVisibleAnchor = (el: HTMLElement): { node: HTMLElement; top: number } 
  * 2. 锚点在网络请求完成后、`messages.unshift` 执行前的同一微任务里采集，确保请求耗时期间
  *    用户的惯性滚动不会被回拉；
  * 3. `await nextTick()` 在 DOM patch 完成后、浏览器绘制本帧之前同步补齐 `scrollTop`，
- *    新旧内容与滚动位置在同一帧合批提交，视觉上无闪烁、无跳动。
+ *    新旧内容与滚动位置在同一帧合批提交，视觉上无闪烁、无跳动；
+ * 4. 通过 `loadEarlierToken` 绑定当前项目/会话，切换会话后过期请求的失败或完成不会污染新会话。
  */
 const maybeLoadEarlier = async () => {
   if (!hasEarlierHistory.value || loadingEarlier.value || entering.value || restoringScroll) return;
   const el = scrollerRef.value;
   if (!el) return;
 
+  const token = loadEarlierToken;
   loadEarlierFailed.value = false;
   const snapshot: {
     anchor: { node: HTMLElement; top: number } | null;
     scrollHeight: number;
     scrollTop: number;
     wasPinnedToBottom: boolean;
+    existingImages: Set<HTMLImageElement>;
   } = {
     anchor: null,
     scrollHeight: 0,
     scrollTop: 0,
     wasPinnedToBottom: false,
+    existingImages: new Set(),
   };
 
   try {
     await projectStore.loadEarlierHistory(() => {
+      if (token !== loadEarlierToken) return;
       restoringScroll = true;
       snapshot.wasPinnedToBottom = pinnedToBottom.value;
       pinnedToBottom.value = false;
       snapshot.anchor = findVisibleAnchor(el);
       snapshot.scrollHeight = el.scrollHeight;
       snapshot.scrollTop = el.scrollTop;
+      snapshot.existingImages = new Set(
+        el.querySelectorAll<HTMLImageElement>('.chat-message__thumb'),
+      );
     });
 
-    if (!restoringScroll) return;
+    if (token !== loadEarlierToken || !restoringScroll) return;
 
     await nextTick();
+    if (token !== loadEarlierToken) return;
+
     if (el.isConnected) {
       if (snapshot.anchor?.node.isConnected) {
         const newTop = (
@@ -287,19 +367,28 @@ const maybeLoadEarlier = async () => {
       }
       lastScrollTop = el.scrollTop;
       pinnedToBottom.value = snapshot.wasPinnedToBottom && distanceFromBottom(el) < 48;
+      trackPrependedImages(el, snapshot.existingImages, token);
     }
   } catch (error) {
-    // 失败的提示由 http 层的全局拦截器给（见 `http/fetch/error-interceptor`），这里只记录状态
-    // 防止滚轮抖动时反复重试，并保证不挪动用户当前的滚动位置。
-    loadEarlierFailed.value = true;
+    // 失败的提示由 http 层的全局拦截器给（见 `http/fetch/error-interceptor`），这里只在请求仍属于
+    // 当前会话时记录失败态，防止切会话后旧失败锁住新会话，也不挪动用户当前的滚动位置。
+    if (token === loadEarlierToken) {
+      loadEarlierFailed.value = true;
+    }
     console.error('[project] 历史加载失败', error);
   } finally {
-    restoringScroll = false;
+    if (token === loadEarlierToken) {
+      restoringScroll = false;
+    }
   }
 };
 
 const handleRetryLoadEarlier = () => {
   loadEarlierFailed.value = false;
+  void maybeLoadEarlier();
+};
+
+const handleManualLoadEarlier = () => {
   void maybeLoadEarlier();
 };
 </script>
@@ -397,9 +486,9 @@ const handleRetryLoadEarlier = () => {
   animation: earlier-spin 0.8s linear infinite;
 }
 
-.interaction-panel__earlier-retry {
+.interaction-panel__earlier-retry,
+.interaction-panel__earlier-trigger {
   padding: 2px 8px;
-  color: var(--accent, #3d6dff);
   font-size: 12px;
   background: transparent;
   border: 0;
@@ -407,8 +496,28 @@ const handleRetryLoadEarlier = () => {
   cursor: pointer;
 }
 
+.interaction-panel__earlier-retry {
+  color: var(--accent, #3d6dff);
+}
+
 .interaction-panel__earlier-retry:hover {
   background: rgba(61, 109, 255, 0.08);
+}
+
+.interaction-panel__earlier-trigger {
+  color: #8b93a0;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.interaction-panel__earlier-trigger:hover {
+  color: var(--accent, #3d6dff);
+  background: rgba(61, 109, 255, 0.08);
+}
+
+.interaction-panel__earlier-retry:focus-visible,
+.interaction-panel__earlier-trigger:focus-visible {
+  outline: 2px solid var(--accent-focus, #8ea2ff);
+  outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {

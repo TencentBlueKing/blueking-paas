@@ -151,6 +151,14 @@ export const useProjectStore = defineStore('project', () => {
   // 取更早一页历史用的游标，null 表示已经翻到会话开头（或者还没拉过第一页）。
   const historyCursor = ref<string | null>(null);
   const loadingEarlier = ref(false);
+  /** 每次切换/重置会话递增，用来作废在途的 `loadEarlierHistory` 请求，避免旧请求污染新会话。 */
+  let earlierLoadGeneration = 0;
+
+  const resetEarlierHistoryState = () => {
+    earlierLoadGeneration += 1;
+    historyCursor.value = null;
+    loadingEarlier.value = false;
+  };
   const busy = computed(() => status.value !== 'idle' || entering.value || settlingRunError.value);
   /**
    * 眼前这一轮能不能停。只剩回写（`replication_pending`）时这一轮已经跑完，没有可停的。
@@ -405,8 +413,7 @@ export const useProjectStore = defineStore('project', () => {
     failedRunMayHaveChangedWorkspace.value = false;
     failedRunPreviewSyncSeq.value = 0;
     settlingRunError.value = false;
-    historyCursor.value = null;
-    loadingEarlier.value = false;
+    resetEarlierHistoryState();
     messages.value = [createWelcomeMessage()];
     resetApplyCtx();
   };
@@ -526,14 +533,23 @@ export const useProjectStore = defineStore('project', () => {
   const loadEarlierHistory = async (onBeforePrepend?: () => void): Promise<boolean> => {
     const cursor = historyCursor.value;
     const target = conversationNumber.value;
-    if (!cursor || loadingEarlier.value || !projectId.value || target == null) return false;
+    const project = projectId.value;
+    if (!cursor || loadingEarlier.value || !project || target == null) return false;
 
+    const generation = earlierLoadGeneration;
     loadingEarlier.value = true;
     try {
-      const data = await listHistory(projectId.value, target, { cursor });
+      const data = await listHistory(project, target, { cursor });
       // 这一页在路上时可能已经切走了（打开归档、新建会话），那它属于上一段对话，不能接到眼前这
-      // 段的头上。游标也一并核对：`bindConversation` 会把它清掉，那同样意味着换了一段历史。
-      if (conversationNumber.value !== target || historyCursor.value !== cursor) return false;
+      // 段的头上。代数与游标一并核对：`resetEarlierHistoryState` 会在切会话时递增代数并清空游标。
+      if (
+        earlierLoadGeneration !== generation
+        || projectId.value !== project
+        || conversationNumber.value !== target
+        || historyCursor.value !== cursor
+      ) {
+        return false;
+      }
 
       const earlier: ChatMessage[] = [];
       replayHistoryPage(createApplyContext(earlier), data.records || []);
@@ -545,8 +561,14 @@ export const useProjectStore = defineStore('project', () => {
       }
       historyCursor.value = data.next_cursor;
       return earlier.length > 0;
+    } catch (error) {
+      // 在途期间已切走会话时，旧会话的失败不再抛出给当前视图。
+      if (earlierLoadGeneration !== generation) return false;
+      throw error;
     } finally {
-      loadingEarlier.value = false;
+      if (earlierLoadGeneration === generation) {
+        loadingEarlier.value = false;
+      }
     }
   };
 
@@ -916,7 +938,7 @@ export const useProjectStore = defineStore('project', () => {
     applyState(state);
     uiEventSeq.value = 0;
     // 清在拉第一页之前：这一页失败的话，游标就该是「不知道能往前翻到哪」，而不是上一个会话的。
-    historyCursor.value = null;
+    resetEarlierHistoryState();
     messages.value = [];
     resetApplyCtx();
     let historyLoaded = false;
@@ -1042,7 +1064,7 @@ export const useProjectStore = defineStore('project', () => {
     replicationPending.value = false;
     runtimeReady.value = false;
     uiEventSeq.value = 0;
-    historyCursor.value = null;
+    resetEarlierHistoryState();
     messages.value = [];
     resetApplyCtx();
     status.value = 'idle';

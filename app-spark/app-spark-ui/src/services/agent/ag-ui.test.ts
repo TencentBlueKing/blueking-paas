@@ -128,9 +128,19 @@ test('欢迎语不是这一轮的助手消息，回复不能写进去', () => {
   assert.equal(ctx.messages[1].blocks[0].text, '你好');
 });
 
-test('这一轮的助手消息不越过用户消息往前找', () => {
+test('这一轮的助手消息不越过用户消息往前找，且跳过欢迎语与历史失败占位', () => {
   assert.equal(currentTurnAssistant([assistant('a1'), user('u2')]), undefined);
   assert.equal(currentTurnAssistant([user('u1'), assistant('a1')])?.id, 'a1');
+  assert.equal(currentTurnAssistant([createWelcomeMessage()]), undefined);
+  assert.equal(
+    currentTurnAssistant([{
+      id: 'history-error',
+      role: 'assistant',
+      tone: 'error',
+      blocks: [{ type: 'text', text: '会话历史加载失败' }],
+    }]),
+    undefined,
+  );
 });
 
 test('模型开口之前失败的一轮，报错另起一条，不接到上一轮的回复上', () => {

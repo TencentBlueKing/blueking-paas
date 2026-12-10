@@ -494,17 +494,20 @@ export const hasConversationContent = (messages: ChatMessage[]) => (
 );
 
 /**
- * 这一轮的助手消息：最后一条用户消息之后的那条，没有就是 undefined。
+ * 这一轮的可复用助手消息：最后一条用户消息之后、且不是欢迎语 / 历史失败占位的那条，没有就是 undefined。
  *
  * 不能越过用户消息往前找：一轮在模型开口之前就失败了，历史里只有 RUN_STARTED / RUN_ERROR，
  * 没有任何助手文本事件，回放时这一轮根本没有自己的助手消息。往前找会找到上一轮的回复，把这一
  * 轮的报错接到它末尾。
+ *
+ * 同样要排除 `welcome` 与 `history-error` 占位，和 `upsertMessage` / `currentAssistant` 保持同一套
+ * 口径，避免历史失败后作答待确认问题时把续跑进度写到报错占位卡片上。
  */
 export const currentTurnAssistant = (messages: ChatMessage[]) => {
   for (let index = messages.length - 1; index >= 0; index--) {
     const item = messages[index];
     if (item.role === 'user') return undefined;
-    if (item.role === 'assistant') return item;
+    if (isReusableTurnAssistant(item)) return item;
   }
   return undefined;
 };

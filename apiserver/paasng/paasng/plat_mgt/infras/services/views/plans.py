@@ -52,8 +52,8 @@ def _is_sensitive_key(key_lower: str, key_path: str) -> bool:
     return False
 
 
-def _desensitize_config(value: Any, *, parent_path: str = "") -> Any:
-    """递归脱敏方案配置中的密码及 TLS 私钥字段，避免敏感凭证写入审计日志"""
+def _to_audit_data(value: Any, *, parent_path: str = "") -> Any:
+    """递归脱敏审计数据中的密码及 TLS 私钥字段，避免敏感凭证写入审计日志"""
     if isinstance(value, Mapping):
         result = {}
         for key, item in value.items():
@@ -62,26 +62,18 @@ def _desensitize_config(value: Any, *, parent_path: str = "") -> Any:
             if _is_sensitive_key(key_lower, key_path) and item not in (None, ""):
                 result[key] = MASKED_CONTENT
             else:
-                result[key] = _desensitize_config(item, parent_path=key_path)
+                result[key] = _to_audit_data(item, parent_path=key_path)
         return result
     if isinstance(value, list):
-        return [_desensitize_config(item, parent_path=parent_path) for item in value]
-    return value
-
-
-def _to_audit_data(plan_data: Mapping[str, Any]) -> dict[str, Any]:
-    """构造用于审计日志的方案数据，对 config 中的敏感字段脱敏"""
-    result = dict(plan_data)
-    config = result.get("config")
-    if isinstance(config, str):
+        return [_to_audit_data(item, parent_path=parent_path) for item in value]
+    if isinstance(value, str) and value.lstrip().startswith(("{", "[")):
         try:
-            parsed = json.loads(config)
+            parsed = json.loads(value)
         except (ValueError, TypeError):
-            return result
-        result["config"] = _desensitize_config(parsed)
-    elif config is not None:
-        result["config"] = _desensitize_config(config)
-    return result
+            return value
+        if isinstance(parsed, (dict, list)):
+            return _to_audit_data(parsed, parent_path=parent_path)
+    return value
 
 
 class PlanViewSet(viewsets.GenericViewSet):
@@ -139,6 +131,7 @@ class PlanViewSet(viewsets.GenericViewSet):
         slz.is_valid(raise_exception=True)
         data = slz.validated_data
         data["tenant_id"] = tenant_id
+        data_after = DataDetail(data=_to_audit_data(data))
 
         service = mixed_service_mgr.get(uuid=service_id)
         try:
@@ -151,7 +144,7 @@ class PlanViewSet(viewsets.GenericViewSet):
             operation=OperationEnum.CREATE,
             target=OperationTarget.ADDON_PLAN,
             attribute=f"{service.name} - {data['name']}",
-            data_after=DataDetail(data=_to_audit_data(data)),
+            data_after=data_after,
         )
         return Response(status=status.HTTP_201_CREATED)
 

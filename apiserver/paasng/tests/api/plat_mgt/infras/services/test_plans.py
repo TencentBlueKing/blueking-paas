@@ -179,9 +179,10 @@ class TestPlanAuditDesensitize:
         assert "new-password" not in json.dumps(delete_record.data_before)
 
     def test_to_audit_data_handles_json_string_and_empty_password(self):
-        """远程服务 create_plan 将 config 序列化为 JSON 字符串时也应正确脱敏，空密码保持原值"""
+        """远程服务 create_plan 将 config 序列化为 JSON 字符串时也应正确脱敏，不限定 config 字段，空密码保持原值"""
         raw = {
             "name": "remote-plan",
+            "properties": {"password": "prop-secret"},
             "config": json.dumps(
                 {
                     "host": "10.0.0.2",
@@ -193,6 +194,7 @@ class TestPlanAuditDesensitize:
             ),
         }
         masked = _to_audit_data(raw)
+        assert masked["properties"] == {"password": MASKED_CONTENT}
         assert masked["config"] == {
             "host": "10.0.0.2",
             "password": MASKED_CONTENT,

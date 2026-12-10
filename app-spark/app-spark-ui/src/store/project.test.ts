@@ -459,3 +459,51 @@ test('提交回答发生 409 且状态同步失败时恢复原答题入口', asy
   assert.deepEqual(store.pendingQuestions, [samplePendingQuestion]);
   assert.equal(shownMessages[shownMessages.length - 1].theme, 'error');
 });
+
+test('loadEarlierHistory 在网络完成后、写入消息列表前触发 onBeforePrepend，并正确复位 loadingEarlier', async () => {
+  let pageCall = 0;
+  handlers.listHistory = async (_project, _number, query) => {
+    pageCall += 1;
+    if (!query?.cursor) {
+      return {
+        records: [
+          {
+            ui_event: null,
+            user_message: { id: 2, content: '第二轮', created_at: '2026-01-01T00:01:00Z' },
+          },
+        ],
+        next_cursor: 'cursor-1',
+        last_seq: 2,
+      };
+    }
+    return {
+      records: [
+        {
+          ui_event: null,
+          user_message: { id: 1, content: '第一轮', created_at: '2026-01-01T00:00:00Z' },
+        },
+      ],
+      next_cursor: null,
+      last_seq: 2,
+    };
+  };
+
+  await store.enterProject(PROJECT, NUMBER);
+  assert.equal(store.hasEarlierHistory, true);
+  assert.deepEqual(store.messages.map(m => m.id), ['user-2']);
+
+  let idsAtHook: string[] = [];
+  let loadingAtHook = false;
+  const prepended = await store.loadEarlierHistory(() => {
+    idsAtHook = store.messages.map(m => m.id);
+    loadingAtHook = store.loadingEarlier;
+  });
+
+  assert.equal(pageCall, 2);
+  assert.equal(prepended, true);
+  assert.deepEqual(idsAtHook, ['user-2']);
+  assert.equal(loadingAtHook, true);
+  assert.equal(store.loadingEarlier, false);
+  assert.equal(store.hasEarlierHistory, false);
+  assert.deepEqual(store.messages.map(m => m.id), ['user-1', 'user-2']);
+});

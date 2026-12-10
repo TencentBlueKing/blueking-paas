@@ -523,22 +523,28 @@ export const useProjectStore = defineStore('project', () => {
    * 用 `unshift` 原地改而不是 `messages.value = [...earlier, ...messages.value]`：后者换掉了数组
    * 本身，而 `applyCtx.messages` 指着的是原来那个，直播事件会写进一个已经没人渲染的数组里。
    */
-  const loadEarlierHistory = async () => {
+  const loadEarlierHistory = async (onBeforePrepend?: () => void): Promise<boolean> => {
     const cursor = historyCursor.value;
     const target = conversationNumber.value;
-    if (!cursor || loadingEarlier.value || !projectId.value || target == null) return;
+    if (!cursor || loadingEarlier.value || !projectId.value || target == null) return false;
 
     loadingEarlier.value = true;
     try {
       const data = await listHistory(projectId.value, target, { cursor });
       // 这一页在路上时可能已经切走了（打开归档、新建会话），那它属于上一段对话，不能接到眼前这
       // 段的头上。游标也一并核对：`bindConversation` 会把它清掉，那同样意味着换了一段历史。
-      if (conversationNumber.value !== target || historyCursor.value !== cursor) return;
+      if (conversationNumber.value !== target || historyCursor.value !== cursor) return false;
 
       const earlier: ChatMessage[] = [];
       replayHistoryPage(createApplyContext(earlier), data.records || []);
-      messages.value.unshift(...earlier);
+      // 网络与回放完成后、真正改消息数组前的同一微任务里通知调用方记下当前视口锚点，
+      // 避免请求耗时期间用户继续滚动导致锚点位置过期。
+      onBeforePrepend?.();
+      if (earlier.length) {
+        messages.value.unshift(...earlier);
+      }
       historyCursor.value = data.next_cursor;
+      return earlier.length > 0;
     } finally {
       loadingEarlier.value = false;
     }

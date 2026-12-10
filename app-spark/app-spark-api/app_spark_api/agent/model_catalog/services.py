@@ -127,6 +127,7 @@ class GatewayModelsCache:
 
         expires_at, models = entry
         if self._clock() >= expires_at:
+            self._entries.pop(key, None)
             return None
 
         return list(models)
@@ -247,13 +248,12 @@ async def resolve_model_access(
     if get_model_source() == ModelSource.DIRECT:
         return structure_direct_model_config(settings.AGENT_DIRECT_MODEL_CONFIG).to_access()
 
-    # 沙箱需要跟 token 一起收到用户租户，不能从项目归属推断。
-    if credential is None:
-        raise ModelCredentialMissingError("Calling bkaidev needs the user's BlueKing login, and the request has none")
-
     # 沙箱的 MODEL_ID 取模型列表的默认模型，前端标成「默认」的就是不选时真正跑的那个。
-    # token 本来就要交给 Runtime，先换好再拿去取列表，缓存冷时省一次换票。
+    # token 本来就要交给 Runtime，先换好再拿去取列表，缓存冷时省一次换票；由 fetch_bkaidev_access_token
+    # 保持「先校验配置、再检查登录态」的顺序。
     access_token = await fetch_bkaidev_access_token(credential, transport=transport)
+    assert credential is not None
+
     catalog = await _load_bkaidev_catalog(credential, transport=transport, access_token=access_token)
     return BkAidevModelAccess(
         base_url=build_bkaidev_llm_base_url(),

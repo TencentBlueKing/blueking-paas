@@ -21,7 +21,7 @@ import json
 import httpx2
 from django.test import RequestFactory
 
-from app_spark_api.infras.bk_paas import BKAPI_AUTHORIZATION_HEADER
+from app_spark_api.infras.bk_paas import BK_TENANT_ID_HEADER, BKAPI_AUTHORIZATION_HEADER
 from app_spark_api.infras.bk_paas.registration import aregister_user_profile
 from tests.helpers import create_user
 
@@ -72,7 +72,7 @@ async def test_a_logged_in_user_is_registered_with_the_exchanged_token(settings)
 
     assert json.loads(token_requests[0].content)["bk_token"] == "login-cookie"
     assert paas_requests[0].url.path == "/api/bkpaas3/prod/accounts/user_profile/"
-    assert paas_requests[0].headers["X-Bk-Tenant-Id"] == "tenant-alice"
+    assert paas_requests[0].headers[BK_TENANT_ID_HEADER] == "tenant-alice"
     assert json.loads(paas_requests[0].headers[BKAPI_AUTHORIZATION_HEADER]) == {
         "bk_app_code": "app-spark",
         "bk_app_secret": "app-secret-value",

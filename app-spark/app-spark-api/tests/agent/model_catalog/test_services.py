@@ -130,6 +130,25 @@ async def test_gateway_catalog_cache_does_not_cross_tenants(bkaidev_settings, up
     assert upstream.requests[-1].headers["X-Bk-Tenant-Id"] == "tenant-bob"
 
 
+def test_gateway_models_cache_drops_the_expired_entry_it_reads():
+    now = 0.0
+    cache = services.GatewayModelsCache(ttl_seconds=10.0, clock=lambda: now)
+    cache.put(("https://gw", "app", "tenant-read"), [])
+    cache.put(("https://gw", "app", "tenant-other"), [])
+
+    now = 10.0
+    assert cache.get(("https://gw", "app", "tenant-read")) is None
+    assert ("https://gw", "app", "tenant-read") not in cache._entries
+    assert ("https://gw", "app", "tenant-other") in cache._entries
+
+
+async def test_resolve_model_access_checks_configuration_before_login(bkaidev_settings):
+    bkaidev_settings.BK_API_URL_TMPL = ""
+
+    with pytest.raises(ModelAccessConfigurationError):
+        await resolve_model_access(None)
+
+
 async def test_an_unset_default_model_id_falls_back_to_deepseek_v4_flash(bkaidev_settings, upstream):
     bkaidev_settings.BKAIDEV_MODEL_CONFIG = {}
     upstream.model_ids = ["hy3", "deepseek-v4-flash"]

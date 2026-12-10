@@ -37,6 +37,7 @@ def get_user_credential(request: HttpRequest) -> UserCredential | None:
 
     :param request: Request handled by an operation guarded with login_required.
     :return: The login, tagged with the kind this site's token backend exchanges.
+    :raises ValueError: When multi-tenant mode is enabled and the authenticated user has no tenant_id.
     """
     # 跟着换票 backend 取登录态，读哪个 cookie 与送去哪个签发服务只由 BKAUTH_BACKEND_TYPE 判定一次。
     credential_type = get_access_token_backend_cls().credential_type

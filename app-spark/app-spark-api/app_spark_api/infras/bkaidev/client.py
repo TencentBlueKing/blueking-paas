@@ -22,12 +22,9 @@ import json
 
 import httpx2
 
+from app_spark_api.infras.bk_apigw import BK_TENANT_ID_HEADER, BKAPI_AUTHORIZATION_HEADER
 from app_spark_api.infras.bkaidev.entities import GatewayModel, structure_gateway_model_list
 from app_spark_api.infras.bkaidev.exceptions import BkAidevGatewayError
-
-# 蓝鲸网关的公共鉴权头，值是 JSON 字符串。只放用户态 access_token，不放 app_code / app_secret：
-# 网关按「签发 token 的应用 + 用户」鉴权，和 Runtime 调推理接口时是同一张 token。
-BKAPI_AUTHORIZATION_HEADER = "X-Bkapi-Authorization"
 
 
 def build_authorization_headers(access_token: str, *, tenant_id: str | None = None) -> dict[str, str]:
@@ -36,10 +33,13 @@ def build_authorization_headers(access_token: str, *, tenant_id: str | None = No
     :param access_token: The user's access_token for this service's app.
     :param tenant_id: The authenticated user's tenant, if supplied by the caller.
     """
+    # 只放用户态 access_token，不放 app_code / app_secret：网关按「签发 token 的应用 + 用户」鉴权，
+    # 和 Runtime 调推理接口时是同一张 token。
     headers = {BKAPI_AUTHORIZATION_HEADER: json.dumps({"access_token": access_token}, separators=(",", ":"))}
+
     # 独立探针可能只有手工提供的 token，不能替它猜租户。
     if tenant_id is not None:
-        headers["X-Bk-Tenant-Id"] = tenant_id
+        headers[BK_TENANT_ID_HEADER] = tenant_id
 
     return headers
 

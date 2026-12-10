@@ -68,3 +68,18 @@ def test_a_request_without_the_login_has_no_credential(settings, alice):
 
     # The other backend's cookie does not count: the token service would not accept it.
     assert get_user_credential(make_request(alice, cookies={"bk_ticket": "ticket-cookie"})) is None
+
+
+def test_multi_tenant_mode_uses_the_users_tenant_and_rejects_missing_tenant(settings):
+    settings.BKAUTH_BACKEND_TYPE = "bk_token"
+    settings.ENABLE_MULTI_TENANT_MODE = True
+
+    user = create_user(username="alice", tenant_id="tenant-alice")
+    credential = get_user_credential(make_request(user, cookies={"bk_token": "token-cookie"}))
+    assert credential == UserCredential(
+        type=UserCredentialType.BK_TOKEN, value="token-cookie", username="alice", tenant_id="tenant-alice"
+    )
+
+    user.tenant_id = ""
+    with pytest.raises(ValueError, match="tenant_id"):
+        get_user_credential(make_request(user, cookies={"bk_token": "token-cookie"}))

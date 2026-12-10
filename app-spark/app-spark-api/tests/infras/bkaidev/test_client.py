@@ -22,7 +22,14 @@ import logging
 import httpx2
 import pytest
 
-from app_spark_api.infras.bkaidev import BkAidevGatewayClient, BkAidevGatewayError, GatewayModel, GatewayModelProperty
+from app_spark_api.infras.bkaidev import (
+    BK_TENANT_ID_HEADER,
+    BKAPI_AUTHORIZATION_HEADER,
+    BkAidevGatewayClient,
+    BkAidevGatewayError,
+    GatewayModel,
+    GatewayModelProperty,
+)
 
 BASE_URL = "https://bkaidev.apigw.example.com/prod/openapi/aidev/gateway/llm/v1"
 ACCESS_TOKEN = "user-access-token"
@@ -83,8 +90,8 @@ async def test_the_users_token_is_the_only_credential_sent():
 
     (request,) = requests
     assert str(request.url) == f"{BASE_URL}/models"
-    assert json.loads(request.headers["X-Bkapi-Authorization"]) == {"access_token": ACCESS_TOKEN}
-    assert request.headers["X-Bk-Tenant-Id"] == "tenant-alice"
+    assert json.loads(request.headers[BKAPI_AUTHORIZATION_HEADER]) == {"access_token": ACCESS_TOKEN}
+    assert request.headers[BK_TENANT_ID_HEADER] == "tenant-alice"
     assert "Authorization" not in request.headers
 
 

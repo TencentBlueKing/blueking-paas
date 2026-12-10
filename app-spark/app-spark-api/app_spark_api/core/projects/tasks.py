@@ -64,7 +64,7 @@ async def start_int_renaming(project: Project, *, credential: UserCredential | N
         # 加密写入带 TTL 的缓存，任务只传引用、用完即删。
         await sync_to_async(rename_project_from_prompt.apply_async, thread_sensitive=False)(
             args=(project.pk, access_token),
-            **({"kwargs": {"tenant_id": tenant_id}} if tenant_id is not None else {}),
+            kwargs={"tenant_id": tenant_id},
         )
     except Exception:
         logger.exception("Starting int renaming for project %s failed", project.pk)

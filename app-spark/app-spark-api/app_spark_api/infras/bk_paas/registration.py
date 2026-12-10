@@ -27,8 +27,8 @@ from django.conf import settings
 from app_spark_api.infras.accounts.auth import get_authenticated_username
 from app_spark_api.infras.accounts.credentials import get_user_credential
 from app_spark_api.infras.bk_access_token import AccessTokenBackendConfig, get_access_token_backend_cls
+from app_spark_api.infras.bk_apigw import BK_TENANT_ID_HEADER, BKAPI_AUTHORIZATION_HEADER
 from app_spark_api.infras.bk_paas.client import (
-    BKAPI_AUTHORIZATION_HEADER,
     DEFAULT_TIMEOUT_SECONDS,
     build_gateway_base_url,
     read_gateway_json,
@@ -112,7 +112,7 @@ async def _post_user_profile(
     )
     async with httpx2.AsyncClient(
         base_url=build_gateway_base_url(),
-        headers={BKAPI_AUTHORIZATION_HEADER: authorization, "X-Bk-Tenant-Id": tenant_id},
+        headers={BKAPI_AUTHORIZATION_HEADER: authorization, BK_TENANT_ID_HEADER: tenant_id},
         timeout=DEFAULT_TIMEOUT_SECONDS,
         transport=transport,
     ) as client:

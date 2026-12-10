@@ -16,25 +16,22 @@ AUTH_SERVICE_UNAVAILABLE_CODE = "AUTH_SERVICE_UNAVAILABLE"
 AUTH_SERVICE_UNAVAILABLE_DETAIL = "蓝鲸登录服务暂时不可用，请稍后重试。"
 
 
-DEFAULT_STATIC_USERNAME = "dev_user"
-DEFAULT_STATIC_TENANT_ID = "default"
-
-
 class ImpersonateStaticUserMiddleware:
-    """将请求统一伪装为配置的静态 Django 用户（当前用于沙箱预览与本地开发）。"""
+    """将请求统一伪装为静态 Django 用户（当前用于沙箱预览与本地开发）。"""
+
+    USERNAME = "dev_user"
+    TENANT_ID = "default"
 
     def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
         self.get_response = get_response
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
-        username = getattr(settings, "IMPERSONATE_STATIC_USERNAME", DEFAULT_STATIC_USERNAME)
-        tenant_id = getattr(settings, "IMPERSONATE_STATIC_TENANT_ID", DEFAULT_STATIC_TENANT_ID)
         user_model = get_user_model()
-        user, _ = user_model._default_manager.get_or_create(**{user_model.USERNAME_FIELD: username})
+        user, _ = user_model._default_manager.get_or_create(**{user_model.USERNAME_FIELD: self.USERNAME})
         # Django 内置 auth.User 无这两个数据库字段，不能合并进 get_or_create(defaults=...)；
         # 运行时动态挂载，对齐 bkpaas_auth（DjangoAuthUserCompatibleBackend）在生产态提供的属性。
-        user.display_name = username
-        user.tenant_id = tenant_id
+        user.display_name = self.USERNAME
+        user.tenant_id = self.TENANT_ID
         request.user = user
         return self.get_response(request)
 

@@ -103,8 +103,6 @@ if BKPAAS_ENVIRONMENT:
     )
     X_FRAME_OPTIONS = "SAMEORIGIN"
 else:
-    IMPERSONATE_STATIC_USERNAME = "dev_user"
-    IMPERSONATE_STATIC_TENANT_ID = "default"
     MIDDLEWARE.append("config.auth.ImpersonateStaticUserMiddleware")
 
 ROOT_URLCONF = "config.urls"

@@ -47,7 +47,7 @@ root_urls.urlpatterns = [path("whoami", _whoami), *root_urls.urlpatterns]
 
 
 class PreviewModeTests(unittest.TestCase):
-    def test_injects_configured_static_user(self) -> None:
+    def test_injects_static_user(self) -> None:
         resp = Client().get("/whoami")
         assert resp.status_code == HTTPStatus.OK
         assert resp.json() == {"username": "dev_user", "display_name": "dev_user", "tenant_id": "default"}

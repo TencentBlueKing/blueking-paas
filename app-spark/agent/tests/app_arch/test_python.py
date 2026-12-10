@@ -225,8 +225,6 @@ def test_django_template_settings_switch_by_bkpaas_environment(monkeypatch: pyte
     assert sandbox.DEBUG is True
     assert sandbox.SECRET_KEY == "dev-insecure-change-me"
     assert sandbox.BKAUTH_ENABLE_MULTI_TENANT_MODE is False
-    assert sandbox.IMPERSONATE_STATIC_USERNAME == "dev_user"
-    assert sandbox.IMPERSONATE_STATIC_TENANT_ID == "default"
     assert "config.auth.ImpersonateStaticUserMiddleware" in sandbox.MIDDLEWARE
     assert "bkpaas_auth.middlewares.CookieLoginMiddleware" not in sandbox.MIDDLEWARE
     assert "config.auth.BkLoginRequiredMiddleware" not in sandbox.MIDDLEWARE

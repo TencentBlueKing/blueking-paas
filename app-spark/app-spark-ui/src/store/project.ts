@@ -151,6 +151,14 @@ export const useProjectStore = defineStore('project', () => {
   // 取更早一页历史用的游标，null 表示已经翻到会话开头（或者还没拉过第一页）。
   const historyCursor = ref<string | null>(null);
   const loadingEarlier = ref(false);
+  /** 每次切换/重置会话递增，用来作废在途的 `loadEarlierHistory` 请求，避免旧请求污染新会话。 */
+  let earlierLoadGeneration = 0;
+
+  const resetEarlierHistoryState = () => {
+    earlierLoadGeneration += 1;
+    historyCursor.value = null;
+    loadingEarlier.value = false;
+  };
   const busy = computed(() => status.value !== 'idle' || entering.value || settlingRunError.value);
   /**
    * 眼前这一轮能不能停。只剩回写（`replication_pending`）时这一轮已经跑完，没有可停的。
@@ -405,8 +413,7 @@ export const useProjectStore = defineStore('project', () => {
     failedRunMayHaveChangedWorkspace.value = false;
     failedRunPreviewSyncSeq.value = 0;
     settlingRunError.value = false;
-    historyCursor.value = null;
-    loadingEarlier.value = false;
+    resetEarlierHistoryState();
     messages.value = [createWelcomeMessage()];
     resetApplyCtx();
   };
@@ -523,24 +530,45 @@ export const useProjectStore = defineStore('project', () => {
    * 用 `unshift` 原地改而不是 `messages.value = [...earlier, ...messages.value]`：后者换掉了数组
    * 本身，而 `applyCtx.messages` 指着的是原来那个，直播事件会写进一个已经没人渲染的数组里。
    */
-  const loadEarlierHistory = async () => {
+  const loadEarlierHistory = async (onBeforePrepend?: () => void): Promise<boolean> => {
     const cursor = historyCursor.value;
     const target = conversationNumber.value;
-    if (!cursor || loadingEarlier.value || !projectId.value || target == null) return;
+    const project = projectId.value;
+    if (!cursor || loadingEarlier.value || !project || target == null) return false;
 
+    const generation = earlierLoadGeneration;
     loadingEarlier.value = true;
     try {
-      const data = await listHistory(projectId.value, target, { cursor });
+      const data = await listHistory(project, target, { cursor });
       // 这一页在路上时可能已经切走了（打开归档、新建会话），那它属于上一段对话，不能接到眼前这
-      // 段的头上。游标也一并核对：`bindConversation` 会把它清掉，那同样意味着换了一段历史。
-      if (conversationNumber.value !== target || historyCursor.value !== cursor) return;
+      // 段的头上。代数与游标一并核对：`resetEarlierHistoryState` 会在切会话时递增代数并清空游标。
+      if (
+        earlierLoadGeneration !== generation
+        || projectId.value !== project
+        || conversationNumber.value !== target
+        || historyCursor.value !== cursor
+      ) {
+        return false;
+      }
 
       const earlier: ChatMessage[] = [];
       replayHistoryPage(createApplyContext(earlier), data.records || []);
-      messages.value.unshift(...earlier);
+      // 网络与回放完成后、真正改消息数组前的同一微任务里通知调用方记下当前视口锚点，
+      // 避免请求耗时期间用户继续滚动导致锚点位置过期。
+      onBeforePrepend?.();
+      if (earlier.length) {
+        messages.value.unshift(...earlier);
+      }
       historyCursor.value = data.next_cursor;
+      return earlier.length > 0;
+    } catch (error) {
+      // 在途期间已切走会话时，旧会话的失败不再抛出给当前视图。
+      if (earlierLoadGeneration !== generation) return false;
+      throw error;
     } finally {
-      loadingEarlier.value = false;
+      if (earlierLoadGeneration === generation) {
+        loadingEarlier.value = false;
+      }
     }
   };
 
@@ -910,7 +938,7 @@ export const useProjectStore = defineStore('project', () => {
     applyState(state);
     uiEventSeq.value = 0;
     // 清在拉第一页之前：这一页失败的话，游标就该是「不知道能往前翻到哪」，而不是上一个会话的。
-    historyCursor.value = null;
+    resetEarlierHistoryState();
     messages.value = [];
     resetApplyCtx();
     let historyLoaded = false;
@@ -1036,7 +1064,7 @@ export const useProjectStore = defineStore('project', () => {
     replicationPending.value = false;
     runtimeReady.value = false;
     uiEventSeq.value = 0;
-    historyCursor.value = null;
+    resetEarlierHistoryState();
     messages.value = [];
     resetApplyCtx();
     status.value = 'idle';
@@ -1543,7 +1571,8 @@ export const useProjectStore = defineStore('project', () => {
    * 提交待确认问题的回答（或跳过）以继续被暂停的对话。
    *
    * 不会新增用户气泡（与后端不写 `ConversationUserMessage` 对齐，确保历史回放一致）；
-   * 仅追加一条空的助手占位消息承载加载点与续跑回复，拒绝时撤回该占位并保留原卡片。
+   * 续跑回复接到这一轮已有的助手消息上，和提问卡片同一张气泡。没有助手消息时才新开一条。
+   * 拒绝时若那条仍是空占位则撤回，提问卡片本身不会被清掉。
    */
   const answerQuestions = async (
     responses: AskUserResponseInput[],
@@ -1572,21 +1601,23 @@ export const useProjectStore = defineStore('project', () => {
     ];
     pendingQuestions.value = [];
 
-    const assistantMessage: ChatMessage = {
-      id: createId(),
-      role: 'assistant',
-      blocks: [{ type: 'text', text: '' }],
-    };
-    messages.value.push(assistantMessage);
-    const liveAssistant = messages.value[messages.value.length - 1];
+    let liveAssistant = currentTurnAssistant(messages.value);
+    if (!liveAssistant) {
+      messages.value.push({
+        id: createId(),
+        role: 'assistant',
+        blocks: [{ type: 'text', text: '' }],
+      });
+      liveAssistant = messages.value[messages.value.length - 1];
+    }
 
     return executeRun({
       payload: createAnswerRunRequest(normalizedResponses, modelId),
       liveAssistant,
       onError: async (error, refused) => {
-        // 续跑请求在服务端被拒：撤回刚压入的空助手气泡，避免对话区留下孤立报错。
+        // 续跑请求在服务端被拒：只撤回仍是空占位的助手气泡，提问卡片有内容不会走到这里。
         if (refused && !messageHasContent(liveAssistant)) {
-          removeMessagesById([assistantMessage.id]);
+          removeMessagesById([liveAssistant.id]);
         }
         if (isApiError(error, ApiErrorCode.ASK_USER_CONFLICT)) {
           try {

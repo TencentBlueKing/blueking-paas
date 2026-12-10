@@ -25,6 +25,15 @@ class AddonKind(StrEnum):
     MYSQL = "mysql"
 
 
+class PreviewStatus(StrEnum):
+    # 实例申请中
+    REQUESTING = "requesting"
+    # 持有实例
+    ACTIVE = "active"
+    # 实例已释放
+    RELEASED = "released"
+
+
 @attrs.frozen
 class AddonSpec:
     """向开发者中心申请某种服务的规则。"""

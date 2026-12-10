@@ -31,6 +31,7 @@ import pytest
 from django.test import Client
 from django.utils import timezone
 
+from app_spark_api.addons.constants import PreviewStatus
 from app_spark_api.addons.models import ProjectAddon
 from app_spark_api.agent.conversations.models import Conversation
 from app_spark_api.agent.conversations.tokens import mint_state_token
@@ -73,6 +74,10 @@ def ensure(
     return Client().post(f"/api/internal/conversations/{target.id}/addons/{kind}/", headers=headers)
 
 
+def preview_status() -> str:
+    return ProjectAddon.objects.get(project_id="spark-demo", kind="mysql").preview_status
+
+
 def test_the_first_call_enables_the_addon_and_returns_its_env(
     conversation, bk_user, fake_standalone_services: FakeStandaloneServices
 ):
@@ -83,7 +88,7 @@ def test_the_first_call_enables_the_addon_and_returns_its_env(
     assert instance_id is not None
     assert response.json() == {"kind": "mysql", "env": fake_standalone_services.credentials(instance_id)}
     record = ProjectAddon.objects.get(project_id="spark-demo", kind="mysql")
-    assert record.preview_instance_id == instance_id
+    assert (record.preview_status, record.preview_instance_id) == (PreviewStatus.ACTIVE, instance_id)
     body = json.loads(fake_standalone_services.requests[0].content)
     assert (body["tenant_id"], body["operator"]) == (bk_user.tenant_id, bk_user.username)
 
@@ -157,7 +162,7 @@ def test_a_deployment_without_a_plan_answers_readably(conversation, fake_standal
         "code": "ADDON_NOT_CONFIGURED",
         "detail": "This add-on service is not available in this deployment. Please contact an administrator.",
     }
-    assert not ProjectAddon.objects.exists()
+    assert preview_status() == PreviewStatus.RELEASED
 
 
 def test_a_failed_provision_answers_with_a_retryable_error(
@@ -172,7 +177,7 @@ def test_a_failed_provision_answers_with_a_retryable_error(
     assert response.status_code == HTTPStatus.BAD_GATEWAY
     assert response.json()["code"] == "ADDON_UNAVAILABLE"
     assert "mysql-01" not in response.json()["detail"]
-    assert not ProjectAddon.objects.exists()
+    assert preview_status() == PreviewStatus.REQUESTING
 
 
 def test_a_key_conflict_is_an_internal_error(conversation, fake_standalone_services: FakeStandaloneServices):
@@ -185,7 +190,7 @@ def test_a_key_conflict_is_an_internal_error(conversation, fake_standalone_servi
     assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
     assert response.json()["code"] == "INTERNAL_SERVER_ERROR"
     assert "abc-123" not in response.json()["detail"]
-    assert not ProjectAddon.objects.exists()
+    assert preview_status() == PreviewStatus.REQUESTING
 
 
 def test_an_unknown_kind_is_refused_without_calling_the_developer_center(

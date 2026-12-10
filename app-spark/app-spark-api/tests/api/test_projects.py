@@ -27,7 +27,8 @@ import httpx2
 import pytest
 from django.utils import timezone
 
-from app_spark_api.addons.constants import AddonKind
+from app_spark_api.addons.constants import AddonKind, PreviewStatus
+from app_spark_api.addons.exceptions import AddonUnavailableError
 from app_spark_api.addons.models import ProjectAddon
 from app_spark_api.addons.services import aensure_addon
 from app_spark_api.agent.conversations.entities import MAX_RUN_CONTENT_LENGTH
@@ -730,7 +731,27 @@ async def test_deleting_a_project_releases_its_addons(
     assert response.status_code == HTTPStatus.NO_CONTENT
     assert fake_standalone_services.instances == {}
     record = await ProjectAddon.objects.aget(project_id="spark-demo")
-    assert (record.preview_instance_id, record.preview_released_at is not None) == ("", True)
+    assert (record.preview_status, record.preview_instance_id) == (PreviewStatus.RELEASED, "")
+    assert not await Project.objects.filter(pk="spark-demo").aexists()
+
+
+async def test_deleting_a_project_releases_an_instance_whose_provisioning_answer_was_lost(
+    aapi_client, bk_user, deletion_provider, fake_standalone_services
+):
+    project = await make_project(
+        project_id="spark-demo", name="Spark Demo", owner=bk_user, tenant_id=get_tenant(bk_user).id
+    )
+    fake_standalone_services.failure_after_provision = httpx2.Response(
+        400, json={"code": "CANNOT_READ_INSTANCE_INFO", "detail": "读取失败"}
+    )
+    with pytest.raises(AddonUnavailableError):
+        await aensure_addon(project, AddonKind.MYSQL)
+    fake_standalone_services.failure_after_provision = None
+
+    response = await delete_via_api(aapi_client, "spark-demo")
+
+    assert response.status_code == HTTPStatus.NO_CONTENT
+    assert fake_standalone_services.instances == {}
     assert not await Project.objects.filter(pk="spark-demo").aexists()
 
 
@@ -751,7 +772,7 @@ async def test_a_failed_addon_release_keeps_the_project_and_can_be_retried(
     assert "add-on service" in failed.json()["detail"]
     assert "mysql-01" not in failed.json()["detail"]
     assert await Project.objects.filter(pk="spark-demo").aexists()
-    assert (await ProjectAddon.objects.aget(project_id="spark-demo")).preview_released_at is None
+    assert (await ProjectAddon.objects.aget(project_id="spark-demo")).preview_status == PreviewStatus.ACTIVE
 
     fake_standalone_services.failure = None
     succeeded = await delete_via_api(aapi_client, "spark-demo")

@@ -37,8 +37,10 @@ _INSTANCE_PATH = re.compile(r"^/api/bkpaas3/prod/system/standalone_services/inst
 class FakeStandaloneServices:
     """Hands out one MySQL instance per idempotency key, as the developer center does.
 
-    Set ``failure`` to answer every request with that response instead, and ``service_name`` to
-    register MySQL under another name, as some deployments do.
+    Set ``failure`` to answer every request with that response instead, ``failure_after_provision``
+    to provision the instance but answer the ensure with that response (the outcome the caller
+    cannot tell apart from a failure), and ``service_name`` to register MySQL under another name,
+    as some deployments do.
     """
 
     def __init__(self) -> None:
@@ -48,6 +50,7 @@ class FakeStandaloneServices:
         self.instances: dict[str, str] = {}
         self.provisioned = 0
         self.failure: httpx2.Response | None = None
+        self.failure_after_provision: httpx2.Response | None = None
 
     def client(self) -> BkPaaSClient:
         return BkPaaSClient(BASE_URL, "bk-app-spark", "secret", transport=httpx2.MockTransport(self._handle))
@@ -89,6 +92,8 @@ class FakeStandaloneServices:
             instance_id = str(uuid.uuid4())
             self.instances[instance_id] = body["key"]
             self.provisioned += 1
+        if self.failure_after_provision is not None:
+            return self.failure_after_provision
         return httpx2.Response(200, json={"instance_id": instance_id, "credentials": self.credentials(instance_id)})
 
     def _get(self, instance_id: str) -> httpx2.Response:

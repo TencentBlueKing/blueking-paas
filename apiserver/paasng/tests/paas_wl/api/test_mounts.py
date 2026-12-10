@@ -24,10 +24,22 @@ from paas_wl.bk_app.cnative.specs.constants import MountEnvName, VolumeSourceTyp
 from paas_wl.bk_app.cnative.specs.models import ConfigMapSource, Mount, PersistentStorageSource
 from paas_wl.bk_app.cnative.specs.mounts import MountManager, init_volume_source_controller
 from paas_wl.bk_app.cnative.specs.serializers import MountSLZ
-from paasng.platform.applications.constants import AppFeatureFlag
+from paasng.infras.iam.helpers import add_role_members
+from paasng.platform.applications.constants import AppFeatureFlag, ApplicationRole
 from paasng.platform.applications.models import ApplicationFeatureFlag
+from paasng.utils.basic import get_username_by_bkpaas_user_id
+from tests.utils.auth import create_user
 
 pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
+
+
+def authenticate_as_role(api_client, bk_app, role: ApplicationRole):
+    """Log in a non-owner member so the creator's permission exemption does not apply."""
+
+    user = create_user()
+    add_role_members(bk_app.code, role, get_username_by_bkpaas_user_id(user.pk))
+    api_client.force_authenticate(user=user)
+    return user
 
 
 @pytest.fixture()
@@ -503,3 +515,10 @@ class TestMountSourceViewSet:
         )
         response = api_client.delete(url)
         assert response.status_code == 400
+
+    def test_operator_reads_mount_source_but_cannot_delete(self, api_client, bk_app):
+        authenticate_as_role(api_client, bk_app, ApplicationRole.OPERATOR)
+        source_url = f"/api/bkapps/applications/{bk_app.code}/mres/mount_sources/"
+
+        assert api_client.get(f"{source_url}?source_type=PersistentStorage").status_code == 200
+        assert api_client.delete(f"{source_url}?source_type=PersistentStorage&source_name=pvc").status_code == 403

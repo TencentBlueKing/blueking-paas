@@ -29,7 +29,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from paasng.core.tenant.header import validate_tenant_id_header
-from paasng.infras.accounts.permissions.application import application_perm_class
+from paasng.infras.accounts.permissions.application import app_view_actions_perm, check_application_perm
 from paasng.infras.accounts.utils import ForceAllowAuthedApp
 from paasng.infras.iam.permissions.resources.application import AppAction
 from paasng.infras.sysapi_client.constants import ClientAction
@@ -236,7 +236,14 @@ class SysBkPluginDistributorsViewSet(viewsets.ViewSet):
 class BkPluginProfileViewSet(viewsets.ViewSet, ApplicationCodeInPathMixin):
     """Viewset for managing BkPlugin's profile"""
 
-    permission_classes = [IsAuthenticated, application_perm_class(AppAction.VIEW_BASIC_INFO)]
+    # 读取是查看。修改档案默认走基础开发。
+    permission_classes = [
+        IsAuthenticated,
+        app_view_actions_perm(
+            {"retrieve": AppAction.VIEW_BASIC_INFO},
+            default_action=AppAction.BASIC_DEVELOP,
+        ),
+    ]
 
     @swagger_auto_schema(tags=["bk_plugin"], responses={200: serializers.BkPluginProfileSLZ})
     def retrieve(self, request, code):
@@ -251,6 +258,12 @@ class BkPluginProfileViewSet(viewsets.ViewSet, ApplicationCodeInPathMixin):
     )
     def patch(self, request, code):
         """修改蓝鲸插件的档案信息。接口使用补丁（patch）协议，支持每次只传递一个字段。"""
+        # 类权限只要求基础开发。带 distributors 会改网关消费者，这一步单独要云 API 管理。
+        plugin_app = self.get_application()
+
+        if "distributors" in request.data:
+            check_application_perm(request.user, plugin_app, AppAction.MANAGE_CLOUD_API)
+
         profile = self._get_plugin().get_profile()
         serializer = serializers.BkPluginProfileSLZ(data=request.data, instance=profile)
         serializer.is_valid(raise_exception=True)
@@ -258,13 +271,13 @@ class BkPluginProfileViewSet(viewsets.ViewSet, ApplicationCodeInPathMixin):
 
         # 插件使用方，传了才更新
         if "distributors" in serializer.validated_data:
-            plugin_app = self.get_application()
             distributors = serializer.validated_data["distributors"]
             try:
                 set_distributors(plugin_app, distributors)
             except RuntimeError:
                 logger.exception(f"Unable to set distributor for {plugin_app}")
                 raise error_codes.UNABLE_TO_SET_DISTRIBUTORS
+
         return Response(serializers.BkPluginProfileSLZ(instance=profile).data)
 
     def _get_plugin(self) -> BkPlugin:
@@ -299,7 +312,14 @@ class BkPluginTagsViewSet(viewsets.ViewSet):
 class DistributorRelsViewSet(viewsets.ViewSet, ApplicationCodeInPathMixin):
     """Viewset for managing a single bk_plugin's distributor relations"""
 
-    permission_classes = [IsAuthenticated, application_perm_class(AppAction.VIEW_BASIC_INFO)]
+    # 列表是查看。变更使用方会改网关授权，默认走云 API 管理。
+    permission_classes = [
+        IsAuthenticated,
+        app_view_actions_perm(
+            {"list": AppAction.VIEW_BASIC_INFO},
+            default_action=AppAction.MANAGE_CLOUD_API,
+        ),
+    ]
 
     @swagger_auto_schema(tags=["bk_plugin"], responses={200: serializers.DistributorSLZ(many=True)})
     def list(self, request, code):
@@ -315,16 +335,17 @@ class DistributorRelsViewSet(viewsets.ViewSet, ApplicationCodeInPathMixin):
     @atomic
     def update(self, request, code):
         """更新某个插件应用所启用的“插件使用方”列表"""
+        plugin_app = self.get_application()
+
         serializer = serializers.UpdateDistributorsSLZ(data=request.data)
         serializer.is_valid(raise_exception=True)
-
-        plugin_app = self.get_application()
         distributors = serializer.validated_data["distributors"]
         try:
             set_distributors(plugin_app, distributors)
         except RuntimeError:
             logger.exception(f"Unable to set distributor for {plugin_app}")
             raise error_codes.UNABLE_TO_SET_DISTRIBUTORS
+
         return Response(serializers.DistributorSLZ(plugin_app.distributors, many=True).data)
 
 

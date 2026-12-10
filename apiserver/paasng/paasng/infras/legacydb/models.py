@@ -82,18 +82,14 @@ def get_v2_application_by_developer(username: str, session: Optional[Session] = 
 
     # 去权限中心查询用户是否有管理 Smart 应用的权限
     is_has_smart_perm = permission.allowed_manage_smart(username)
-    # 转成数据库中的值
-    is_saas = 1 if is_has_smart_perm else 0
-    # 根据关联关系, 查询所有 **不是** 从v3同步过去的应用, 最后的查询结果为用户具有开发者身份的legacy app
-    return (
-        session.query(LApplication)
-        .filter(
-            # 如果用户有管理 Smart 应用的权限，则返回所有的 Smart 应用
-            or_(LApplication.id.in_(normal_app_ids), LApplication.is_saas == is_saas),
-            LApplication.from_paasv3 != 1,
-        )
-        .all()
+    # 如果用户有管理 Smart 应用的权限，则返回所有的 Smart 应用
+    app_filter = (
+        or_(LApplication.id.in_(normal_app_ids), LApplication.is_saas == 1)
+        if is_has_smart_perm
+        else LApplication.id.in_(normal_app_ids)
     )
+    # 根据关联关系, 查询所有 **不是** 从v3同步过去的应用, 最后的查询结果为用户具有开发者身份的legacy app
+    return session.query(LApplication).filter(app_filter, LApplication.from_paasv3 != 1).all()
 
 
 @no_type_check

@@ -18,7 +18,8 @@
 
 from typing import TYPE_CHECKING
 
-from app_spark_api.infras.accounts.auth import get_authenticated_username
+from app_spark_api.core.tenant.user import get_tenant
+from app_spark_api.infras.accounts.auth import get_authenticated_user
 from app_spark_api.infras.bk_access_token import UserCredential, UserCredentialType, get_access_token_backend_cls
 
 if TYPE_CHECKING:
@@ -36,6 +37,7 @@ def get_user_credential(request: HttpRequest) -> UserCredential | None:
 
     :param request: Request handled by an operation guarded with login_required.
     :return: The login, tagged with the kind this site's token backend exchanges.
+    :raises ValueError: When multi-tenant mode is enabled and the authenticated user has no tenant_id.
     """
     # 跟着换票 backend 取登录态，读哪个 cookie 与送去哪个签发服务只由 BKAUTH_BACKEND_TYPE 判定一次。
     credential_type = get_access_token_backend_cls().credential_type
@@ -44,7 +46,9 @@ def get_user_credential(request: HttpRequest) -> UserCredential | None:
     value = request.COOKIES.get(credential_type.value) or request.META.get(_CREDENTIAL_HEADERS[credential_type])
 
     # bk_ticket 换票要带用户名（rtx），缺了它这份登录态换不出 token，与没有登录态同等处理。
-    username = get_authenticated_username(request)
+    user = get_authenticated_user(request)
+    username = user.username
     if not value or not username:
         return None
-    return UserCredential(type=credential_type, value=value, username=username)
+
+    return UserCredential(type=credential_type, value=value, username=username, tenant_id=get_tenant(user).id)

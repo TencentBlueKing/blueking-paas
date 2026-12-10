@@ -27,8 +27,9 @@ from django_dynamic_fixture import G
 from paasng.accessories.servicehub.binding_policy.manager import SvcBindingPolicyManager
 from paasng.accessories.servicehub.manager import mixed_service_mgr
 from paasng.accessories.servicehub.remote import collector
+from paasng.accessories.servicehub.remote import store as store_module
 from paasng.accessories.servicehub.remote.exceptions import RClientResponseError
-from paasng.accessories.servicehub.remote.store import get_remote_store
+from paasng.accessories.servicehub.remote.store import MemoryStore
 from paasng.accessories.servicehub.services import ServiceObj
 from paasng.accessories.services.models import Plan, Service, ServiceCategory, ServiceInstance
 from paasng.core.tenant.user import DEFAULT_TENANT_ID
@@ -113,12 +114,17 @@ def make_remote_service_data(service_id: str, name: str, plan_ids: List[str]) ->
 
 @contextmanager
 def store_remote_services(services: List[Dict], version: Optional[str] = "2.0.4") -> Iterator[None]:
-    """Store the remote services into the remote store, they are removed on exit.
+    """Store the remote services into an in-memory store, which replaces the global remote store until exit.
+
+    The global remote store is backed by redis and shared by all xdist workers, services stored in it
+    are visible to other tests, e.g. a service named "mysql" will be bound by the module creation tests,
+    because the templates preset the "mysql" service. Only code which calls `get_remote_store()` at runtime
+    sees the replaced store, `mixed_service_mgr` still uses the global one.
 
     :param services: The data of services, see `make_remote_service_data`.
     :param version: The version of the remote services, idempotent provision requires 2.0.4 or above.
     """
-    store = get_remote_store()
+    store = MemoryStore()
     config = collector.RemoteSvcConfig.from_json(
         {
             "name": "faked_remote_services",
@@ -131,10 +137,8 @@ def store_remote_services(services: List[Dict], version: Optional[str] = "2.0.4"
         mocked_get.return_value = mock_json_response(copy.deepcopy(services))
         fetched = collector.RemoteSvcFetcher(config).fetch()
     store.bulk_upsert(fetched, meta_info={"version": version}, source_config=config)
-    try:
+    with mock.patch.object(store_module, "_g_services_store", store):
         yield
-    finally:
-        store.empty()
 
 
 class StubRemoteServiceClient:

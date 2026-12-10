@@ -255,7 +255,7 @@ async def test_launch_runs_pre_start_for_django_and_skips_it_for_legacy_fastapi(
 
     # Default Django project runs manage.py migrate before spawning.
     await app.supervisor.restart()
-    assert app.pre_start_calls == [("manage.py", "migrate", "--noinput")]
+    assert app.pre_start_calls == [(str(workspace / ".venv" / "bin" / "python"), "manage.py", "migrate", "--noinput")]
 
     # A failing pre-start aborts launch before spawning a new process.
     app.listening = False

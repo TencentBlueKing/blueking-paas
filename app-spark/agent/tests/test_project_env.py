@@ -270,7 +270,7 @@ class TestRunPreStartCommand:
         # Succeeds and appends stdout to the shared app log.
         await run_pre_start_command(
             workspace,
-            ("-c", 'import os; print("migrated", os.environ["TEST_FLAG"])'),
+            (str(python), "-c", 'import os; print("migrated", os.environ["TEST_FLAG"])'),
             log,
             env={**os.environ, "TEST_FLAG": "yes"},
         )
@@ -280,7 +280,7 @@ class TestRunPreStartCommand:
         with pytest.raises(AppLaunchFailed, match=r"exited with 3\):\nbad migration$"):
             await run_pre_start_command(
                 workspace,
-                ("-c", 'import sys; print("bad migration"); sys.exit(3)'),
+                (str(python), "-c", 'import sys; print("bad migration"); sys.exit(3)'),
                 log,
                 env=dict(os.environ),
             )

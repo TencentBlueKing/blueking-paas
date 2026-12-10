@@ -1,23 +1,28 @@
 """Django settings for the workspace application."""
 
-import os
 from pathlib import Path
+
+import environ
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# Process environment only. Developer Center and the sandbox inject variables directly;
+# there is no .env file to commit.
+env = environ.Env()
+
 # Developer Center injects BKPAAS_ENVIRONMENT ("stag" / "prod") and BKPAAS_APP_SECRET at runtime.
 # Build-time collectstatic and sandbox preview leave BKPAAS_ENVIRONMENT unset.
-BKPAAS_ENVIRONMENT = os.environ.get("BKPAAS_ENVIRONMENT", "")
+BKPAAS_ENVIRONMENT = env.str("BKPAAS_ENVIRONMENT", default="")
 
 # In Developer Center deployments DEBUG must always stay False; sandbox/local defaults to True.
 if BKPAAS_ENVIRONMENT:
     DEBUG = False
 else:
-    DEBUG = os.environ.get("DJANGO_DEBUG", "true").lower() in ("1", "true", "yes")
+    DEBUG = env.bool("DJANGO_DEBUG", default=True)
 
 # Follow blueapps convention: prefer explicit override, then per-app BKPAAS_APP_SECRET.
 # Only fall back to a dev placeholder when BKPAAS_ENVIRONMENT is unset (sandbox preview & build collectstatic).
-SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY") or os.environ.get("BKPAAS_APP_SECRET") or ""
+SECRET_KEY = env.str("DJANGO_SECRET_KEY", default="") or env.str("BKPAAS_APP_SECRET", default="")
 if not SECRET_KEY:
     if BKPAAS_ENVIRONMENT:
         raise RuntimeError("BKPAAS_APP_SECRET or DJANGO_SECRET_KEY must be set when BKPAAS_ENVIRONMENT is set.")
@@ -25,15 +30,16 @@ if not SECRET_KEY:
     SECRET_KEY = "dev-insecure-change-me"
 
 # Dynamic sandbox preview hosts and PaaS domains are not known ahead of time.
-_raw_hosts = os.environ.get("DJANGO_ALLOWED_HOSTS", "*")
-ALLOWED_HOSTS = [host.strip() for host in _raw_hosts.split(",") if host.strip()]
+# env.list does not strip each piece, so "a, b" would keep the leading space.
+ALLOWED_HOSTS = [host for host in env.list("DJANGO_ALLOWED_HOSTS", cast=str.strip, default=["*"]) if host]
 
 # E2B preview proxy and PaaS Ingress terminate TLS before forwarding HTTP to the container.
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 USE_X_FORWARDED_HOST = True
 
-_raw_csrf_origins = os.environ.get("DJANGO_CSRF_TRUSTED_ORIGINS", "")
-CSRF_TRUSTED_ORIGINS = [origin.strip() for origin in _raw_csrf_origins.split(",") if origin.strip()]
+CSRF_TRUSTED_ORIGINS = [
+    origin for origin in env.list("DJANGO_CSRF_TRUSTED_ORIGINS", cast=str.strip, default=[]) if origin
+]
 
 INSTALLED_APPS = [
     "django.contrib.auth",

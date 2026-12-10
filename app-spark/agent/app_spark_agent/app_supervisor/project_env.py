@@ -158,17 +158,18 @@ async def sync_project_environment(workspace: Path, log_path: Path) -> None:
 
 async def run_pre_start_command(
     workspace: Path,
-    args: tuple[str, ...],
+    argv: tuple[str, ...],
     log_path: Path,
     *,
     env: Mapping[str, str],
 ) -> None:
-    """Run a stack's pre-start step (such as Django migrate) inside the project's environment."""
-    python = project_python(workspace)
-    command_label = " ".join(("python", *args))
+    """Run one pre-start command in the project workspace and fail the launch when it does not finish."""
+
+    # 错误里只留可执行文件名。调用方传入的往往是项目 .venv 里的绝对路径，整段贴给模型没有帮助。
+    command_label = " ".join((Path(argv[0]).name, *argv[1:]))
 
     await _run_logged_command(
-        (str(python), *args),
+        argv,
         cwd=workspace,
         env=env,
         log_path=log_path,

@@ -97,12 +97,13 @@ class TestUnboundServiceEngineAppAttachmentViewSet:
             should_remove_fields=should_remove_fields,
         )
 
-    def create_mock_rel(self, service, instance):
+    def create_mock_rel(self, service, instance, engine_app_id=None):
         rel = mock.MagicMock()
         rel.get_instance.return_value = instance
         rel.get_service.return_value = service
         rel.db_obj.service_id = str(service.uuid)
         rel.db_obj.service_instance_id = instance.uuid
+        rel.db_obj.engine_app_id = engine_app_id
         return rel
 
     @mock.patch("paasng.accessories.servicehub.views.mixed_service_mgr.list_unbound_instance_rels")
@@ -172,7 +173,8 @@ class TestUnboundServiceEngineAppAttachmentViewSet:
         mock_get_or_404.return_value = RemoteServiceObj.from_data(service_dict)
 
         instance = self.create_instance(datetime.datetime(2020, 1, 1), ["c"], ["d"], a=1, b=2, c=3, d=4)
-        mock_get_rel.return_value = self.create_mock_rel(service, instance)
+        engine_app_id = bk_module.envs.first().engine_app_id
+        mock_get_rel.return_value = self.create_mock_rel(service, instance, engine_app_id=engine_app_id)
 
         with override_settings(ENABLE_VERIFICATION_CODE=False):
             url = f"/api/bkapps/applications/{bk_app.code}/modules/{bk_module.name}/services/{service.uuid}/unbound_attachments/retrieve_field/"
@@ -181,3 +183,56 @@ class TestUnboundServiceEngineAppAttachmentViewSet:
 
         assert response.status_code == 200
         assert response.data == 4
+
+    @mock.patch("paasng.accessories.servicehub.views.mixed_service_mgr.get_unbound_instance_rel_by_instance_id")
+    @mock.patch("paasng.accessories.servicehub.views.mixed_service_mgr.get_or_404")
+    def test_delete(self, mock_get_or_404, mock_get_rel, api_client, bk_app, bk_module):
+        service = G(Service, uuid=uuid.uuid4(), logo_b64="dummy")
+        mock_get_or_404.return_value = LocalServiceObj.from_db_object(service)
+        instance = self.create_instance(datetime.datetime(2020, 1, 1), [], [])
+        mock_rel = self.create_mock_rel(service, instance, engine_app_id=bk_module.envs.first().engine_app_id)
+        mock_get_rel.return_value = mock_rel
+
+        url = f"/api/bkapps/applications/{bk_app.code}/modules/{bk_module.name}/services/{service.uuid}/unbound_attachments/?instance_id={instance.uuid}"
+        assert api_client.delete(url).status_code == status.HTTP_200_OK
+        mock_rel.recycle_resource.assert_called_once()
+
+    @mock.patch("paasng.accessories.servicehub.views.mixed_service_mgr.get_unbound_instance_rel_by_instance_id")
+    @mock.patch("paasng.accessories.servicehub.views.mixed_service_mgr.get_or_404")
+    def test_delete_and_retrieve_reject_cross_module_instance(
+        self, mock_get_or_404, mock_get_rel, api_client, bk_app, bk_module
+    ):
+        service = G(Service, uuid=uuid.uuid4(), logo_b64="dummy")
+        mock_get_or_404.return_value = LocalServiceObj.from_db_object(service)
+        instance = self.create_instance(datetime.datetime(2020, 1, 1), ["c"], ["d"], d=4)
+        mock_rel = self.create_mock_rel(service, instance, engine_app_id=uuid.uuid4())
+        mock_get_rel.return_value = mock_rel
+
+        delete_url = f"/api/bkapps/applications/{bk_app.code}/modules/{bk_module.name}/services/{service.uuid}/unbound_attachments/?instance_id={instance.uuid}"
+        assert api_client.delete(delete_url).status_code == status.HTTP_404_NOT_FOUND
+        mock_rel.recycle_resource.assert_not_called()
+
+        with override_settings(ENABLE_VERIFICATION_CODE=False):
+            retrieve_url = f"/api/bkapps/applications/{bk_app.code}/modules/{bk_module.name}/services/{service.uuid}/unbound_attachments/retrieve_field/"
+            resp = api_client.post(retrieve_url, data={"instance_id": instance.uuid, "field_name": "d"})
+        assert resp.status_code == status.HTTP_404_NOT_FOUND
+
+    @mock.patch("paasng.accessories.servicehub.views.mixed_service_mgr.get_unbound_instance_rel_by_instance_id")
+    @mock.patch("paasng.accessories.servicehub.views.mixed_service_mgr.get_or_404")
+    def test_delete_and_retrieve_require_app_perm(self, mock_get_or_404, mock_get_rel, api_client, bk_app, bk_module):
+        service = G(Service, uuid=uuid.uuid4(), logo_b64="dummy")
+        instance = self.create_instance(datetime.datetime(2020, 1, 1), ["c"], ["d"], d=4)
+        engine_app_id = bk_module.envs.first().engine_app_id
+        mock_rel = self.create_mock_rel(service, instance, engine_app_id=engine_app_id)
+        mock_get_or_404.return_value = LocalServiceObj.from_db_object(service)
+        mock_get_rel.return_value = mock_rel
+
+        with mock.patch("paasng.infras.accounts.permissions.application.user_has_app_action_perm", return_value=False):
+            delete_url = f"/api/bkapps/applications/{bk_app.code}/modules/{bk_module.name}/services/{service.uuid}/unbound_attachments/?instance_id={instance.uuid}"
+            assert api_client.delete(delete_url).status_code == status.HTTP_403_FORBIDDEN
+            mock_rel.recycle_resource.assert_not_called()
+
+            with override_settings(ENABLE_VERIFICATION_CODE=False):
+                retrieve_url = f"/api/bkapps/applications/{bk_app.code}/modules/{bk_module.name}/services/{service.uuid}/unbound_attachments/retrieve_field/"
+                resp = api_client.post(retrieve_url, data={"instance_id": instance.uuid, "field_name": "d"})
+            assert resp.status_code == status.HTTP_403_FORBIDDEN

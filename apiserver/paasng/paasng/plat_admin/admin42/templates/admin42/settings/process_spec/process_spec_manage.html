@@ -242,11 +242,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 const buildRow = (plan, isTarget) => {
                     const row = { name: plan.name || '--', changed: {} }
                     PLAN_COMPARE_COLUMNS.forEach(({ key }) => {
-                        const value = this.formatPlanResources(plan, key)
-                        row[key] = value
+                        row[key] = this.formatPlanResources(plan, key)
                         // 未选择方案时不做对比
                         row.changed[key] = isTarget && !!this.dialogSelectedPlan
-                            && value !== this.formatPlanResources(currentPlan, key)
+                            && this.planResourceChanged(currentPlan, plan, key)
                     })
                     return row
                 }
@@ -264,8 +263,15 @@ document.addEventListener('DOMContentLoaded', () => {
                         ? '--' : `${plan.max_replicas}`
                 }
                 const resources = plan[key] || {}
-                return resources.cpu && resources.memory
-                    ? `${resources.cpu} / ${resources.memory}` : '--'
+                return `${resources.cpu || '--'} / ${resources.memory || '--'}`
+            },
+            planResourceChanged(fromPlan, toPlan, key) {
+                if (key === 'max_replicas') {
+                    return fromPlan.max_replicas !== toPlan.max_replicas
+                }
+                const from = fromPlan[key] || {}
+                const to = toPlan[key] || {}
+                return from.cpu !== to.cpu || from.memory !== to.memory
             },
             // 方案下拉选项中的资源摘要
             formatPlanSummary(plan) {

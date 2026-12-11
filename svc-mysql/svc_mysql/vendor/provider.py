@@ -25,6 +25,7 @@ from django.conf import settings
 from paas_service.base_vendor import BaseProvider, InstanceData
 from paas_service.utils import WRItemList
 
+from svc_mysql.vendor.exceptions import MySQLException
 from svc_mysql.vendor.helper import MySQLAuthorizer, MySQLEngine
 from svc_mysql.vendor.tls import TLSCertificateManager
 from svc_mysql.vendor.utils import gen_addons_cert_mount_path, gen_unique_id, generate_mysql_password
@@ -100,18 +101,13 @@ class Provider(BaseProvider):
         logger.info("start create mysql addons instance...")
 
         server = self.pick_server()
-        preferred_name = params.get("engine_app_name", "")
         # egress_info perhaps format:
         # `{"egress_ips": [<ip1>, <ip2>], "digest_version": <DIGEST_VERSION>}`
         egress_info = params.get("egress_info", "{}")
         client_hosts = set(json.loads(egress_info).get("egress_ips", self.auth_ip_list)) | set(self.auth_ip_list)
 
-        # get_unique_id & password
-        # max length of uid is 16 according to gcs mysql
-        uid = gen_unique_id(preferred_name)[:16]
-        db_name = uid
-        db_user = uid
-        db_password = generate_mysql_password(settings.PASSWORD_LENGTH, settings.PASSWORD_DICTIONARY_WORDS)
+        preserve_credentials = bool(params.get("preserve_credentials"))
+        db_name, db_user, db_password = self._resolve_db_credentials(params, server, preserve_credentials)
 
         with TLSCertificateManager(server.tls) as mgr:
             # 1. 授权 Mysql 权限
@@ -124,6 +120,8 @@ class Provider(BaseProvider):
                 ssl_options=mgr.get_django_ssl_options(),
                 client_hosts=list(client_hosts),
             )
+            if preserve_credentials and authorizer.database_exists(db_name):
+                raise MySQLException(f"database {db_name} already exists on target server")
             authorizer.grant_db(user=db_user, password=db_password, db_name=db_name)
 
             # 2. 创建数据库
@@ -209,6 +207,21 @@ class Provider(BaseProvider):
 
     def patch(self, instance_data: InstanceData, params: Dict) -> InstanceData:
         raise NotImplementedError
+
+    def _resolve_db_credentials(
+        self, params: Dict, server: Server, preserve_credentials: bool
+    ) -> tuple[str, str, str]:
+        if not preserve_credentials:
+            # max length of uid is 16 according to gcs mysql
+            uid = gen_unique_id(params.get("engine_app_name", ""))[:16]
+            return uid, uid, generate_mysql_password(settings.PASSWORD_LENGTH, settings.PASSWORD_DICTIONARY_WORDS)
+
+        db_name, db_user, db_password = params.get("db_name"), params.get("db_user"), params.get("db_password")
+        if not all((db_name, db_user, db_password)):
+            raise ValueError("preserve_credentials requires db_name, db_user and db_password")
+        if str(server.host) == str(params.get("source_host")) and str(server.port) == str(params.get("source_port")):
+            raise ValueError("target server must differ from source server when preserving credentials")
+        return db_name, db_user, db_password
 
     def _template_needs_charset(self, template: str) -> bool:
         """判断模板是否包含 {charset} 或 {collation} 占位符"""

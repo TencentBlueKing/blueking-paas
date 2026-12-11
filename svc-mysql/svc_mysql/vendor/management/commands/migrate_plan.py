@@ -99,7 +99,13 @@ class Command(BaseCommand):
         target_plan = resolve_target_plan(options["target_plan"])
         developer = options.get("developer") or ""
         egress_ips = options.get("egress_ips") or list(DEFAULT_EGRESS_IPS)
-        result = prepare_migrations(scope, target_plan, developer, egress_ips)
+        result = prepare_migrations(
+            scope,
+            target_plan,
+            developer,
+            egress_ips,
+            preserve_credentials=options["preserve_credentials"],
+        )
         for message in result.skipped:
             self.stderr.write(message + "\n")
         if result.handoffs:
@@ -160,6 +166,13 @@ class Command(BaseCommand):
             action="append",
             default=None,
             help="新库授权的来源 IP，可重复。不传则为 %%，允许全部来源；plan 的 auth_ip_list 始终会授权",
+        )
+        parser.add_argument(
+            "--preserve-credentials",
+            dest="preserve_credentials",
+            action="store_true",
+            default=False,
+            help="在目标库复用源库的 db_name、username 和 password（冲突或密码策略不通过时直接失败）",
         )
 
     def _add_switch(self, subparsers) -> None:

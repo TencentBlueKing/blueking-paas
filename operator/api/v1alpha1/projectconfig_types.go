@@ -19,8 +19,12 @@
 package v1alpha1
 
 import (
+	"time"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	cfg "sigs.k8s.io/controller-runtime/pkg/config/v1alpha1"
+
+	"bk.tencent.com/paas-app-operator/pkg/config"
 )
 
 // PlatformConfig contains the config for interacting with other service
@@ -117,6 +121,9 @@ type ProjectConfig struct {
 	ResRequests  ResRequestsConfig `json:"resRequests"`
 	Autoscaling  AutoscalingConfig `json:"autoscaling"`
 	MaxProcesses int32             `json:"maxProcesses"`
+
+	// HookExecuteTimeoutSeconds is the pre-release hook execution timeout in seconds. Defaults to 900.
+	HookExecuteTimeoutSeconds int32 `json:"hookExecuteTimeoutSeconds,omitempty"`
 }
 
 // NewProjectConfig create project config
@@ -141,6 +148,7 @@ func NewProjectConfig() *ProjectConfig {
 	conf.ResRequests.ProcDefaultCPURequest = ""
 
 	conf.MaxProcesses = 8
+	conf.HookExecuteTimeoutSeconds = int32(config.DefaultHookExecuteTimeout / time.Second)
 
 	// log host path defaults
 	conf.LogHostPath.LegacyPath = "/data/bkapp/logs"
@@ -154,6 +162,15 @@ func init() {
 }
 
 // Below functions implements the ProjectConfigReader interface
+
+// GetHookExecuteTimeout returns the pre-release hook execution timeout.
+func (p *ProjectConfig) GetHookExecuteTimeout() time.Duration {
+	if p.HookExecuteTimeoutSeconds <= 0 {
+		return config.DefaultHookExecuteTimeout
+	}
+
+	return time.Duration(p.HookExecuteTimeoutSeconds) * time.Second
+}
 
 // GetMaxProcesses returns the max processes
 func (p *ProjectConfig) GetMaxProcesses() int32 {

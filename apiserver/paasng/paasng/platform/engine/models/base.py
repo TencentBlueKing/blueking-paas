@@ -24,7 +24,7 @@ from django.utils import timezone
 
 from paas_wl.bk_app.applications.models import WlApp
 from paasng.core.tenant.fields import tenant_id_field_factory
-from paasng.platform.engine.constants import JobStatus
+from paasng.platform.engine.constants import SOURCE_VERSION_NAME_MAX_LENGTH, JobStatus
 from paasng.utils.models import BkUserField, Char32UUIDField, OwnerTimestampedModel, TimestampedModel
 
 if TYPE_CHECKING:
@@ -42,7 +42,8 @@ class OperationVersionBase(TimestampedModel):
     source_type = models.CharField(verbose_name="源码托管类型", max_length=16, null=True)
     source_location = models.CharField("代码地址", max_length=2048)
     source_version_type = models.CharField("代码版本类型", max_length=64)
-    source_version_name = models.CharField("代码版本名称", max_length=64)
+    # 选择已构建镜像部署时, 该字段存放的是镜像 Tag (由分支名加构建时间等组成), 长度上限需与镜像 Tag 对齐
+    source_version_name = models.CharField("代码版本名称", max_length=SOURCE_VERSION_NAME_MAX_LENGTH)
     source_revision = models.CharField("版本号", max_length=128, null=True)
     source_comment = models.TextField("版本说明")
 

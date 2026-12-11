@@ -21,7 +21,7 @@ from paas_wl.infras.cluster.models import ClusterE2BConfig
 from paasng.platform.agent_sandbox.e2b.constants import E2BTemplateSyncStatus
 from paasng.platform.agent_sandbox.e2b.exceptions import E2BTemplateSyncInProgress
 from paasng.platform.agent_sandbox.e2b.template_sync import states, status, sync
-from paasng.platform.agent_sandbox.models import E2BSandboxTemplateSyncState
+from paasng.platform.agent_sandbox.models import E2BSandboxTemplateSyncState, SandboxAppSettings
 from tests.paasng.platform.agent_sandbox.e2b.test_utils import make_builtin_template, make_custom_template
 from tests.utils.cluster import CLUSTER_NAME_FOR_TESTING
 
@@ -51,6 +51,19 @@ class TestSyncScopedTemplate:
 
         assert clusters.names(CLUSTER_NAME_FOR_TESTING, "SandboxPool") == {template.resource_name}
         assert clusters.names(OTHER_CLUSTER, "SandboxPool") == set()
+
+    def test_custom_goes_only_to_pinned_cluster(self, clusters, bk_app):
+        """应用指定了集群时，即使该集群不在租户的分配策略里，也需要将自定义模板下发到该集群"""
+        SandboxAppSettings.objects.create(
+            application=bk_app, e2b_cluster_name=OTHER_CLUSTER, tenant_id=bk_app.tenant_id
+        )
+        template = make_custom_template(bk_app, "mine")
+
+        sync.sync_templates(resource_names={template.resource_name})
+
+        assert clusters.names(CLUSTER_NAME_FOR_TESTING, "SandboxPool") == set()
+        assert clusters.names(OTHER_CLUSTER, "SandboxPool") == {template.resource_name}
+        assert status_of(template) == {OTHER_CLUSTER: E2BTemplateSyncStatus.SUCCEEDED.value}
 
     def test_deleted_template_removes_managed_crs(self, clusters):
         for cluster in (CLUSTER_NAME_FOR_TESTING, OTHER_CLUSTER):

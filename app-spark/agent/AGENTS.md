@@ -29,9 +29,10 @@ After editing Python files, run `uv run ruff format {filename}` and `uv run mypy
 ## User project dependencies
 
 * Each workspace owns its `pyproject.toml` and `uv.lock`. The model creates them from `app-template/` with the `init_project` tool when it starts writing code; nothing is written at run start, so a chat-only turn leaves no commit. Every launch runs `uv sync` into `<workspace>/.venv`. See docs/user_app_arch.md "项目依赖".
-* Changing the template's dependencies means editing `app-template/pyproject.toml`, running `make lock-app-template`, and updating the package list in `settings.INSTRUCTIONS`. `tests/test_project_env.py` enforces all three.
+* Changing the template's dependencies means editing `app-template/pyproject.toml`, running `make lock-app-template`, and updating the package list in `app_arch/stacks.py` (`DJANGO_INSTRUCTIONS`). `tests/test_project_env.py` enforces all three.
 
 ## Running tests
 
 * All tests: `make test` (does not run `tests/e2e`)
 * ALWAYS prefer specifying test files for efficiency
+* Real-model E2E tests (`tests/e2e/`, run with `-s`) need `APP_SPARK_AGENT_*` model credentials. If `app-spark-api`'s `~/.app-spark-live-bkaidev.env` or `DEEPSEEK_API_KEY` is already present, map them over per `docs/dev_guide.md` "真实模型（E2E）".

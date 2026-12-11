@@ -153,7 +153,7 @@ def set_distributors(plugin_app: Application, distributors: Collection[BkPluginD
         except PluginApiGatewayServiceError as e:
             raise RuntimeError(f"grant permissions error on {distributor}, detail: {e}")
 
-    # Perform grant, handle removed distributors
+    # Perform revoke, handle removed distributors
     for distributor in to_removed:
         try:
             logger.info("Revoking permissions on distributer: %s, plugin: %s", distributor, plugin_app)

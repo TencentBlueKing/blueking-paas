@@ -64,10 +64,24 @@ class TestRetrieveE2BConfig:
         # api_key 只写不读
         assert resp.json() == {
             "control_plane_url": "http://e2b-gateway.bcs-system:8080",
+            "via_cluster_api_proxy": False,
             "data_plane_address": "e2b.example.com",
             "namespace": "default",
             "enabled": True,
+            "live_sandbox_count": 0,
         }
+
+    def test_retrieve_live_sandbox_count(self, plat_mgt_api_client, bk_app, init_default_cluster, e2b_config):
+        for sandbox_status in E2BSandboxStatus.active_values():
+            _create_sandbox(bk_app, init_default_cluster.name, sandbox_status)
+        # 已终止的沙箱、其他集群上的沙箱不计入
+        _create_sandbox(bk_app, init_default_cluster.name, E2BSandboxStatus.TERMINATED.value)
+        _create_sandbox(bk_app, "other-cluster", E2BSandboxStatus.RUNNING.value)
+
+        resp = plat_mgt_api_client.get(_url(init_default_cluster.name))
+
+        assert resp.status_code == status.HTTP_200_OK
+        assert resp.json()["live_sandbox_count"] == len(E2BSandboxStatus.active_values())
 
     def test_not_configured(self, plat_mgt_api_client, init_default_cluster):
         resp = plat_mgt_api_client.get(_url(init_default_cluster.name))
@@ -96,7 +110,45 @@ class TestUpsertE2BConfig:
         assert config.api_key == "real-gateway-key"
         assert config.namespace == "default"
         assert config.enabled is True
+        assert config.via_cluster_api_proxy is False
         assert config.tenant_id == init_default_cluster.tenant_id
+
+    def test_create_via_cluster_api_proxy(self, plat_mgt_api_client, init_default_cluster):
+        proxy_url = "https://bcs-api.example.com/clusters/BCS-K8S-00000/api/v1/namespaces/bcs-system/services/e2b-gateway:http/proxy"
+        resp = plat_mgt_api_client.put(
+            _url(init_default_cluster.name),
+            data={
+                "control_plane_url": proxy_url,
+                "via_cluster_api_proxy": True,
+                "data_plane_address": "e2b.example.com",
+                "api_key": "real-gateway-key",
+            },
+        )
+        assert resp.status_code == status.HTTP_204_NO_CONTENT
+
+        config = ClusterE2BConfig.objects.get(cluster=init_default_cluster)
+        assert config.control_plane_url == proxy_url
+        assert config.via_cluster_api_proxy is True
+
+    def test_update_keeps_via_cluster_api_proxy_when_omitted(
+        self, plat_mgt_api_client, init_default_cluster, e2b_config
+    ):
+        e2b_config.via_cluster_api_proxy = True
+        e2b_config.save(update_fields=["via_cluster_api_proxy"])
+
+        resp = plat_mgt_api_client.put(
+            _url(init_default_cluster.name),
+            data={
+                "control_plane_url": e2b_config.control_plane_url,
+                "data_plane_address": e2b_config.data_plane_address,
+                "enabled": False,
+            },
+        )
+        assert resp.status_code == status.HTTP_204_NO_CONTENT
+
+        e2b_config.refresh_from_db()
+        assert e2b_config.via_cluster_api_proxy is True
+        assert e2b_config.enabled is False
 
     def test_create_with_namespace(self, plat_mgt_api_client, init_default_cluster):
         resp = plat_mgt_api_client.put(

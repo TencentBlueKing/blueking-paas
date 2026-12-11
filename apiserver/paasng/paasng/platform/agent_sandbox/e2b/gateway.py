@@ -32,6 +32,7 @@ from .constants import (
     E2BGatewayOutcome,
 )
 from .exceptions import (
+    E2BClusterNotConfigured,
     E2BGatewayError,
     E2BGatewayNotFound,
     E2BGatewayTimeout,
@@ -47,6 +48,7 @@ class E2BGatewayClient:
     持有的是该集群的真实网关凭证，绝不下发给用户；用户侧用的是平台自签发的 key。
 
     :param config: 目标集群的 e2b 配置，提供网关地址与凭证
+    :raises E2BClusterNotConfigured: 配置为经集群 API Server 代理访问，但集群没有可用的 Token
     """
 
     def __init__(self, config: ClusterE2BConfig):
@@ -56,6 +58,11 @@ class E2BGatewayClient:
         self.base_url = config.control_plane_url.rstrip("/")
         self._session = requests.Session()
         self._session.headers["X-API-Key"] = config.api_key
+        if config.via_cluster_api_proxy:
+            token = config.cluster.token_value
+            if not token:
+                raise E2BClusterNotConfigured(f"cluster {self.cluster_name} has no token for api server proxy")
+            self._session.headers["Authorization"] = f"Bearer {token}"
 
     @classmethod
     def for_cluster(cls, cluster_name: str) -> Self:

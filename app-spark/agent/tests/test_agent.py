@@ -8,12 +8,13 @@ from typing import Any, cast
 
 import httpx2
 import pytest
-from pydantic_ai import Agent
+from pydantic_ai import Agent, DeferredToolRequests
 from pydantic_ai.capabilities import LocalWorkspace
 from pydantic_ai.messages import ModelMessage, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai_harness import (
+    AskUser,
     ClampOversizedMessages,
     ClearToolResults,
     DeduplicateFileReads,
@@ -76,6 +77,9 @@ def test_create_agent_scopes_tools_to_workspace(
     assert len(repo_contexts) == 1
     assert tuple(repo_contexts[0].filenames) == ("AGENTS.md",)
     assert repo_contexts[0].nested_traversal is True
+    ask_user = next(item for item in capabilities if isinstance(item, AskUser))
+    assert ask_user.answerer is None
+    assert agent.output_type == [str, DeferredToolRequests]
     assert any(isinstance(item, TieredCompaction) for item in capabilities)
     log_tool = function_tools(agent)["read_app_log"]
     assert log_tool.function_schema.json_schema["properties"] == {}
@@ -101,7 +105,7 @@ def test_extra_tools_reach_the_model_alongside_the_owned_ones(tmp_path: Path) ->
     assert set(tools["init_project"].function_schema.json_schema["properties"]) == {"name"}
 
 
-def function_tools(agent: Agent[None, str]) -> dict[str, Any]:
+def function_tools(agent: Agent[None, Any]) -> dict[str, Any]:
     """Return the function tools registered on agent, keyed by name."""
     tools: dict[str, Any] = {}
     for toolset in agent.toolsets:
@@ -116,7 +120,7 @@ def denied(name: str, patterns: Sequence[str]) -> bool:
     return any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
 
 
-def shell_of(agent: Agent[None, str]) -> Shell:
+def shell_of(agent: Agent[None, Any]) -> Shell:
     return next(item for item in agent.root_capability.capabilities if isinstance(item, Shell))
 
 
@@ -244,6 +248,7 @@ def test_the_settings_key_reaches_the_provider_when_it_is_not_in_the_environment
 def test_gateway_model_uses_access_token_header_not_bearer(monkeypatch: MonkeyPatch) -> None:
     """bkaidev 过网关靠 X-Bkapi-Authorization；OpenAI api_key 只填占位 empty。"""
     monkeypatch.setattr(settings, "BK_AIDEV_ACCESS_TOKEN", "user-access-token")
+    monkeypatch.setattr(settings, "BK_AIDEV_TENANT_ID", "tenant-alice")
     monkeypatch.setattr(settings, "MODEL_API_KEY", "must-not-become-bearer")
     monkeypatch.setattr(settings, "MODEL_BASE_URL", "https://bkaidev.test/prod/openapi/aidev/gateway/llm/v1")
     monkeypatch.setattr(settings, "MODEL_ID", "deepseek-v4-flash")
@@ -258,6 +263,7 @@ def test_gateway_model_uses_access_token_header_not_bearer(monkeypatch: MonkeyPa
     assert model.profile["supports_json_schema_output"] is True
     assert client.api_key == OPENAI_API_KEY_PLACEHOLDER
     assert headers[BKAPI_AUTHORIZATION_HEADER.lower()] == '{"access_token":"user-access-token"}'
+    assert headers["x-bk-tenant-id"] == "tenant-alice"
     assert "authorization" not in headers
     assert "must-not-become-bearer" not in headers[BKAPI_AUTHORIZATION_HEADER.lower()]
     assert "bk_app_code" not in headers[BKAPI_AUTHORIZATION_HEADER.lower()]
@@ -265,7 +271,7 @@ def test_gateway_model_uses_access_token_header_not_bearer(monkeypatch: MonkeyPa
 
 
 async def test_gateway_request_omits_bearer_authorization(monkeypatch: MonkeyPatch) -> None:
-    """OpenAI SDK 会自动加 Bearer；出站必须剥掉，只留 X-Bkapi-Authorization。"""
+    """OpenAI SDK 自动加的 Bearer 要剥掉，用户票据和租户头要保留。"""
     monkeypatch.setattr(settings, "BK_AIDEV_ACCESS_TOKEN", "user-access-token")
     monkeypatch.setattr(settings, "MODEL_API_KEY", "must-not-become-bearer")
     captured: dict[str, str] = {}
@@ -294,6 +300,7 @@ async def test_gateway_request_omits_bearer_authorization(monkeypatch: MonkeyPat
         "deepseek-v4-flash",
         "https://bkaidev.test/v1",
         "user-access-token",
+        tenant_id="tenant-alice",
         profile=settings.openai_capability_profile(),
         transport=httpx2.MockTransport(handler),
     )
@@ -304,6 +311,7 @@ async def test_gateway_request_omits_bearer_authorization(monkeypatch: MonkeyPat
 
     assert "authorization" not in captured
     assert captured[BKAPI_AUTHORIZATION_HEADER.lower()] == '{"access_token":"user-access-token"}'
+    assert captured["x-bk-tenant-id"] == "tenant-alice"
     assert "must-not-become-bearer" not in captured[BKAPI_AUTHORIZATION_HEADER.lower()]
 
 
@@ -422,6 +430,29 @@ def test_file_tools_cannot_see_sibling_state_dir(
 
     for outside in (f"../{state_dir.name}/context.json", str(state_dir / "context.json")):
         assert "outside" in read_file_result(agent, outside)
+
+
+async def test_agent_instructions_switch_dynamically_for_restored_legacy_fastapi_workspace(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """The same Agent instance picks Django for empty workspaces and FastAPI after restoring legacy code."""
+    monkeypatch.setattr(settings, "MODEL_API_KEY", "not-used-by-this-test")
+    seen_instructions: list[str] = []
+
+    async def capture(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        seen_instructions.append(info.instructions or "")
+        yield "ok"
+
+    agent = create_agent(tmp_path)
+    model = FunctionModel(stream_function=capture)
+
+    await agent.run("turn 1", model=model)
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "old"\ndependencies = ["fastapi>=0.143.0"]\n')
+    await agent.run("turn 2", model=model)
+
+    assert "config.wsgi:application" in seen_instructions[0]
+    assert "main:app" in seen_instructions[1]
 
 
 def test_create_agent_rejects_file_workspace(tmp_path: Path) -> None:

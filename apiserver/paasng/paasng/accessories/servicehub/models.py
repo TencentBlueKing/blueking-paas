@@ -224,6 +224,32 @@ class UnboundRemoteServiceEngineAppAttachment(OwnerTimestampedModel):
         unique_together = ("service_id", "engine_app", "service_instance_id")
 
 
+class StandaloneServiceInstance(AuditedModel):
+    """独立增强服务实例登记：归属方 <-> 远程增强服务实例。
+
+    实例由第三方系统直接申请和管理，不属于开发者中心应用，因此不走 EngineApp 维度的绑定关系。
+    实例在归属方内部分配给谁由归属方自己记录；这里只记录实例的归属方，用于隔离不同归属方的实例。
+    不保存凭证，凭证每次从远程服务实时读取。
+    """
+
+    owner = models.CharField(verbose_name="归属方", max_length=32)
+    service_id = Char32UUIDField(verbose_name="远程增强服务 ID")
+    plan_id = Char32UUIDField(verbose_name="远程增强服务 Plan ID")
+    instance_id = Char32UUIDField(verbose_name="远程增强服务实例 ID", unique=True)
+    key = models.CharField(
+        verbose_name="键",
+        max_length=64,
+        help_text="幂等键，由归属方提供，同一归属方、同一服务下相同的键对应同一个实例",
+    )
+    tenant_id = tenant_id_field_factory()
+
+    class Meta:
+        unique_together = ("owner", "service_id", "key")
+
+    def __str__(self):
+        return f"{self.owner}-{self.service_id}-{self.instance_id}"
+
+
 class ServiceDBProperties:
     """Storing service related database properties"""
 

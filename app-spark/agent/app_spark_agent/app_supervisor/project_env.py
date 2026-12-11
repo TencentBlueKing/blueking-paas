@@ -50,6 +50,9 @@ SYNC_TIMEOUT_SECONDS = 300.0
 # 失败时交回模型的 uv 输出尾巴。uv 把真正的原因写在最后几行，全文在应用日志里。
 SYNC_OUTPUT_TAIL_CHARS = 2000
 
+# 启动前钩子（如 Django migrate）的超时上限。建表正常在一两秒内完成，留足余量防冷盘抖动。
+PRE_START_TIMEOUT_SECONDS = 60.0
+
 # 指向 agent 自己的环境，交给项目的 uv 会出事：UV_PROJECT_ENVIRONMENT 会让 uv sync 把 agent
 # 的 venv 按项目依赖「对齐」掉；VIRTUAL_ENV 是以 `uv run` 启动 agent 时留下的，只会招来
 # 「与项目环境不符」的告警。
@@ -126,14 +129,7 @@ def require_project(workspace: Path) -> None:
 
 
 async def sync_project_environment(workspace: Path, log_path: Path) -> None:
-    """Bring workspace/.venv in line with the project's lock file, installing what is missing.
-
-    The uv output is appended to log_path, where read_app_log finds it next to the
-    application's own output.
-
-    :raises AppLaunchFailed: The workspace has no project yet, or uv is missing, timed out, or
-        could not install the dependencies.
-    """
+    """Bring workspace/.venv in line with the project's lock file, installing what is missing."""
     require_project(workspace)
 
     uv = shutil.which("uv")
@@ -143,48 +139,103 @@ async def sync_project_environment(workspace: Path, log_path: Path) -> None:
             "The workspace code did not cause this and cannot fix it; report it to the user."
         )
 
-    # uv 的输出直接写进日志文件，不走管道：超时或被取消时已经打出来的诊断照样留在日志里。
+    # 不加 --frozen / --locked：模型手改 pyproject.toml 却没重新锁时，就地重锁比报错让它再跑一遍
+    # 更直接。uv.lock 因此可能在 launch 时被改写，它本来就是项目文件，会随这一轮一起保存。
+    await _run_logged_command(
+        (uv, "sync", "--no-dev"),
+        cwd=workspace,
+        env=uv_environ(os.environ),
+        log_path=log_path,
+        timeout_seconds=SYNC_TIMEOUT_SECONDS,
+        start_error="`uv sync` could not be started: {exc}",
+        timeout_error=(
+            f"Installing the project's dependencies did not finish within {SYNC_TIMEOUT_SECONDS:.0f}s; "
+            "the package index may be unreachable from the sandbox. The last output of `uv sync`:\n{tail}"
+        ),
+        exit_error="Installing the project's dependencies failed (`uv sync` exited with {code}):\n{tail}",
+    )
+
+
+async def run_pre_start_command(
+    workspace: Path,
+    argv: tuple[str, ...],
+    log_path: Path,
+    *,
+    env: Mapping[str, str],
+) -> None:
+    """Run one pre-start command in the project workspace and fail the launch when it does not finish."""
+
+    # 错误里只留可执行文件名。调用方传入的往往是项目 .venv 里的绝对路径，整段贴给模型没有帮助。
+    command_label = " ".join((Path(argv[0]).name, *argv[1:]))
+
+    await _run_logged_command(
+        argv,
+        cwd=workspace,
+        env=env,
+        log_path=log_path,
+        timeout_seconds=PRE_START_TIMEOUT_SECONDS,
+        start_error=f"Pre-start command `{command_label}` could not be started: {{exc}}",
+        timeout_error=(
+            f"Pre-start command `{command_label}` did not finish within {PRE_START_TIMEOUT_SECONDS:.0f}s:\n{{tail}}"
+        ),
+        exit_error=f"Pre-start command `{command_label}` failed (exited with {{code}}):\n{{tail}}",
+    )
+
+
+async def _run_logged_command(
+    argv: tuple[str, ...],
+    *,
+    cwd: Path,
+    env: Mapping[str, str],
+    log_path: Path,
+    timeout_seconds: float,
+    start_error: str,
+    timeout_error: str,
+    exit_error: str,
+) -> None:
+    """Run one workspace subprocess with its output appended to log_path and bounded by timeout_seconds."""
+
+    # 输出直接写进日志文件，不走管道：超时或被取消时已经打出来的诊断照样留在日志里。
     # 也躲开了管道的一个坑：Process.wait() 要等管道读到 EOF 才返回，构建后端若 setsid 出一个
-    # 继承了输出的进程，杀掉 uv 的进程组也关不掉写端，wait() 就永远等不到，launch 锁跟着不放。
+    # 继承了输出的进程，杀掉子进程组也关不掉写端，wait() 就永远等不到，launch 锁跟着不放。
     with _open_output(log_path) as output:
         start = output.seek(0, os.SEEK_END)
         try:
-            # 不加 --frozen / --locked：模型手改 pyproject.toml 却没重新锁时，就地重锁比报错让它再跑一遍
-            # 更直接。uv.lock 因此可能在 launch 时被改写，它本来就是项目文件，会随这一轮一起保存。
             process = await asyncio.create_subprocess_exec(
-                uv,
-                "sync",
-                "--no-dev",
-                cwd=workspace,
-                env=uv_environ(os.environ),
+                *argv,
+                cwd=cwd,
+                env=dict(env),
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=output,
                 stderr=asyncio.subprocess.STDOUT,
-                # 独立进程组：超时或被取消时，连 uv 拉起的构建后端一起杀掉。
+                # 独立进程组：超时或被取消时，连子进程拉起的构建后端或孙进程一起杀掉。
                 start_new_session=True,
             )
         except OSError as exc:
-            raise AppLaunchFailed(f"`uv sync` could not be started: {exc}") from exc
+            raise AppLaunchFailed(_render_error_message(start_error, exc=exc)) from exc
 
         try:
-            await asyncio.wait_for(process.wait(), SYNC_TIMEOUT_SECONDS)
+            await asyncio.wait_for(process.wait(), timeout_seconds)
         except TimeoutError:
             tail = await asyncio.to_thread(_read_tail, output, start)
-            raise AppLaunchFailed(
-                f"Installing the project's dependencies did not finish within {SYNC_TIMEOUT_SECONDS:.0f}s; "
-                f"the package index may be unreachable from the sandbox. The last output of `uv sync`:\n{tail}"
-            ) from None
+            raise AppLaunchFailed(_render_error_message(timeout_error, tail=tail)) from None
         finally:
-            # 超时之外，所在的 launch 被取消也走这里。不收掉就会留下一个没人等的 uv。
+            # 超时之外，所在的 launch 被取消也走这里。不收掉就会留下一个没人等的孤儿进程。
             if process.returncode is None:
                 killpg_ignore_absent(process.pid, signal.SIGKILL)
                 await process.wait()
 
         if process.returncode != 0:
             tail = await asyncio.to_thread(_read_tail, output, start)
-            raise AppLaunchFailed(
-                f"Installing the project's dependencies failed (`uv sync` exited with {process.returncode}):\n{tail}"
-            )
+            raise AppLaunchFailed(_render_error_message(exit_error, code=process.returncode, tail=tail))
+
+
+def _render_error_message(template: str, **values: object) -> str:
+    """Replace known error placeholders without interpreting command output as a format string."""
+    for name, value in values.items():
+        template = template.replace(f"{{{name}}}", str(value))
+
+    return template
 
 
 def _open_output(log_path: Path) -> IO[bytes]:

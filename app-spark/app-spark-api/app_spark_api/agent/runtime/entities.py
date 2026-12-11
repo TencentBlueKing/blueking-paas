@@ -18,12 +18,16 @@
 
 from __future__ import annotations
 
+import logging
 import posixpath
 from collections.abc import Awaitable, Callable
 from pathlib import PurePosixPath
 from typing import Any, Literal
 
 import attrs
+from cattrs import Converter
+from cattrs.errors import BaseValidationError
+from cattrs.v import transform_error
 
 from app_spark_api.agent.runtime.constants import ENV_PREFIX, MODEL_ENV_NAMES
 from app_spark_api.agent.runtime.exceptions import (
@@ -32,6 +36,16 @@ from app_spark_api.agent.runtime.exceptions import (
     ModelAccessConfigurationError,
 )
 from app_spark_api.utils import structure_config, validate_non_empty_string
+from app_spark_api.utils.attrs import make_strict_structure_hook, register_strict_tuple_hook
+
+logger = logging.getLogger(__name__)
+
+# Agent Runtime 的 HTTP 响应未来会新增字段，不开 forbid_extra_keys；
+# 读到的字段按 JSON 类型严格校验，避免把 "false" 折成 True 或把 {} / "" 折成空元组。
+_payload_converter = Converter()
+_payload_converter.register_structure_hook(str, make_strict_structure_hook(str))
+_payload_converter.register_structure_hook(bool, make_strict_structure_hook(bool))
+register_strict_tuple_hook(_payload_converter)
 
 
 def validate_agent_extra_env(_: object, attribute: attrs.Attribute[dict[str, str]], value: dict[str, str]) -> None:
@@ -211,6 +225,65 @@ class AttachmentInput:
 
 
 @attrs.frozen
+class AskUserOption:
+    """One selectable option inside a pending `ask_user_question` prompt."""
+
+    label: str
+    description: str = ""
+
+
+@attrs.frozen
+class AskUserQuestion:
+    """One structured question inside a pending `ask_user_question` prompt."""
+
+    header: str
+    question: str
+    options: tuple[AskUserOption, ...]
+    multi_select: bool = False
+
+
+@attrs.frozen
+class PendingQuestion:
+    """One unanswered `ask_user_question` tool call currently pausing the Runtime."""
+
+    tool_call_id: str
+    questions: tuple[AskUserQuestion, ...]
+
+
+@attrs.frozen
+class AskUserAnswerInput:
+    """One answered question sent to resume a paused `ask_user_question` call."""
+
+    header: str
+    selected: tuple[str, ...] = ()
+    custom_answer: str | None = None
+
+    def as_wire_payload(self) -> dict[str, Any]:
+        """Serialize to the camelCase wire format accepted by the Agent Runtime."""
+        payload: dict[str, Any] = {"header": self.header, "selected": list(self.selected)}
+        if self.custom_answer is not None:
+            payload["customAnswer"] = self.custom_answer
+        return payload
+
+
+@attrs.frozen
+class AskUserResponseInput:
+    """One deferred tool call response sent via `forwardedProps.askUserResponses`."""
+
+    tool_call_id: str
+    answers: tuple[AskUserAnswerInput, ...] = ()
+    cancelled: bool = False
+
+    def as_wire_payload(self) -> dict[str, Any]:
+        """Serialize to the camelCase wire format accepted by the Agent Runtime."""
+        return {
+            "toolCallId": self.tool_call_id,
+            "answers": [answer.as_wire_payload() for answer in self.answers],
+            "cancelled": self.cancelled,
+        }
+
+
+@attrs.frozen
 class GitRemote:
     """How a Runtime is told to persist its workspace into the Project's repository.
 
@@ -316,17 +389,19 @@ class DirectModelConfig:
 class BkAidevModelAccess:
     """What a Runtime is told so it can call bkaidev on the user's behalf.
 
-    Carries the access_token alone, no app credentials, so nothing in the sandbox can mint a
+    Carries the user's access_token and tenant, no app credentials, so nothing in the sandbox can mint a
     token of its own.
 
     :param base_url: The gateway's OpenAI-compatible v1 root.
     :param access_token: The user's access_token for the configured app.
+    :param tenant_id: The authenticated user's tenant, sent with the token to the gateway.
     :param model_id: The model the Runtime asks the gateway for.
     """
 
     base_url: str = attrs.field(validator=validate_non_empty_string)
     access_token: str = attrs.field(repr=False, validator=validate_non_empty_string)
     model_id: str = attrs.field(validator=validate_non_empty_string)
+    tenant_id: str = attrs.field(validator=validate_non_empty_string)
 
 
 # Exactly one of the two, so a provider never has to guess what a missing value was meant to be.
@@ -412,6 +487,7 @@ class RuntimeHealth:
     dev_server_status: str | None = None
     run_id: str | None = None
     model_ready: bool = True
+    pending_questions: tuple[PendingQuestion, ...] = ()
 
     @classmethod
     def from_payload(cls, payload: Any) -> RuntimeHealth:
@@ -438,9 +514,38 @@ class RuntimeHealth:
                 ),
                 run_id=None if payload["run_id"] is None else str(payload["run_id"]),
                 model_ready=bool(payload["model_ready"]),
+                pending_questions=_parse_pending_questions(payload.get("pending_questions")),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise AgentUnavailableError(f"Unreadable /health response: {exc}") from exc
+
+
+def _parse_pending_questions(raw: object) -> tuple[PendingQuestion, ...]:
+    """Parse ``pending_questions`` from ``/health`` without letting malformed entries break health reads.
+
+    Mirrors the Agent's ``PendingAskUser.requests()`` fallback: malformed entries (or a non-list
+    value from schema drift) are logged and skipped instead of rejecting the entire ``/health``
+    snapshot, so callers can still inspect conversation state or send a new message to bypass.
+    """
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        logger.warning(
+            "Ignoring malformed pending_questions in /health: expected list, got %s",
+            type(raw).__name__,
+        )
+        return ()
+
+    parsed: list[PendingQuestion] = []
+    for index, item in enumerate(raw):
+        try:
+            parsed.append(_payload_converter.structure(item, PendingQuestion))
+        except BaseValidationError as exc:
+            reasons = "; ".join(transform_error(exc, path=f"$.pending_questions[{index}]"))
+            logger.warning("Skipping malformed pending question in /health: %s", reasons)
+        except (TypeError, ValueError) as exc:
+            logger.warning("Skipping malformed pending question in /health at index %d: %s", index, exc)
+    return tuple(parsed)
 
 
 @attrs.frozen

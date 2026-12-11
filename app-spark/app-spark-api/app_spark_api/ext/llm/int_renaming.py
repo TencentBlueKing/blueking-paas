@@ -104,7 +104,7 @@ async def generate_project_name(prompt: str, *, llm: LLMClient) -> str | None:
 
     Example::
 
-        llm = build_llm_client(access_token=token)
+        llm = build_llm_client(access_token=token, tenant_id=tenant_id)
         name = await generate_project_name("做一个番茄钟，能统计每天专注了多久", llm=llm)
         # name == "番茄专注钟"
 

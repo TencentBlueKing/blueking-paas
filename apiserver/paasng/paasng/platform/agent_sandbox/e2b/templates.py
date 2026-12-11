@@ -107,7 +107,7 @@ def create_custom_template(application: Application, template_id: str, **spec: A
     if max_length < TEMPLATE_ID_MIN_LENGTH:
         raise E2BAppCodeTooLong(f"app code {application.code} is too long to create custom templates")
     if len(template_id) > max_length:
-        raise E2BTemplateIDTooLong(f"template id of app {application.code} must be at most {max_length} characters")
+        raise E2BTemplateIDTooLong(application.code, max_length)
     resource_name = make_custom_resource_name(application, template_id)
 
     # 校验应用下的自定义模板数量是否已达上限
@@ -169,6 +169,22 @@ def delete_custom_templates_of(application: Application) -> None:
     """应用删除时，一并删除它的自定义模板。沙箱随应用一起作废，不再检查"""
     for template in E2BSandboxTemplate.objects.filter(application=application):
         delete_template(template, force=True)
+
+
+def resync_custom_templates_of(application: Application) -> None:
+    """应用可调度的集群变化后（如修改了指定的 e2b 集群），把它的自定义模板下发到新的目标集群。
+
+    原集群上的 CR 不清理，那里可能还有未终止的沙箱
+    """
+    templates = list(E2BSandboxTemplate.objects.filter(application=application))
+    if not templates:
+        return
+
+    with transaction.atomic():
+        for template in templates:
+            mark_pending(template)
+        resource_names = [t.resource_name for t in templates]
+        transaction.on_commit(lambda: sync_e2b_templates_task.delay(resource_names=resource_names))
 
 
 def has_active_sandboxes(template: E2BSandboxTemplate) -> bool:

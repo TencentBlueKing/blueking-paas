@@ -40,6 +40,10 @@ const axiosInstance = axios.create({
  * request interceptor
  */
 axiosInstance.interceptors.request.use((config) => {
+  // 覆盖浏览器自带的 Accept-Language，与当前界面语言保持一致。
+  config.headers = config.headers || {};
+  config.headers['Accept-Language'] = store.state.localLanguage || 'en';
+
   // 绝对路径不走 mock
   if (!/^(https|http)?:\/\//.test(config.url)) {
     const prefix = config.url.indexOf('?') === -1 ? '?' : '&';
@@ -213,8 +217,9 @@ function handleReject(error, config) {
     } else if (status === 500) {
       nextError.message = i18n.t('系统出现异常');
     } else if (status === 502) {
-      // 屏蔽 502
       nextError.message = i18n.t('系统出现异常');
+      if (config.rejectOn502) return Promise.reject(nextError);
+      // 兼容既有页面屏蔽 502 的行为。
       if (nextError.response.config.urlId === 'getClusterList') {
         return Promise.resolve({ data: {} });
       }
@@ -275,6 +280,8 @@ function initConfig(method, url, userConfig) {
     requestId: `${method}_${url}`,
     // 是否全局捕获异常
     globalError: true,
+    // 是否将 502 交给调用方按失败处理
+    rejectOn502: false,
     // 是否直接复用缓存的请求
     fromCache: false,
     // 是否在请求发起前清楚缓存

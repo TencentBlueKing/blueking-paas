@@ -27,8 +27,11 @@ from typing import Any, Self
 import httpx2
 from django.conf import settings
 
+from app_spark_api.infras.bk_apigw import BKAPI_AUTHORIZATION_HEADER
 from app_spark_api.infras.bk_paas.entities import (
     AppBasicInfoValidation,
+    ArchiveOperation,
+    ArchiveResult,
     CreatedApp,
     Deployment,
     DeploymentResult,
@@ -40,8 +43,6 @@ from app_spark_api.infras.bk_paas.exceptions import (
     BkPaaSUnavailableError,
 )
 
-# 蓝鲸网关公共鉴权头，值是 JSON 字符串。
-BKAPI_AUTHORIZATION_HEADER = "X-Bkapi-Authorization"
 # 单次请求的超时秒数。最慢的是上传源码包：开发者中心要先把包下载下来，它对 20MB 以内的包承诺 30 秒内返回。
 DEFAULT_TIMEOUT_SECONDS = 60.0
 
@@ -189,6 +190,35 @@ class BkPaaSClient:
             f"{self._build_module_path(code, module)}/deployments/{deployment_id}/result/"
         )
         return structure_payload(read_gateway_json(response), DeploymentResult)
+
+    async def interrupt_deployment(self, code: str, module: str, deployment_id: str, operator: str) -> None:
+        """Ask the developer center to interrupt a deployment.
+
+        成功只代表受理，中断通常 1-5 秒后才生效，要继续看部署结果，以 interrupted 为准。
+        """
+        response = await self._client.post(
+            f"{self._build_module_path(code, module)}/deployments/{deployment_id}/interruptions/",
+            json={"operator": operator},
+        )
+        read_gateway_json(response)
+
+    async def archive(self, code: str, module: str, operator: str) -> ArchiveOperation:
+        """Archive the module from the production environment.
+
+        环境已经归档时，开发者中心不新建归档操作，直接返回上一次成功的那个。
+        """
+        # 开发者中心网关路径沿用历史名称 /offlines/，客户端对外统一暴露为 archive。
+        response = await self._client.post(
+            f"{self._build_module_path(code, module)}/envs/prod/offlines/", json={"operator": operator}
+        )
+        return ArchiveOperation.from_payload(read_gateway_json(response))
+
+    async def get_archive_result(self, code: str, module: str, archive_operation_id: str) -> ArchiveResult:
+        """Return where an archive operation has got to."""
+        response = await self._client.get(
+            f"{self._build_module_path(code, module)}/offlines/{archive_operation_id}/result/"
+        )
+        return ArchiveResult.from_payload(read_gateway_json(response))
 
     @staticmethod
     def _build_module_path(code: str, module: str) -> str:

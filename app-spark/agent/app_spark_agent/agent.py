@@ -7,7 +7,7 @@ from typing import Any, Protocol, cast
 
 import httpx2
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient
-from pydantic_ai import Agent
+from pydantic_ai import Agent, DeferredToolRequests
 from pydantic_ai.capabilities import AbstractCapability, LocalWorkspace
 from pydantic_ai.messages import ModelMessage, ToolCallPart
 from pydantic_ai.models import Model, infer_model
@@ -17,6 +17,7 @@ from pydantic_ai.profiles import ModelProfile
 from pydantic_ai.providers import Provider, infer_provider_class
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai_harness import (
+    AskUser,
     ClampOversizedMessages,
     ClearToolResults,
     DeduplicateFileReads,
@@ -29,6 +30,7 @@ from pydantic_ai_harness.repo_context import RepoContext
 from pydantic_ai_harness.shell import LLM_API_KEY_ENV_PATTERNS
 
 from app_spark_agent import settings
+from app_spark_agent.app_arch.stacks import resolve_workspace_stack
 from app_spark_agent.app_supervisor.project_env import uv_environ
 from app_spark_agent.bkaidev.auth import (
     OPENAI_API_KEY_PLACEHOLDER,
@@ -66,6 +68,7 @@ def build_model() -> Model:
             settings.resolved_model_id(),
             settings.MODEL_BASE_URL.strip(),
             token,
+            tenant_id=settings.BK_AIDEV_TENANT_ID,
             profile=settings.openai_capability_profile(),
         )
 
@@ -82,6 +85,7 @@ def _build_gateway_model(
     base_url: str,
     access_token: str,
     *,
+    tenant_id: str | None = None,
     profile: ModelProfile,
     transport: httpx2.AsyncBaseTransport | None = None,
 ) -> OpenAIChatModel:
@@ -94,7 +98,7 @@ def _build_gateway_model(
     client = AsyncOpenAI(
         base_url=base_url,
         api_key=OPENAI_API_KEY_PLACEHOLDER,
-        default_headers=authorization_headers(access_token),
+        default_headers=authorization_headers(access_token, tenant_id=tenant_id),
         http_client=DefaultAsyncHttpxClient(transport=WithoutAuthorization(transport)),
     )
     return OpenAIChatModel(
@@ -216,7 +220,7 @@ def create_agent(
     *,
     state_dir: Path | None = None,
     extra_tools: Sequence[Any] = (),
-) -> Agent[None, str]:
+) -> Agent[None, str | DeferredToolRequests]:
     """Create the coding agent scoped to workspace.
 
     The harness file tools bound paths to workspace and mark .git and common secret files
@@ -271,17 +275,27 @@ def create_agent(
                 "APP_SPARK_AGENT_*",
             ),
         ),
-        # 只有 workspace 这一个 repo。「怎么写应用」在 settings.INSTRUCTIONS 里无条件生效，
-        # 不再拿第二个 RepoContext 指向本包安装目录。
+        # 只有 workspace 这一个 repo。「怎么写应用」由下方的动态 instructions 回调按工作区技术栈
+        # 注入，不再拿第二个 RepoContext 指向本包安装目录。
         RepoContext(
             filenames=("AGENTS.md",),
             nested_traversal=True,
         ),
+        # answerer=None 让提问走 DeferredToolRequests 暂停本轮，而不是在进程内挂住 Future：
+        # 沙箱可随时空闲回收，暂停后会话回到 idle，用户既可以点卡片回答，也可以直接发新消息。
+        AskUser(answerer=None),
         build_compaction(model),
     ]
+
+    # 动态按 workspace 决定技术栈指令：Agent 在 Runtime 启动时构造，而历史项目的代码要到
+    # POST /workspace/restore 才落盘。每轮动态解析，存量 FastAPI 项目才不会拿到 Django 指令。
+    def resolve_instructions() -> str:
+        return settings.build_instructions(resolve_workspace_stack(workspace_path))
+
     return Agent(
         model,
-        instructions=settings.INSTRUCTIONS,
+        instructions=resolve_instructions,
         capabilities=capabilities,
         tools=tools,
+        output_type=[str, DeferredToolRequests],
     )

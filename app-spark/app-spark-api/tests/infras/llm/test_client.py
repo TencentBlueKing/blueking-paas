@@ -220,9 +220,14 @@ class TestThinking:
 
 
 class TestGateway:
-    async def test_authenticates_with_the_user_token_only(self):
+    async def test_authenticates_with_the_user_token_and_tenant(self):
         transport = answer_with("hello from gateway")
-        config = GatewayLLMConfig(base_url=GATEWAY_BASE_URL, access_token=ACCESS_TOKEN, model_id="deepseek-v4.1-flash")
+        config = GatewayLLMConfig(
+            base_url=GATEWAY_BASE_URL,
+            access_token=ACCESS_TOKEN,
+            model_id="deepseek-v4.1-flash",
+            tenant_id="tenant-alice",
+        )
         client = LLMClient(config, transport=transport)
 
         assert await client.run("hi", output_type=str) == "hello from gateway"
@@ -232,6 +237,7 @@ class TestGateway:
         # 只能带网关认的用户态 token，SDK 自己加的 Bearer 占位必须被拿掉。
         assert "Authorization" not in request.headers
         assert json.loads(request.headers["X-Bkapi-Authorization"]) == {"access_token": ACCESS_TOKEN}
+        assert request.headers["X-Bk-Tenant-Id"] == "tenant-alice"
         assert transport.last_body["model"] == "deepseek-v4.1-flash"
 
     async def test_unreachable_gateway_is_a_call_error(self):

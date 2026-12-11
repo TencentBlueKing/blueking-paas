@@ -53,6 +53,7 @@ MODEL_ACCESS = BkAidevModelAccess(
     base_url="https://bkaidev.apigw.example.com/prod/openapi/aidev/gateway/llm/v1",
     model_id="deepseek-v4-flash",
     access_token="user-token",
+    tenant_id="tenant-alice",
 )
 
 
@@ -253,6 +254,7 @@ def test_a_bkaidev_runtime_gets_the_users_token_and_nothing_to_fall_back_on(tmp_
     env = _build_env(tmp_path, model_access=MODEL_ACCESS)
 
     assert env[f"{ENV_PREFIX}BK_AIDEV_ACCESS_TOKEN"] == "user-token"
+    assert env[f"{ENV_PREFIX}BK_AIDEV_TENANT_ID"] == "tenant-alice"
     assert env[f"{ENV_PREFIX}MODEL_BASE_URL"] == MODEL_ACCESS.base_url
     assert env[f"{ENV_PREFIX}MODEL_ID"] == "deepseek-v4-flash"
     # The agent falls back to this key when it has no token, so there must be none.
@@ -265,7 +267,7 @@ def test_a_direct_runtime_gets_the_fixed_key_and_no_gateway_settings(tmp_path):
     assert env[f"{ENV_PREFIX}MODEL"] == "deepseek:deepseek-v4-flash"
     assert env[f"{ENV_PREFIX}MODEL_API_KEY"] == FIXED_MODEL_KEY
     # Any of these would make the agent treat the fixed key as a bkaidev token.
-    for name in ("BK_AIDEV_ACCESS_TOKEN", "MODEL_BASE_URL", "MODEL_ID"):
+    for name in ("BK_AIDEV_ACCESS_TOKEN", "BK_AIDEV_TENANT_ID", "MODEL_BASE_URL", "MODEL_ID"):
         assert f"{ENV_PREFIX}{name}" not in env
 
 

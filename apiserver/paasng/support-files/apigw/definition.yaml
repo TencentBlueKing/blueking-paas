@@ -12,9 +12,9 @@ apigateway:
 
 # 更新了 resource.yaml 后必须修改 title
 release:
-  version: 1.4.15
-  title: "Add APIs to list addon service plans and to manage module build config."
-  comment: "Add list_service_possible_plans, get_module_build_config, update_module_build_config and list_module_bp_runtimes, and expose them in the deploy-with-module MCP server."
+  version: 1.4.20
+  title: "Add the standalone service instance APIs."
+  comment: "Add sys_ensure_standalone_service_instance, sys_get_standalone_service_instance and sys_release_standalone_service_instance for third-party systems to use add-on services without applications, grant them to bk-app-spark."
 
 stages:
   - name: "prod"
@@ -147,11 +147,13 @@ grant_permissions:
       - "uni_apps_query_by_username"
       - "granted_ai_agent_distributors"
       - "delete_ai_agent_distributors"
+      - "patch_bk_plugin_profile"
       - "sys_module_offline"
       - "sys_get_offline_result"
       - "sys_get_repo_branches"
       - "sys_get_service_instance_by_module"
       - "fetch_app_access_token"
+      - "sys_fetch_app_access_token"
       - "shim_plugins_center_add_role_members"
       - "shim_plugins_center_delete_role_members"
       - "sys_update_process"
@@ -168,6 +170,12 @@ grant_permissions:
       - "upload_ai_agent_source_package_via_link"
       - "sys_deploy_with_module"
       - "sys_get_deployment_result"
+      - "sys_interrupt_deployment"
+      - "sys_module_offline"
+      - "sys_get_offline_result"
+      - "sys_ensure_standalone_service_instance"
+      - "sys_get_standalone_service_instance"
+      - "sys_release_standalone_service_instance"
   - bk_app_code: bk_dbm
     grant_dimension: "resource"
     resource_names:

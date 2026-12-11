@@ -29,6 +29,13 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    # Launch tests serve a real Django view through gunicorn on the test interpreter.
+    # The range matches app-template, so the test process runs the same Django generation.
+    "django>=6.0.8,<6.1",
+    "gunicorn==27.0.1",
+    # tests/app_arch/test_python.py imports app-template/config/settings.py, which reads env vars
+    # through django-environ.
+    "django-environ>=0.14.0,<1",
     "mypy>=2.3.0,<3.0.0",
     "pyright>=1.1.411",
     "pytest>=9.1.1",
@@ -76,4 +83,5 @@ extend-ignore = ["TC", "PLR0911"]
 known-first-party = ["app_spark_agent"]
 
 [tool.ruff.lint.per-file-ignores]
+"app-template/manage.py" = ["INP001"]
 "tests/**" = ["S101", "TC", "SIM117", "ASYNC109", "PT013", "PT017"]

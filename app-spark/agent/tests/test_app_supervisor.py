@@ -32,7 +32,8 @@ import pytest
 from app_spark_agent import settings
 from app_spark_agent.app_arch.app_desc import render_app_desc
 from app_spark_agent.app_arch.files import AppArchErrorCode, FileSyncResult, FileSyncStatus
-from app_spark_agent.app_arch.python import APP_IMPORT_PATH, PYTHON_VERSION
+from app_spark_agent.app_arch.python import PYTHON_VERSION
+from app_spark_agent.app_arch.stacks import AppStack, get_stack_spec
 from app_spark_agent.app_supervisor import (
     APP_PORT_ENV,
     LAUNCH_EVENT_RUN_ID,
@@ -96,7 +97,9 @@ class App:
         # 子进程，好断言「先装依赖、再 spawn」；sync_error 不为空时就按它失败。
         self.synced_after_spawns: list[int] = []
         self.python_versions_at_sync: list[str] = []
+        self.pre_start_calls: list[tuple[str, ...]] = []
         self.sync_error: AppLaunchFailed | None = None
+        self.pre_start_error: AppLaunchFailed | None = None
         # 设了就停在依赖对齐里，直到测试放行：用来看 spawn 之前那段的状态。
         self.sync_gate: asyncio.Event | None = None
 
@@ -108,10 +111,16 @@ class App:
             if self.sync_error is not None:
                 raise self.sync_error
 
+        async def pre_start(_workspace: Path, args: tuple[str, ...], _log_path: Path, *, env: object) -> None:
+            self.pre_start_calls.append(args)
+            if self.pre_start_error is not None:
+                raise self.pre_start_error
+
         async def answers(_port: int) -> bool:
             return self.listening
 
         monkeypatch.setattr(supervisor_mod, "sync_project_environment", sync)
+        monkeypatch.setattr(supervisor_mod, "run_pre_start_command", pre_start)
 
         # 两个探针都假掉：一个判就绪（应答得了 HTTP），一个判端口有没有被占。真实情况里两者可以
         # 不一致——「占着端口但不说 HTTP」正是留下 TCP 探针的理由，那条由 test_app_probe.py 守。
@@ -217,18 +226,51 @@ def test_child_env_without_path_still_finds_system_commands() -> None:
     assert env["PATH"] == os.pathsep.join(("/data/workspace/.venv/bin", os.defpath))
 
 
-def test_spec_starts_the_import_path_the_instructions_promise(tmp_path: Path) -> None:
+@pytest.mark.parametrize("stack", [AppStack.DJANGO, AppStack.FASTAPI])
+def test_spec_starts_the_import_path_the_instructions_promise(tmp_path: Path, stack: AppStack) -> None:
     """启动命令和提示词里的入口名是一对，改一边就必须改另一边，否则 launch 必失败。"""
-    spec = build_app_spec(tmp_path, 8123)
+    spec = build_app_spec(tmp_path, 8123, stack=stack)
+    stack_spec = get_stack_spec(stack)
 
-    assert APP_IMPORT_PATH in spec.argv
-    assert APP_IMPORT_PATH in settings.INSTRUCTIONS
-    assert spec.argv[-2:] == ("--port", "8123")
+    assert stack_spec.import_path in spec.argv
+    assert stack_spec.import_path in settings.build_instructions(stack)
+    if stack is AppStack.DJANGO:
+        bind_index = spec.argv.index("--bind")
+        assert spec.argv[bind_index : bind_index + 2] == ("--bind", "0.0.0.0:8123")
+    else:
+        port_index = spec.argv.index("--port")
+        assert spec.argv[port_index : port_index + 2] == ("--port", "8123")
     assert spec.cwd == tmp_path
 
 
 def test_spec_runs_the_projects_own_interpreter(tmp_path: Path) -> None:
     assert build_app_spec(tmp_path, 8123).argv[0] == str(tmp_path / ".venv" / "bin" / "python")
+
+
+async def test_launch_runs_pre_start_for_django_and_skips_it_for_legacy_fastapi(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = App(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+
+    # Default Django project runs manage.py migrate before spawning.
+    await app.supervisor.restart()
+    assert app.pre_start_calls == [(str(workspace / ".venv" / "bin" / "python"), "manage.py", "migrate", "--noinput")]
+
+    # A failing pre-start aborts launch before spawning a new process.
+    app.listening = False
+    app.pre_start_error = AppLaunchFailed("migration failed")
+    with pytest.raises(AppLaunchFailed, match="migration failed"):
+        await app.supervisor.restart()
+    assert len(app.spawned) == 1
+
+    # Legacy FastAPI workspace skips pre-start and keeps its FastAPI app_desc.yaml.
+    app.pre_start_error = None
+    app.pre_start_calls.clear()
+    (workspace / "pyproject.toml").write_text('[project]\nname = "legacy"\ndependencies = ["fastapi>=0.143.0"]\n')
+    await app.supervisor.restart()
+    assert app.pre_start_calls == []
+    assert (workspace / "app_desc.yaml").read_text() == render_app_desc(stack=AppStack.FASTAPI)
 
 
 async def test_launch_repairs_platform_configuration_before_spawning(
@@ -260,7 +302,7 @@ async def test_launch_repairs_the_python_version_before_uv_reads_it(
 async def test_platform_configuration_write_failure_prevents_spawn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def fail_sync(*_args: object) -> FileSyncResult:
+    def fail_sync(*_args: object, **_kwargs: object) -> FileSyncResult:
         return FileSyncResult(
             status=FileSyncStatus.FAILED,
             errcode=AppArchErrorCode.WRITE_FAILED,

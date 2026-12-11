@@ -102,6 +102,15 @@ Agent 进程的监听端口。
 `X-Bkapi-Authorization` 的 `access_token` 字段，不带 `bk_app_code` / `bk_app_secret`。
 本组件不调创建空间 / 智能体的 API。
 
+### `APP_SPARK_AGENT_BK_AIDEV_TENANT_ID`
+
+调用 bkaidev LLM 网关时写入请求头 `X-Bk-Tenant-Id` 的用户租户 ID，与
+`APP_SPARK_AGENT_BK_AIDEV_ACCESS_TOKEN` 成对使用。它不是兜底配置，也不参与上面的网关三项就绪判定：
+留空时不发送 `X-Bk-Tenant-Id`（不会自动猜测，也不会回退到只用于日志和指标的 `APP_SPARK_AGENT_TENANT_ID`）。
+
+由 AppSpark 控制面拉起 Runtime 时，会自动注入已认证用户的租户；本地独立运行 Agent 且网关启用了
+多租户校验时，需要与 token 一起手工配置。
+
 ### `APP_SPARK_AGENT_MODEL_ID`
 
 缺省为空。
@@ -316,8 +325,9 @@ uvicorn 掐连接的秒数（`timeout_graceful_shutdown`），计入关停预算
 
 ### `APP_TEMPLATE_DIR`
 
-新项目的模板（`app-template/`）：模型调 `init_project` 时，workspace 里没有 `pyproject.toml` 才按它写出 `pyproject.toml` 与 `uv.lock`（只改项目名），
-只剩一个 `uv.lock` 时连它一起重写。之后它们就是用户项目的一部分，随代码保存和下载。
+新项目的模板（`app-template/`）：模型调 `init_project` 时，workspace 里没有 `pyproject.toml` 才按它写出
+`pyproject.toml`、`uv.lock`（只改项目名）以及最小 Django 骨架（`manage.py` 与 `config/`），只剩一个
+`uv.lock` 时连它一起重写。之后它们就是用户项目的一部分，随代码保存和下载。
 
 ### `APP_LOG_MAX_BYTES`
 
@@ -325,9 +335,9 @@ uvicorn 掐连接的秒数（`timeout_graceful_shutdown`），计入关停预算
 
 ### `INSTRUCTIONS`
 
-Agent 的系统提示词。它和 `agent.py` 里挂载的能力是配套的，其中几处和代码成对，必须一起改：
+Agent 的默认系统提示词（按 `build_instructions(stack)` 拼装通用段与 `app_arch/stacks.py` 的框架专属段；运行时按当前工作区动态解析，使新项目默认走 Django，冷恢复的存量 FastAPI 项目自动切回 FastAPI）。其中几处和代码成对，必须一起改：
 
-- App Framework 一节里的 `main:app` 与 `app_arch/python.py` 的 `APP_IMPORT_PATH`：预览和部署启的都是这个导入路径，模型写成别的入口名，launch 一定失败。
-- Dependencies 一节列出的起始包与 `app-template/pyproject.toml` 的依赖：模型以为新项目里有什么，模板里就得有什么。
-  uvicorn 那条也和启动命令是一对：启动器用的是项目环境里的 uvicorn，模型把它删了或改了版本，launch 就不再可靠。
+- 各框架段里的入口路径（Django 为 `config.wsgi:application`，存量 FastAPI 为 `main:app`）与 `app_arch/stacks.py` 的 `StackSpec.import_path`：预览和部署启的都是这个导入路径，模型写成别的入口名，launch 一定失败。
+- Django 段 Dependencies 一节列出的起始包与 `app-template/pyproject.toml` 的依赖：模型以为新项目里有什么，模板里就得有什么。
+  gunicorn（以及存量 FastAPI 的 uvicorn）那条也和启动命令是一对：启动器用的是项目环境里的服务器，模型把它删了或改了版本，launch 就不再可靠。
 - `init_project` 这个名字与 `tools/init_project.py` 注册的工具，`project_env.NO_PROJECT_DETAIL` 里也写着它。

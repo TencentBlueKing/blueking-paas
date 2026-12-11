@@ -37,6 +37,13 @@
           :reasoning="block.reasoning"
           :live="message.id === liveMessageId"
         />
+        <AskUserBlock
+          v-else-if="block.type === 'ask-user' && block.askUser"
+          :ask-user="block.askUser"
+          :live="message.id === liveMessageId"
+          :active="isAskUserActive(block.askUser.id, block.askUser.state)"
+          :processing="block.askUser.state === 'pending' && status !== 'idle'"
+        />
         <figure v-else-if="block.type === 'image'" class="chat-message__image">
           <button
             v-if="block.src"
@@ -98,8 +105,10 @@
       <p
         v-if="isPending(message)"
         class="chat-message__pending"
+        :role="message.progress ? undefined : 'status'"
+        :aria-label="message.progress ? undefined : '正在回复'"
       >
-        <LiveDot live />
+        <SparkPending />
         <span v-if="message.progress">{{ message.progress }}</span>
       </p>
       <p v-if="message.stopped" class="chat-message__stopped">已停止</p>
@@ -108,8 +117,12 @@
       v-if="awaitingFirstReply"
       class="chat-message chat-message--assistant"
     >
-      <p class="chat-message__pending">
-        <LiveDot live />
+      <p
+        class="chat-message__pending"
+        role="status"
+        aria-label="正在回复"
+      >
+        <SparkPending />
       </p>
     </article>
     <ImageLightbox
@@ -127,20 +140,29 @@ import { Done } from 'bkui-vue/lib/icon';
 import AppIcon from '@/components/AppIcon.vue';
 import { currentTurnAssistant, messageHasContent } from '@/services/agent/ag-ui';
 import type { ProjectStatus } from '@/store/project';
+import AskUserBlock from './AskUserBlock.vue';
 import { formatAttachmentSize } from './attachment';
 import ImageLightbox from './ImageLightbox.vue';
-import LiveDot from './LiveDot.vue';
+import SparkPending from './SparkPending.vue';
 import ReasoningBlock from './ReasoningBlock.vue';
 import ToolCallBlock from './ToolCallBlock.vue';
 import { renderMarkdown } from './render-markdown';
-import type { ChatMessage } from './types';
+import type { ChatAskUserState, ChatMessage } from './types';
 
 const props = defineProps<{
   messages: ChatMessage[];
   status?: ProjectStatus;
+  /** 当前仍由服务端挂起的 tool_call_id，用于给消息流中的历史摘要标记当前状态。 */
+  pendingAskUserIds?: string[];
 }>();
 
 const previewImage = ref<{ src: string; alt: string } | null>(null);
+const pendingAskUserIdSet = computed(() => new Set(props.pendingAskUserIds || []));
+
+const isAskUserActive = (toolCallId: string, state: ChatAskUserState) => (
+  state === 'pending'
+  && pendingAskUserIdSet.value.has(toolCallId)
+);
 
 const visibleMessages = computed(() => (
   props.messages.filter(message => message.id !== 'welcome')
@@ -164,7 +186,7 @@ const liveMessageId = computed(() => (
  * 这一轮在跑，却还没有自己的助手消息。
  *
  * 本页发出的一轮会先摆好一条空的助手消息，不会走到这里；刷新页面或从别处切进来时，模型还没开口
- * 的那一轮在历史里只有用户那句话，得替它摆一颗蓝点，否则只剩输入框上的「正在回复」。
+ * 的那一轮在历史里只有用户那句话，得替它摆等待标记，否则只剩输入框上的「正在回复」。
  */
 const awaitingFirstReply = computed(() => {
   const last = visibleMessages.value[visibleMessages.value.length - 1];
@@ -172,11 +194,11 @@ const awaitingFirstReply = computed(() => {
 });
 
 /**
- * 助手消息末尾要不要挂那颗表示「还在进行」的蓝点（有进度时后面跟着进度文字）。
+ * 助手消息末尾要不要挂「还在进行」的等待标记（有进度时后面跟着进度文字）。
  *
  * 一条空的助手消息是「已经发出去、还没等到第一个字」的样子，这时候必须有点动静，否则界面看着
  * 像没反应；已经有内容之后就只在有 STEP_STARTED 之类带来的进度时才挂。思考块算内容：它自己挂着
- * 一颗蓝点，下面不必再挂一颗。
+ * 状态点，下面不必再挂一颗。
  */
 const isPending = (message: ChatMessage) => (
   message.id === liveMessageId.value
@@ -325,8 +347,8 @@ const isPending = (message: ChatMessage) => (
 .chat-message__pending {
   display: flex;
   align-items: center;
-  gap: 6px;
-  min-height: 1.6em;
+  gap: 8px;
+  min-height: 18px;
   margin: 0;
   color: #7a8494;
   font-size: 13px;

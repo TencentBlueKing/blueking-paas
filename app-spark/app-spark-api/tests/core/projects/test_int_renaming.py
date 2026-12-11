@@ -27,6 +27,7 @@ from app_spark_api.agent.runtime.exceptions import ModelCredentialMissingError
 from app_spark_api.core.projects import int_renaming, tasks
 from app_spark_api.core.projects.constants import INT_RENAMING_TIMEOUT, IntRenamingStatus
 from app_spark_api.core.projects.models import Project, ProjIntRenaming
+from app_spark_api.infras.bk_access_token import UserCredential, UserCredentialType
 from app_spark_api.infras.llm import FakeLLMConfig, LLMCallError, LLMClient
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -160,19 +161,32 @@ class TestRun:
 
 
 class TestStart:
-    async def test_records_the_task_and_enqueues_it(self, settings, monkeypatch):
-        settings.LLM_SOURCE = "fake"
+    @pytest.mark.parametrize("source", ["fake", "bkaidev"])
+    async def test_records_the_task_and_enqueues_it(self, settings, monkeypatch, source):
+        settings.LLM_SOURCE = source
         project = await make_project()
         enqueued = []
+        credential = UserCredential(
+            type=UserCredentialType.BK_TOKEN, value="login-cookie", username="alice", tenant_id="tenant-alice"
+        )
+
+        async def exchange_token(user_credential):
+            assert user_credential == credential
+            return "user-token"
+
+        monkeypatch.setattr(tasks, "fetch_bkaidev_access_token", exchange_token)
         monkeypatch.setattr(
             tasks.rename_project_from_prompt,
             "apply_async",
-            lambda *, args: enqueued.append(args),
+            lambda **message: enqueued.append(message),
         )
 
-        await tasks.start_int_renaming(project, credential=None)
+        await tasks.start_int_renaming(project, credential=credential)
 
-        assert enqueued == [(project.pk, None)]
+        expected_token = "user-token" if source == "bkaidev" else None
+        expected_tenant_id = "tenant-alice" if source == "bkaidev" else None
+        assert enqueued == [{"args": (project.pk, expected_token), "kwargs": {"tenant_id": expected_tenant_id}}]
+
         record = await ProjIntRenaming.objects.aget(project_id=project.pk)
         assert record.status == IntRenamingStatus.PENDING
 
@@ -200,7 +214,7 @@ class TestStart:
         settings.LLM_SOURCE = "fake"
         project = await make_project()
 
-        def broker_is_down(*, args):
+        def broker_is_down(*, args, kwargs):
             raise RuntimeError("broker is down")
 
         monkeypatch.setattr(tasks.rename_project_from_prompt, "apply_async", broker_is_down)
@@ -222,7 +236,7 @@ class TestStart:
         assert await ProjIntRenaming.objects.filter(project_id=project.pk).acount() == 1
 
 
-def test_the_task_entry_point_builds_the_client_from_settings(settings):
+def test_the_task_entry_point_builds_the_client_from_settings(settings, monkeypatch):
     """The Celery entry point runs the async workflow from a sync worker process."""
     settings.LLM_SOURCE = "fake"
     project = Project.objects.create(
@@ -235,7 +249,17 @@ def test_the_task_entry_point_builds_the_client_from_settings(settings):
     )
     ProjIntRenaming.objects.create(project=project)
 
-    tasks.rename_project_from_prompt(project.pk, access_token=None)
+    seen_client_args: list[tuple[str | None, str | None]] = []
+    real_build = tasks.build_llm_client
 
+    def record_build(*, access_token: str | None = None, tenant_id: str | None = None):
+        seen_client_args.append((access_token, tenant_id))
+        return real_build(access_token=access_token, tenant_id=tenant_id)
+
+    monkeypatch.setattr(tasks, "build_llm_client", record_build)
+
+    tasks.rename_project_from_prompt(project.pk, access_token="user-token", tenant_id="tenant-alice")
+
+    assert seen_client_args == [("user-token", "tenant-alice")]
     record = ProjIntRenaming.objects.get(project_id=project.pk)
     assert record.status == IntRenamingStatus.COMPLETED

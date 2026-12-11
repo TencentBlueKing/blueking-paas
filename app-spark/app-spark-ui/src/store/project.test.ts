@@ -276,3 +276,332 @@ test('停止请求失败时提示，并放开按钮好再试', async () => {
   assert.equal(store.canStop, true);
   assert.equal(shownMessages.length, 1);
 });
+
+const samplePendingQuestion = {
+  tool_call_id: 'call-ask-1',
+  questions: [
+    {
+      header: 'Style',
+      question: 'Choose a visual style',
+      options: [{ label: 'Minimal' }, { label: 'Bold' }],
+      multi_select: false,
+    },
+  ],
+};
+
+test('冷 Runtime 由预览恢复后重新同步 pendingQuestions', async () => {
+  const coldState = conversationState({
+    runtime_ready: false,
+    pending_questions: [],
+  });
+  const restoredState = conversationState({
+    runtime_ready: true,
+    pending_questions: [samplePendingQuestion],
+  });
+  let stateReads = 0;
+  handlers.listConversations = async () => ({
+    count: 1,
+    items: [{
+      number: NUMBER,
+      conversation_id: 'c1',
+      is_live: true,
+      created_at: '2026-12-01T00:00:00Z',
+      closed_at: null,
+    }],
+  });
+  handlers.getConversation = async () => {
+    stateReads += 1;
+    return stateReads === 1 ? coldState : restoredState;
+  };
+  handlers.startConversationPreview = async () => ({ outcome: 'starting' });
+
+  await store.enterProject(PROJECT);
+  await settle();
+
+  assert.equal(stateReads, 2);
+  assert.deepEqual(store.pendingQuestions, [samplePendingQuestion]);
+});
+
+test('ask_user_question 暂停后暴露 pendingQuestions 且不补「本轮对话已结束。」，回答后原地更新卡片并续跑', async () => {
+  const pauseSse = controlledSse();
+  handlers.startConversationRun = async () => pauseSse.response;
+  const firstTurn = store.sendMessage('帮我做个记账应用');
+  await settle();
+
+  pauseSse.send({ type: 'RUN_STARTED', runId: 'run-pause' });
+  pauseSse.send({
+    type: 'TOOL_CALL_START',
+    toolCallId: 'call-ask-1',
+    toolCallName: 'ask_user_question',
+  });
+  pauseSse.send({
+    type: 'TOOL_CALL_ARGS',
+    toolCallId: 'call-ask-1',
+    delta: JSON.stringify({ questions: samplePendingQuestion.questions }),
+  });
+  pauseSse.send({ type: 'TOOL_CALL_END', toolCallId: 'call-ask-1' });
+  serverState = conversationState({
+    ui_event_seq: 4,
+    pending_questions: [samplePendingQuestion],
+  });
+  pauseSse.send({ type: 'RUN_FINISHED' });
+  pauseSse.close();
+  await firstTurn;
+
+  assert.equal(store.status, 'idle');
+  assert.equal(store.hasPendingQuestions, true);
+  assert.deepEqual(store.pendingQuestions, [samplePendingQuestion]);
+  const pausedReply = store.messages[store.messages.length - 1];
+  // 卡片本身是可见内容，不应在上方多补一句「本轮对话已结束。」。
+  assert.equal(pausedReply.blocks.some(block => block.type === 'text' && Boolean(block.text)), false);
+  const askBlock = pausedReply.blocks.find(block => block.type === 'ask-user');
+  assert.equal(askBlock?.askUser?.state, 'pending');
+
+  const resumeSse = controlledSse();
+  handlers.startConversationRun = async () => resumeSse.response;
+  const userMessageCountBefore = store.messages.filter(item => item.role === 'user').length;
+  const answering = store.answerQuestions([
+    {
+      tool_call_id: 'call-ask-1',
+      answers: [{ header: 'Style', selected: ['Bold'] }],
+      cancelled: false,
+    },
+  ], 'model-x');
+  await settle();
+
+  // 回答不新增用户气泡，只发 ask_user_responses。
+  assert.equal(store.messages.filter(item => item.role === 'user').length, userMessageCountBefore);
+  const lastRunCall = callsOf('startConversationRun')[callsOf('startConversationRun').length - 1];
+  assert.deepEqual(lastRunCall[2], {
+    ask_user_responses: [
+      {
+        tool_call_id: 'call-ask-1',
+        answers: [{ header: 'Style', selected: ['Bold'] }],
+        cancelled: false,
+      },
+    ],
+    model_id: 'model-x',
+  });
+
+  resumeSse.send({ type: 'RUN_STARTED', runId: 'run-resume' });
+  resumeSse.send({
+    type: 'TOOL_CALL_RESULT',
+    toolCallId: 'call-ask-1',
+    content: JSON.stringify({ Style: ['Bold'] }),
+  });
+  resumeSse.send({ type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' });
+  resumeSse.send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: '好的，使用 Bold 风格。' });
+  resumeSse.send({ type: 'TEXT_MESSAGE_END', messageId: 'm2' });
+  serverState = conversationState({ ui_event_seq: 8, pending_questions: [] });
+  resumeSse.send({ type: 'RUN_FINISHED' });
+  resumeSse.close();
+  const ok = await answering;
+
+  assert.equal(ok, true);
+  assert.equal(store.hasPendingQuestions, false);
+  assert.equal(askBlock?.askUser?.state, 'answered');
+  assert.deepEqual(askBlock?.askUser?.answers, { Style: ['Bold'] });
+  const resumedReply = store.messages[store.messages.length - 1];
+  assert.equal(resumedReply.blocks.some(block => block.text === '好的，使用 Bold 风格。'), true);
+});
+
+test('提交回答被 422 拒绝时保留挂起卡片并撤回空占位消息；409 冲突时同步服务端状态', async () => {
+  serverState = conversationState({ pending_questions: [samplePendingQuestion] });
+  await store.enterProject(PROJECT, NUMBER);
+  assert.equal(store.hasPendingQuestions, true);
+  const messageCountBefore = store.messages.length;
+
+  handlers.startConversationRun = async () => {
+    throw new RequestError('ASK_USER_RESPONSE_INVALID', 'Invalid option selected');
+  };
+  const invalidResult = await store.answerQuestions([
+    {
+      tool_call_id: 'call-ask-1',
+      answers: [{ header: 'Style', selected: ['Unknown'] }],
+      cancelled: false,
+    },
+  ]);
+
+  assert.equal(invalidResult, false);
+  assert.equal(store.messages.length, messageCountBefore);
+  assert.deepEqual(store.pendingQuestions, [samplePendingQuestion]);
+  assert.equal(shownMessages[shownMessages.length - 1].theme, 'warning');
+
+  serverState = conversationState({ pending_questions: [] });
+  handlers.startConversationRun = async () => {
+    throw new RequestError('ASK_USER_CONFLICT', 'No pending questions');
+  };
+  const conflictResult = await store.answerQuestions([
+    { tool_call_id: 'call-ask-1', answers: [], cancelled: true },
+  ]);
+
+  assert.equal(conflictResult, false);
+  assert.equal(store.messages.length, messageCountBefore);
+  assert.deepEqual(store.pendingQuestions, []);
+  assert.equal(shownMessages[shownMessages.length - 1].theme, 'warning');
+});
+
+test('提交回答发生 409 且状态同步失败时恢复原答题入口', async () => {
+  serverState = conversationState({ pending_questions: [samplePendingQuestion] });
+  await store.enterProject(PROJECT, NUMBER);
+  handlers.startConversationRun = async () => {
+    throw new RequestError('ASK_USER_CONFLICT', 'No pending questions');
+  };
+  handlers.getConversation = async () => {
+    throw new Error('state unavailable');
+  };
+
+  const result = await store.answerQuestions([
+    { tool_call_id: 'call-ask-1', answers: [], cancelled: true },
+  ]);
+
+  assert.equal(result, false);
+  assert.deepEqual(store.pendingQuestions, [samplePendingQuestion]);
+  assert.equal(shownMessages[shownMessages.length - 1].theme, 'error');
+});
+
+test('loadEarlierHistory 在网络完成后、写入消息列表前触发 onBeforePrepend，并正确复位 loadingEarlier', async () => {
+  let pageCall = 0;
+  handlers.listHistory = async (_project, _number, query) => {
+    pageCall += 1;
+    if (!query?.cursor) {
+      return {
+        records: [
+          {
+            ui_event: null,
+            user_message: { id: 2, content: '第二轮', created_at: '2026-01-01T00:01:00Z' },
+          },
+        ],
+        next_cursor: 'cursor-1',
+        last_seq: 2,
+      };
+    }
+    return {
+      records: [
+        {
+          ui_event: null,
+          user_message: { id: 1, content: '第一轮', created_at: '2026-01-01T00:00:00Z' },
+        },
+      ],
+      next_cursor: null,
+      last_seq: 2,
+    };
+  };
+
+  await store.enterProject(PROJECT, NUMBER);
+  assert.equal(store.hasEarlierHistory, true);
+  assert.deepEqual(store.messages.map(m => m.id), ['user-2']);
+
+  let idsAtHook: string[] = [];
+  let loadingAtHook = false;
+  const prepended = await store.loadEarlierHistory(() => {
+    idsAtHook = store.messages.map(m => m.id);
+    loadingAtHook = store.loadingEarlier;
+  });
+
+  assert.equal(pageCall, 2);
+  assert.equal(prepended, true);
+  assert.deepEqual(idsAtHook, ['user-2']);
+  assert.equal(loadingAtHook, true);
+  assert.equal(store.loadingEarlier, false);
+  assert.equal(store.hasEarlierHistory, false);
+  assert.deepEqual(store.messages.map(m => m.id), ['user-1', 'user-2']);
+});
+
+test('切换会话后旧会话的 loadEarlierHistory 失败不会抛出或污染新会话状态', async () => {
+  let rejectStale!: (reason?: unknown) => void;
+  let resolveNext!: (value: { records: []; next_cursor: null; last_seq: number }) => void;
+
+  handlers.getConversation = async (_project, number) => (
+    conversationState({
+      number: number ?? NUMBER,
+      conversation_id: `c${number ?? NUMBER}`,
+      is_live: (number ?? NUMBER) === 1,
+    })
+  );
+  handlers.listHistory = async (_project, number, query) => {
+    if (!query?.cursor) {
+      return { records: [], next_cursor: `cursor-${number}`, last_seq: 1 };
+    }
+    if (number === 1) {
+      return new Promise((_resolve, reject) => {
+        rejectStale = reject;
+      });
+    }
+    return new Promise((resolve) => {
+      resolveNext = resolve;
+    });
+  };
+
+  await store.enterProject(PROJECT, 1);
+  let staleHookCalled = false;
+  const staleLoad = store.loadEarlierHistory(() => {
+    staleHookCalled = true;
+  });
+  await settle();
+  assert.equal(store.loadingEarlier, true);
+
+  // 切到会话 2：立即复位 loadingEarlier，随后在会话 2 发起新的历史加载
+  await store.openConversation(2);
+  assert.equal(store.loadingEarlier, false);
+
+  const nextLoad = store.loadEarlierHistory();
+  await settle();
+  assert.equal(store.loadingEarlier, true);
+
+  // 会话 1 的旧请求随后失败：不应抛异常，也不能把会话 2 仍在途的 loadingEarlier 清掉
+  rejectStale(new Error('network down'));
+  assert.equal(await staleLoad, false);
+  assert.equal(staleHookCalled, false);
+  assert.equal(store.loadingEarlier, true);
+
+  resolveNext({ records: [], next_cursor: null, last_seq: 1 });
+  assert.equal(await nextLoad, false);
+  assert.equal(store.loadingEarlier, false);
+});
+
+test('历史加载失败留有 history-error 占位时提交回答，新开助手气泡不污染报错卡片', async () => {
+  serverState = conversationState({ pending_questions: [samplePendingQuestion] });
+  handlers.listHistory = async () => {
+    throw new Error('history timeout');
+  };
+
+  await assert.rejects(() => store.enterProject(PROJECT, NUMBER));
+  assert.equal(store.messages.length, 1);
+  assert.equal(store.messages[0].id, 'history-error');
+  assert.equal(store.hasPendingQuestions, true);
+
+  const resumeSse = controlledSse();
+  handlers.startConversationRun = async () => resumeSse.response;
+
+  const answering = store.answerQuestions([
+    {
+      tool_call_id: 'call-ask-1',
+      answers: [{ header: 'Style', selected: ['Bold'] }],
+      cancelled: false,
+    },
+  ]);
+  await settle();
+
+  // 续跑期间新开了一条助手气泡，history-error 占位卡片没有被写入 progress
+  assert.equal(store.messages.length, 2);
+  assert.equal(store.messages[0].id, 'history-error');
+  assert.equal(store.messages[0].progress ?? '', '');
+  assert.equal(store.messages[1].role, 'assistant');
+  assert.notEqual(store.messages[1].id, 'history-error');
+
+  resumeSse.send({ type: 'RUN_STARTED', runId: 'run-2' });
+  resumeSse.send({ type: 'TEXT_MESSAGE_START', messageId: 'm-resume', role: 'assistant' });
+  resumeSse.send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm-resume', delta: '收到，继续执行。' });
+  resumeSse.send({ type: 'TEXT_MESSAGE_END', messageId: 'm-resume' });
+  serverState = conversationState({ ui_event_seq: 9, pending_questions: [] });
+  resumeSse.send({ type: 'RUN_FINISHED' });
+  resumeSse.close();
+
+  const ok = await answering;
+  assert.equal(ok, true);
+  // 续跑正文与进度始终落在同一条新气泡上，而不是另开第三条
+  assert.equal(store.messages.length, 2);
+  assert.equal(store.messages[0].id, 'history-error');
+  assert.equal(store.messages[1].blocks.some(block => block.text === '收到，继续执行。'), true);
+});

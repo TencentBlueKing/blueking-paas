@@ -53,6 +53,8 @@ class ClientAction(StrStructuredEnum):
     GRANT_APIGW_PERMISSIONS = EnumField("sysapi:grant:apigw-permissions", label=_("授权网关 API 权限"))
     BUILD_SANDBOX_IMAGE = EnumField("sysapi:build:sandbox-image", label=_("构建沙箱镜像"))
     CREATE_AI_AGENT_APP = EnumField("sysapi:create:ai-agent-app", label=_("创建 AI Agent 应用"))
+    # 以用户凭证为 AI Agent 应用申请 AccessToken, 只给 AIDEV 使用
+    FETCH_APP_ACCESS_TOKEN = EnumField("sysapi:fetch:app-access-token", label=_("申请应用 AccessToken"))
 
     # AIDev 与 AppSpark 共用：各自只能操作自己管理的应用，归属由视图按调用方角色判断
     UPLOAD_SOURCE_PACKAGE = EnumField("sysapi:upload:source-package", label=_("上传源码包"))
@@ -64,8 +66,14 @@ class ClientAction(StrStructuredEnum):
     # 仅供 AppSpark 使用
     CREATE_APP_SPARK_APP = EnumField("sysapi:create:app-spark-app", label=_("创建 AppSpark 应用"))
 
+    # 第三方系统不经开发者中心应用，直接申请、查询、释放增强服务实例
+    MANAGE_STANDALONE_SERVICES = EnumField("sysapi:manage:standalone-services", label=_("管理独立增强服务实例"))
+
     # 云 API 管理: 查询网关 / MCP Server 与其接口, 以应用身份申请权限并查询申请状态
     MANAGE_CLOUD_API = EnumField("sysapi:manage:cloud-api", label=_("云 API 管理"))
 
     # 给会创建应用的系统在创建前检查应用 ID 和名称能否使用
     VALIDATE_APP_BASIC_INFO = EnumField("sysapi:validate:app-basic-info", label=_("校验应用 ID 和名称"))
+
+    # 仅供 AIDEV 使用: 编辑 AI Agent 插件应用的市场档案 (简介, 联系人, 分类, 使用方)
+    MANAGE_PLUGIN_PROFILE = EnumField("sysapi:manage:plugin-profile", label=_("管理插件档案"))

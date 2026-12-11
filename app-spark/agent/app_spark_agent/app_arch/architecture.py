@@ -6,9 +6,10 @@
 #
 #     http://opensource.org/licenses/MIT
 #
-# Unless required by applicable law or agreed to in writing, the License is distributed on an
-# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
-# License for the specific language governing permissions and limitations under the License.
+# Unless required by applicable law or agreed to in writing, software distributed under
+# the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+# either express or implied. See the License for the specific language governing permissions and
+# limitations under the License.
 #
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
@@ -50,6 +51,7 @@ from app_spark_agent.app_arch.python import (
     sync_python_project,
     sync_python_version,
 )
+from app_spark_agent.app_arch.stacks import AppStack
 
 SYNC_FILENAMES = (APP_DESC_FILENAME, PYTHON_VERSION_FILENAME)
 
@@ -68,9 +70,9 @@ class AppArchitecture:
 
         return merge_sync_results(project, self.sync())
 
-    def sync(self) -> FileSyncResult:
+    def sync(self, *, stack: AppStack | None = None) -> FileSyncResult:
         """Create or repair the generated architecture files without touching the project baseline."""
         return merge_sync_results(
-            sync_app_desc(self.workspace),
+            sync_app_desc(self.workspace, stack=stack),
             sync_python_version(self.workspace),
         )

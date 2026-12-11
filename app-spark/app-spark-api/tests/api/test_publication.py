@@ -14,7 +14,7 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-"""The owner reads the publication state, starts a deployment and clears its result; nobody else can."""
+"""The owner reads the publication state, starts, interrupts or unpublishes and clears the result; nobody else can."""
 
 from http import HTTPStatus
 
@@ -68,6 +68,7 @@ def bkpaas(monkeypatch) -> FakeBkPaaSClient:
     fake = FakeBkPaaSClient()
     monkeypatch.setattr(BkPaaSClient, "from_settings", lambda: fake)
     monkeypatch.setattr("app_spark_api.publication.tasks.schedule_deployment_prepare", lambda *args: None)
+    monkeypatch.setattr("app_spark_api.publication.tasks.schedule_unpublish_poll", lambda *args: None)
     return fake
 
 
@@ -79,9 +80,9 @@ async def owned_project(bk_user) -> Project:
     )
 
 
-async def post_deployment(client, version_id: str = "v2", **extra):
+async def post_publish(client, version_id: str = "v2", **extra):
     return await client.post(
-        f"{URL}deployments/", data={"version_id": version_id, **extra}, content_type="application/json"
+        f"{URL}publish/", data={"version_id": version_id, **extra}, content_type="application/json"
     )
 
 
@@ -103,7 +104,7 @@ async def test_an_unpublished_project_has_nothing_to_show(aapi_client, owned_pro
 
 
 async def test_deploying_without_a_version_publishes_the_latest(aapi_client, owned_project):
-    response = await aapi_client.post(f"{URL}deployments/", data={}, content_type="application/json")
+    response = await aapi_client.post(f"{URL}publish/", data={}, content_type="application/json")
 
     assert response.status_code == HTTPStatus.ACCEPTED
     assert response.json()["task"]["version_id"] == "v2"
@@ -116,7 +117,7 @@ async def test_a_project_without_versions_cannot_be_published(aapi_client, owned
     monkeypatch.setattr("app_spark_api.publication.packaging.alatest_version", no_version)
 
     state = (await aapi_client.get(URL)).json()
-    response = await aapi_client.post(f"{URL}deployments/", data={}, content_type="application/json")
+    response = await aapi_client.post(f"{URL}publish/", data={}, content_type="application/json")
 
     # 状态里能看出没有版本，前端据此禁用发布按钮；硬发也会被拒。
     assert state["latest_version_id"] is None
@@ -125,7 +126,7 @@ async def test_a_project_without_versions_cannot_be_published(aapi_client, owned
 
 
 async def test_deploying_creates_the_app_and_leaves_packing_to_celery(aapi_client, owned_project, bk_user, bkpaas):
-    response = await post_deployment(aapi_client)
+    response = await post_publish(aapi_client)
 
     # 返回时只建好了应用，打包、部署交给 Celery。没指定时应用 ID、名称取项目的。
     assert response.status_code == HTTPStatus.ACCEPTED
@@ -137,7 +138,7 @@ async def test_deploying_creates_the_app_and_leaves_packing_to_celery(aapi_clien
 async def test_a_bound_project_ignores_the_app_code_and_name(aapi_client, owned_project):
     await BkPaaSAppBinding.objects.acreate(project=owned_project, app_code="sparkdemo-a1b2", module_name="default")
 
-    response = await post_deployment(aapi_client, app_name="!!!")
+    response = await post_publish(aapi_client, app_name="!!!")
 
     assert response.status_code == HTTPStatus.ACCEPTED
     assert (response.json()["app_code"], response.json()["default_app_name"]) == ("sparkdemo-a1b2", None)
@@ -153,9 +154,9 @@ async def test_a_bound_project_ignores_the_app_code_and_name(aapi_client, owned_
 async def test_a_deployment_that_cannot_start_leaves_the_first_task_alone(
     aapi_client, owned_project, version_id, status, code
 ):
-    assert (await post_deployment(aapi_client, "v2")).status_code == HTTPStatus.ACCEPTED
+    assert (await post_publish(aapi_client, "v2")).status_code == HTTPStatus.ACCEPTED
 
-    response = await post_deployment(aapi_client, version_id)
+    response = await post_publish(aapi_client, version_id)
 
     assert (response.status_code, response.json()["code"]) == (status, code)
     assert [t.version_id async for t in PublicationTask.objects.filter(project=owned_project)] == ["v2"]
@@ -191,7 +192,7 @@ async def test_a_failed_submission_answers_with_the_reason(aapi_client, owned_pr
     """expected is the status code and body of the answer."""
     bkpaas.queue("create_app", error)
 
-    response = await post_deployment(aapi_client)
+    response = await post_publish(aapi_client)
 
     assert (response.status_code, response.json()) == expected
     assert (await aapi_client.get(URL)).json()["task"] is None
@@ -203,7 +204,7 @@ async def test_a_taken_app_name_answers_409_without_a_task(aapi_client, owned_pr
         AppBasicInfoValidation(None, AppFieldError("unique", "名称已存在")),
     )
 
-    response = await post_deployment(aapi_client, app_name="Spark")
+    response = await post_publish(aapi_client, app_name="Spark")
 
     assert (response.status_code, response.json()["code"]) == (HTTPStatus.CONFLICT, "PUBLICATION_APP_NAME_CONFLICT")
     assert (await aapi_client.get(URL)).json()["last_failure"] is None
@@ -275,7 +276,7 @@ async def test_an_internal_failure_while_submitting_answers_500(aapi_client, own
 
     monkeypatch.setattr("app_spark_api.publication.steps.binding._record_app", fail_to_record)
 
-    response = await post_deployment(aapi_client)
+    response = await post_publish(aapi_client)
 
     assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
     assert response.json()["code"] == "PUBLICATION_INTERNAL_ERROR"
@@ -284,7 +285,7 @@ async def test_an_internal_failure_while_submitting_answers_500(aapi_client, own
 async def make_finished_task(project, status: str, **fields) -> PublicationTask:
     return await PublicationTask.objects.acreate(
         project=project,
-        kind="deployment",
+        kind="publish",
         operator="alice",
         stage="deploying",
         status=status,
@@ -318,7 +319,74 @@ async def test_a_published_project_shows_its_url_failure_and_bkpaas_links(aapi_c
     )
 
 
-@pytest.mark.parametrize(("method", "suffix"), [("get", ""), ("post", "deployments/"), ("delete", "unseen-result/")])
+async def make_published(project) -> None:
+    """Bind the Project to an application with v1 online."""
+    await BkPaaSAppBinding.objects.acreate(project=project, app_code="sparkdemo-a1b2", module_name="default")
+    await make_finished_task(project, "successful", version_id="v1", result_seen=True)
+
+
+async def make_deploying_task(project) -> PublicationTask:
+    """A publish of v2 whose deployment the developer center is running."""
+    now = timezone.now()
+    return await PublicationTask.objects.acreate(
+        project=project,
+        kind="publish",
+        version_id="v2",
+        is_update=True,
+        operator="alice",
+        stage="deploying",
+        deploy_requested_at=now,
+        deployment_id="d-1",
+        deploy_submitted_at=now,
+    )
+
+
+async def test_interrupting_a_running_deployment_asks_the_developer_center_once(
+    aapi_client, owned_project, bkpaas, bk_user
+):
+    await make_published(owned_project)
+    await make_deploying_task(owned_project)
+
+    first = await aapi_client.post(f"{URL}interrupt/")
+    second = await aapi_client.post(f"{URL}interrupt/")
+
+    # 中断只是受理，task 还在，等部署结果。
+    assert first.status_code == HTTPStatus.ACCEPTED
+    assert first.json()["task"]["stage"] == "deploying"
+    assert (second.status_code, second.json()) == (
+        HTTPStatus.CONFLICT,
+        {"code": "PUBLICATION_INTERRUPT_CONFLICT", "detail": steps.MSG_INTERRUPT_REQUESTED},
+    )
+    (request,) = bkpaas.called("interrupt_deployment")
+    assert (request["code"], request["deployment_id"], request["operator"]) == (
+        "sparkdemo-a1b2",
+        "d-1",
+        bk_user.username,
+    )
+
+
+async def test_unpublishing_starts_an_unpublish_task(aapi_client, owned_project, bkpaas, bk_user):
+    await make_published(owned_project)
+
+    response = await aapi_client.post(f"{URL}unpublish/")
+
+    assert response.status_code == HTTPStatus.ACCEPTED
+    task = response.json()["task"]
+    assert (task["kind"], task["stage"], task["version_id"]) == ("unpublish", "archiving", "v1")
+    (archive,) = bkpaas.called("archive")
+    assert (archive["code"], archive["module"], archive["operator"]) == ("sparkdemo-a1b2", "default", bk_user.username)
+
+
+@pytest.mark.parametrize(
+    ("method", "suffix"),
+    [
+        ("get", ""),
+        ("post", "publish/"),
+        ("delete", "unseen-result/"),
+        ("post", "interrupt/"),
+        ("post", "unpublish/"),
+    ],
+)
 async def test_someone_elses_project_is_not_found(aapi_client, method, suffix):
     stranger = create_user()
     await Project.objects.acreate(

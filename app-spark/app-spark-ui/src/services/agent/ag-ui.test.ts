@@ -6,11 +6,19 @@ import {
   appendUserMessage,
   appendRunError,
   applyAgUiEvent,
+  collectPendingAskUsers,
   createApplyContext,
+  createWelcomeMessage,
   currentTurnAssistant,
+  hydratePendingAskUsers,
   markRunStopped,
   messageHasContent,
 } from './ag-ui.ts';
+import {
+  ASK_USER_BYPASSED_RESULT,
+  ASK_USER_DECLINED_RESULT,
+  ASK_USER_TOOL_NAME,
+} from './ask-user.ts';
 
 const user = (id: string): ChatMessage => ({ id, role: 'user', blocks: [{ type: 'text', text: id }] });
 const assistant = (id: string, text = id): ChatMessage => ({
@@ -53,9 +61,86 @@ test('RUN_FINISHED 的 outcome 为 cancelled 时说明这一轮是被停下的',
   assert.equal(applyAgUiEvent(ctx, { type: 'RUN_FINISHED' }).stopped, false);
 });
 
-test('这一轮的助手消息不越过用户消息往前找', () => {
+test('同一轮里换新的正文 messageId 仍收在一条助手消息里，不新开气泡', () => {
+  const ctx = createApplyContext([user('u1')]);
+  applyAgUiEvent(ctx, { type: 'TEXT_MESSAGE_START', messageId: 'a', role: 'assistant' });
+  applyAgUiEvent(ctx, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: '先改路由。' });
+  applyAgUiEvent(ctx, {
+    type: 'TOOL_CALL_START',
+    toolCallId: 't1',
+    toolCallName: 'write_file',
+  });
+  applyAgUiEvent(ctx, { type: 'TOOL_CALL_ARGS', toolCallId: 't1', delta: '{"path":"api.py"}' });
+  applyAgUiEvent(ctx, { type: 'TOOL_CALL_END', toolCallId: 't1' });
+  applyAgUiEvent(ctx, { type: 'TOOL_CALL_RESULT', toolCallId: 't1', content: 'ok' });
+  applyAgUiEvent(ctx, { type: 'TEXT_MESSAGE_START', messageId: 'b', role: 'assistant' });
+  applyAgUiEvent(ctx, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'b', delta: '再改页面。' });
+  applyAgUiEvent(ctx, {
+    type: 'TOOL_CALL_START',
+    toolCallId: 't2',
+    toolCallName: 'write_file',
+  });
+  applyAgUiEvent(ctx, { type: 'TOOL_CALL_ARGS', toolCallId: 't2', delta: '{"path":"pages.py"}' });
+  applyAgUiEvent(ctx, { type: 'TOOL_CALL_END', toolCallId: 't2' });
+  applyAgUiEvent(ctx, { type: 'TOOL_CALL_RESULT', toolCallId: 't2', content: 'ok' });
+
+  const assistants = ctx.messages.filter(item => item.role === 'assistant');
+  assert.equal(assistants.length, 1);
+  assert.deepEqual(assistants[0].blocks.map(block => block.type), ['text', 'tool', 'text', 'tool']);
+  assert.equal(assistants[0].blocks[0].text, '先改路由。');
+  assert.equal(assistants[0].blocks[1].tool?.detail, 'api.py');
+  assert.equal(assistants[0].blocks[2].text, '再改页面。');
+  assert.equal(assistants[0].blocks[3].tool?.detail, 'pages.py');
+});
+
+test('连续两段正文不会黏成一段，下一条用户消息之后才新开助手气泡', () => {
+  const ctx = createApplyContext([user('u1')]);
+  applyAgUiEvent(ctx, { type: 'TEXT_MESSAGE_START', messageId: 'a', role: 'assistant' });
+  applyAgUiEvent(ctx, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: '第一段' });
+  applyAgUiEvent(ctx, { type: 'TEXT_MESSAGE_START', messageId: 'b', role: 'assistant' });
+  applyAgUiEvent(ctx, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'b', delta: '第二段' });
+
+  assert.equal(ctx.messages.filter(item => item.role === 'assistant').length, 1);
+  assert.deepEqual(ctx.messages[1].blocks.map(block => block.text), ['第一段', '第二段']);
+
+  applyAgUiEvent(ctx, {
+    type: 'TEXT_MESSAGE_START',
+    messageId: 'u2',
+    role: 'user',
+  });
+  applyAgUiEvent(ctx, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'u2', role: 'user', delta: '继续' });
+  applyAgUiEvent(ctx, { type: 'TEXT_MESSAGE_START', messageId: 'c', role: 'assistant' });
+  applyAgUiEvent(ctx, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'c', delta: '下一轮' });
+
+  assert.equal(ctx.messages.map(item => item.role).join(','), 'user,assistant,user,assistant');
+  assert.equal(ctx.messages[1].blocks.map(block => block.text).join(','), '第一段,第二段');
+  assert.equal(ctx.messages[3].blocks[0].text, '下一轮');
+});
+
+test('欢迎语不是这一轮的助手消息，回复不能写进去', () => {
+  const ctx = createApplyContext([createWelcomeMessage()]);
+  applyAgUiEvent(ctx, { type: 'TEXT_MESSAGE_START', messageId: 'a', role: 'assistant' });
+  applyAgUiEvent(ctx, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: '你好' });
+
+  assert.equal(ctx.messages[0].id, 'welcome');
+  assert.equal(ctx.messages[0].blocks[0].text?.includes('用自然语言'), true);
+  assert.equal(ctx.messages[1].role, 'assistant');
+  assert.equal(ctx.messages[1].blocks[0].text, '你好');
+});
+
+test('这一轮的助手消息不越过用户消息往前找，且跳过欢迎语与历史失败占位', () => {
   assert.equal(currentTurnAssistant([assistant('a1'), user('u2')]), undefined);
   assert.equal(currentTurnAssistant([user('u1'), assistant('a1')])?.id, 'a1');
+  assert.equal(currentTurnAssistant([createWelcomeMessage()]), undefined);
+  assert.equal(
+    currentTurnAssistant([{
+      id: 'history-error',
+      role: 'assistant',
+      tone: 'error',
+      blocks: [{ type: 'text', text: '会话历史加载失败' }],
+    }]),
+    undefined,
+  );
 });
 
 test('模型开口之前失败的一轮，报错另起一条，不接到上一轮的回复上', () => {
@@ -172,4 +257,94 @@ test('历史附件按后端 MIME 区分图片和下载文件，纯附件消息�
       size: 512,
     },
   ]);
+});
+
+test('ask_user_question 生成结构化提问块，超过 4KB 参数不截断，收到结果原地收敛', () => {
+  const ctx = createApplyContext([user('u1')]);
+  const longDescription = '说明'.repeat(2500);
+  const rawArgs = JSON.stringify({
+    questions: [
+      {
+        header: 'Style',
+        question: '请选择风格',
+        options: [
+          { label: 'Minimal', description: longDescription },
+          { label: 'Bold', description: '高对比配色' },
+        ],
+        multi_select: false,
+      },
+    ],
+  });
+  assert.ok(rawArgs.length > 4096);
+
+  applyAgUiEvent(ctx, {
+    type: 'TOOL_CALL_START',
+    toolCallId: 'call-ask-1',
+    toolCallName: ASK_USER_TOOL_NAME,
+  });
+  const reply = ctx.messages[1];
+  assert.equal(messageHasContent(reply), true);
+  assert.equal(reply.blocks[0].type, 'ask-user');
+  assert.equal(reply.blocks[0].askUser?.state, 'streaming');
+
+  applyAgUiEvent(ctx, { type: 'TOOL_CALL_ARGS', toolCallId: 'call-ask-1', delta: rawArgs.slice(0, 2000) });
+  applyAgUiEvent(ctx, { type: 'TOOL_CALL_ARGS', toolCallId: 'call-ask-1', delta: rawArgs.slice(2000) });
+  applyAgUiEvent(ctx, { type: 'TOOL_CALL_END', toolCallId: 'call-ask-1' });
+
+  assert.equal(reply.blocks[0].askUser?.state, 'pending');
+  assert.equal(reply.blocks[0].askUser?.questions.length, 1);
+  assert.equal(reply.blocks[0].askUser?.questions[0].options[0].description, longDescription);
+  assert.equal(collectPendingAskUsers(reply).length, 1);
+
+  applyAgUiEvent(ctx, {
+    type: 'TOOL_CALL_RESULT',
+    toolCallId: 'call-ask-1',
+    content: JSON.stringify({ Style: ['Bold'] }),
+  });
+  assert.equal(reply.blocks[0].askUser?.state, 'answered');
+  assert.deepEqual(reply.blocks[0].askUser?.answers, { Style: ['Bold'] });
+  assert.deepEqual(collectPendingAskUsers(reply), []);
+});
+
+test('ask_user_question 的跳过与旁路结果都能更新原卡片，且支持用 pending_questions 补全', () => {
+  const ctx = createApplyContext([user('u1')]);
+  applyAgUiEvent(ctx, {
+    type: 'TOOL_CALL_START',
+    toolCallId: 'call-skip',
+    toolCallName: ASK_USER_TOOL_NAME,
+  });
+  hydratePendingAskUsers(ctx.messages, [
+    {
+      tool_call_id: 'call-skip',
+      questions: [
+        {
+          header: 'Scope',
+          question: 'Need auth?',
+          options: [{ label: 'Yes' }, { label: 'No' }],
+          multi_select: false,
+        },
+      ],
+    },
+  ]);
+  assert.equal(ctx.messages[1].blocks[0].askUser?.state, 'pending');
+  assert.equal(ctx.messages[1].blocks[0].askUser?.questions[0].header, 'Scope');
+
+  applyAgUiEvent(ctx, {
+    type: 'TOOL_CALL_RESULT',
+    toolCallId: 'call-skip',
+    content: ASK_USER_DECLINED_RESULT,
+  });
+  assert.equal(ctx.messages[1].blocks[0].askUser?.state, 'declined');
+
+  applyAgUiEvent(ctx, {
+    type: 'TOOL_CALL_START',
+    toolCallId: 'call-bypass',
+    toolCallName: ASK_USER_TOOL_NAME,
+  });
+  applyAgUiEvent(ctx, {
+    type: 'TOOL_CALL_RESULT',
+    toolCallId: 'call-bypass',
+    content: ASK_USER_BYPASSED_RESULT,
+  });
+  assert.equal(ctx.messages[1].blocks[1].askUser?.state, 'bypassed');
 });

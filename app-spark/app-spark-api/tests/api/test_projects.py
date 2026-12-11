@@ -387,12 +387,12 @@ async def test_creating_from_a_prompt_enqueues_the_automatic_naming(aapi_client,
     monkeypatch.setattr(
         tasks.rename_project_from_prompt,
         "apply_async",
-        lambda *, args: enqueued.append(args),
+        lambda *, args, kwargs: enqueued.append((args, kwargs)),
     )
 
     body = (await create_from_prompt_via_api(aapi_client, "做一个番茄钟小工具")).json()
 
-    assert enqueued == [(body["project"]["id"], None)]
+    assert enqueued == [((body["project"]["id"], None), {"tenant_id": None})]
     record = await ProjIntRenaming.objects.aget(project_id=body["project"]["id"])
     assert record.status == constants.IntRenamingStatus.PENDING
 
@@ -681,7 +681,7 @@ async def test_deleting_a_project_ends_its_running_publication(aapi_client, bk_u
         project_id="spark-demo", name="Spark Demo", owner=bk_user, tenant_id=get_tenant(bk_user).id
     )
     task = await PublicationTask.objects.acreate(
-        project=project, kind="deployment", version_id="v1", operator="alice", stage="packaging"
+        project=project, kind="publish", version_id="v1", operator="alice", stage="packaging"
     )
 
     response = await delete_via_api(aapi_client, "spark-demo")

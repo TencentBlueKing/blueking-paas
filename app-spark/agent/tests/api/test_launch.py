@@ -37,7 +37,64 @@ from app_spark_agent.tools import MAX_LAUNCHES_PER_RUN, LaunchToolResult
 from tests.api.support import ApiFactory, drain_channel, run_turn
 from tests.support.fake_models import named_tool_model
 
-MINIMAL_APP = """
+MINIMAL_DJANGO_MANAGE = """
+import os
+import sys
+
+
+def main() -> None:
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+    from django.core.management import execute_from_command_line
+
+    execute_from_command_line(sys.argv)
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+MINIMAL_DJANGO_SETTINGS = """
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+SECRET_KEY = "test-only"
+DEBUG = True
+ALLOWED_HOSTS = ["*"]
+ROOT_URLCONF = "config.urls"
+WSGI_APPLICATION = "config.wsgi.application"
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": BASE_DIR / "db.sqlite3",
+    }
+}
+"""
+
+MINIMAL_DJANGO_URLS = """
+import os
+
+from django.http import JsonResponse
+from django.urls import path
+
+
+def root(request):
+    return JsonResponse({"port": os.environ["APP_SPARK_AGENT_APP_PORT"]})
+
+
+urlpatterns = [path("", root)]
+"""
+
+MINIMAL_DJANGO_WSGI = """
+import os
+
+from django.core.wsgi import get_wsgi_application
+
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+
+application = get_wsgi_application()
+"""
+
+MINIMAL_FASTAPI_APP = """
 import os
 
 from fastapi import FastAPI
@@ -66,7 +123,15 @@ def workspace_of(client: TestClient) -> Path:
 
 
 def write_minimal_app(workspace: Path) -> None:
-    (workspace / "main.py").write_text(MINIMAL_APP)
+    """Write a one-view Django project the launcher can migrate and serve."""
+
+    config = workspace / "config"
+    config.mkdir(exist_ok=True)
+    (workspace / "manage.py").write_text(MINIMAL_DJANGO_MANAGE)
+    (config / "__init__.py").write_text("")
+    (config / "settings.py").write_text(MINIMAL_DJANGO_SETTINGS)
+    (config / "urls.py").write_text(MINIMAL_DJANGO_URLS)
+    (config / "wsgi.py").write_text(MINIMAL_DJANGO_WSGI)
 
 
 def launched_records(client: TestClient) -> list[dict[str, Any]]:
@@ -111,8 +176,9 @@ def project_environment_without_uv(monkeypatch: pytest.MonkeyPatch) -> None:
     """Stand in for the project check and uv sync before each launch, keeping the real spawn.
 
     A real sync needs the package index or a warm uv cache, neither of which a unit test can
-    count on. The test interpreter already has fastapi and uvicorn, so the project's interpreter
-    hands over to it. The real uv path is covered by tests/test_project_env.py and the images.
+    count on. The test interpreter already has django, gunicorn, fastapi, and uvicorn, so the
+    project's interpreter hands over to it. The real uv path is covered by tests/test_project_env.py
+    and the images.
     """
 
     async def use_test_interpreter(workspace: Path, _log_path: Path) -> None:
@@ -162,6 +228,20 @@ def test_the_model_launches_the_app_itself(make_api: ApiFactory, launch_port: in
     }
 
 
+def test_the_model_can_launch_a_legacy_fastapi_workspace(make_api: ApiFactory, launch_port: int) -> None:
+    """Legacy FastAPI workspaces still launch through main:app without Django files."""
+    launcher = ModelLauncher()
+    api = launcher.serving(make_api(model=named_tool_model("launch_app"), tools=[launcher.tool]))
+    workspace = workspace_of(api)
+    (workspace / "pyproject.toml").write_text('[project]\nname = "legacy"\ndependencies = ["fastapi>=0.143.0"]\n')
+    (workspace / "main.py").write_text(MINIMAL_FASTAPI_APP)
+
+    run_turn(api, conversation_id=str(uuid4()))
+
+    assert [result.status for result in launcher.results] == ["ok"]
+    assert httpx2.get(f"http://127.0.0.1:{launch_port}/").json()["port"] == str(launch_port)
+
+
 def test_the_model_can_launch_twice_in_one_turn(make_api: ApiFactory, launch_port: int) -> None:
     """重启是为了加载新代码，但这里验的是第二次 launch 本身成功、且应用仍在服务。"""
     launcher = ModelLauncher()
@@ -196,6 +276,8 @@ def test_a_foreign_port_is_reported_as_failed(make_api: ApiFactory, launch_port:
 def test_missing_app_is_failed(make_api: ApiFactory, launch_port: int) -> None:
     launcher = ModelLauncher()
     api = launcher.serving(make_api(model=named_tool_model("launch_app"), tools=[launcher.tool]))
+    # Keep manage.py present so pre-start passes and gunicorn itself exits on missing config.wsgi.
+    (workspace_of(api) / "manage.py").write_text("# stub\n")
 
     run_turn(api, conversation_id=str(uuid4()))
 
@@ -208,10 +290,11 @@ def test_the_model_cannot_retry_launching_all_turn(make_api: ApiFactory, launch_
     """Failure makes a model rewrite and relaunch; without a cap that burns the whole turn."""
     launcher = ModelLauncher()
     attempts = MAX_LAUNCHES_PER_RUN + 1
-    # workspace 里没有 main.py：每次都起不来，模型会一直想再试。
+    # workspace 里没有 config/wsgi.py：每次都起不来，模型会一直想再试。
     api = launcher.serving(
         make_api(model=named_tool_model("launch_app", times=attempts), tools=[launcher.tool]),
     )
+    (workspace_of(api) / "manage.py").write_text("# stub\n")
 
     run_turn(api, conversation_id=str(uuid4()))
 

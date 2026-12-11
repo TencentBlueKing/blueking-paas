@@ -10,9 +10,9 @@
       <ResizeLayout
         class="project-resize-layout"
         placement="left"
-        :initial-divide="400"
-        :min="280"
-        :max="1000"
+        :initial-divide="500"
+        :min="300"
+        :max="1200"
         :border="false"
         immediate
         collapsible

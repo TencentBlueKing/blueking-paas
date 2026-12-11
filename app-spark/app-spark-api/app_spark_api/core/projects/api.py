@@ -41,7 +41,7 @@ from app_spark_api.core.projects.models import Project, ProjIntRenaming
 from app_spark_api.core.shortcuts import aget_project_or_404
 from app_spark_api.core.tenant.user import get_tenant
 from app_spark_api.entities import ERROR_RESPONSES
-from app_spark_api.infras.accounts.auth import authenticated_user, login_required
+from app_spark_api.infras.accounts.auth import get_authenticated_user, login_required
 from app_spark_api.infras.accounts.credentials import get_user_credential
 from app_spark_api.infras.bk_paas.registration import aregister_user_profile
 from app_spark_api.utils.api_errors.error_codes import error_codes
@@ -65,7 +65,7 @@ PROJECT_ID = Path(
 )
 async def create_project(request: HttpRequest, payload: ProjectCreateRequest):
     """创建一个 Project。"""
-    user = authenticated_user(request)
+    user = get_authenticated_user(request)
 
     # 建项目时注册：这个人接下来才会在开发者中心建应用。AppSpark 进站不会创建 UserProfile。
     # 失败只记日志，不挡住这次创建；下次再建项目还会再试。
@@ -99,7 +99,7 @@ async def create_project_from_prompt(request: HttpRequest, payload: ProjectFromP
     - 本接口不拉起 Agent Runtime，准备运行环境的耗时落在第一轮对话上；
     - 自动命名在后台执行，客户端可轮询 `GET /projects/{project_id}/int-renaming/` 获取结果。
     """
-    user = authenticated_user(request)
+    user = get_authenticated_user(request)
 
     # 和手动建项目一样：注册失败只记日志，不挡住这次创建。
     await aregister_user_profile(request)
@@ -148,7 +148,7 @@ async def list_projects(request: HttpRequest):
     暂不支持自定义排序。目前也没有「别人的项目」这个说法可查：Project 上还没有成员或权限模型，
     所以列表固定按 owner 收在当前用户身上。
     """
-    user = authenticated_user(request)
+    user = get_authenticated_user(request)
     # 返回还没取值的 queryset，翻页由 `@paginate` 完成，理由同会话列表。
     return Project.objects.owned_by(user.pk, tenant_id=get_tenant(user).id)
 

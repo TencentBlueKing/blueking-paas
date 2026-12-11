@@ -56,6 +56,28 @@ def test_sends_gateway_credential(client, gateway_http):
     client.list_sandboxes()
 
     assert gateway_http.last_request.headers["X-API-Key"] == "e2b_real_gateway_key"
+    assert "Authorization" not in gateway_http.last_request.headers
+
+
+def test_sends_cluster_token_via_api_proxy(e2b_config, gateway_http):
+    """经集群 API Server 代理访问时，代理层要集群 Token，网关仍认 X-API-Key，两者都要带。"""
+    e2b_config.via_cluster_api_proxy = True
+    e2b_config.cluster.token_value = "cluster-token"
+    gateway_http.get(f"{GATEWAY_URL}/v2/sandboxes", json=[])
+
+    E2BGatewayClient(e2b_config).list_sandboxes()
+
+    assert gateway_http.last_request.headers["Authorization"] == "Bearer cluster-token"
+    assert gateway_http.last_request.headers["X-API-Key"] == "e2b_real_gateway_key"
+
+
+def test_api_proxy_requires_cluster_token(e2b_config):
+    """集群没有 Token 时代理层必然拒绝，提前报出配置问题，而不是让每次请求都失败。"""
+    e2b_config.via_cluster_api_proxy = True
+    e2b_config.cluster.token_value = None
+
+    with pytest.raises(E2BClusterNotConfigured):
+        E2BGatewayClient(e2b_config)
 
 
 def test_create_posts_payload_verbatim(client, gateway_http):

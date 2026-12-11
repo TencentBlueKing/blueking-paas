@@ -26,18 +26,20 @@ from typing import TYPE_CHECKING, List, Tuple
 import cattr
 from django.http import HttpRequest
 from django.shortcuts import get_object_or_404
+from drf_yasg.utils import swagger_auto_schema
 from rest_framework import viewsets
 from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.response import Response
 
 from paasng.bk_plugins.bk_plugins import serializers
-from paasng.bk_plugins.bk_plugins.apigw import grant_distributor, revoke_distributor
+from paasng.bk_plugins.bk_plugins.apigw import grant_distributor, revoke_distributor, set_distributors
 from paasng.bk_plugins.bk_plugins.logging import PluginLoggingClient
 from paasng.bk_plugins.bk_plugins.models import (
     BkPlugin,
     BkPluginAppQuerySet,
     BkPluginDistributor,
     BkPluginTag,
+    is_bk_plugin,
     make_bk_plugins,
     plugin_to_detailed,
 )
@@ -45,6 +47,7 @@ from paasng.core.tenant.header import validate_tenant_id_header
 from paasng.infras.accounts.utils import ForceAllowAuthedApp
 from paasng.infras.sysapi_client.constants import ClientAction
 from paasng.infras.sysapi_client.roles import sysapi_client_perm_class
+from paasng.platform.applications.mixins import SysManagedAppInPathMixin
 from paasng.utils.error_codes import error_codes
 
 if TYPE_CHECKING:
@@ -121,6 +124,41 @@ class SysBkPluginsBatchViewset(FilterPluginsMixin, viewsets.ViewSet):
             serializers.BkPluginDetailedSLZ(plugin_to_detailed(plugin, include_addresses)).data for plugin in plugins
         ]
         return paginator.get_paginated_response(results)
+
+
+class SysBkPluginProfileViewSet(SysManagedAppInPathMixin, viewsets.ViewSet):
+    """应用态编辑插件档案 (插件简介, 联系人员, 插件分类, 插件使用方)
+
+    使用场景: AIDEV 平台在智能体创建/编辑后, 将描述/分类等信息同步到对应 Application 的插件信息.
+    """
+
+    permission_classes = [sysapi_client_perm_class(ClientAction.MANAGE_PLUGIN_PROFILE)]
+
+    @swagger_auto_schema(
+        tags=["bk_plugin"],
+        request_body=serializers.SysUpdateBkPluginProfileSLZ,
+        responses={200: serializers.BkPluginProfileSLZ},
+    )
+    def patch(self, request, code):
+        """部分更新指定插件的档案信息"""
+        plugin_app = self.get_managed_application_via_path()
+        if not is_bk_plugin(plugin_app):
+            raise error_codes.APP_IS_NOT_BK_PLUGIN
+        profile = plugin_app.bk_plugin_profile
+        serializer = serializers.SysUpdateBkPluginProfileSLZ(data=request.data, instance=profile, partial=True)
+        serializer.is_valid(raise_exception=True)
+        validated_data = serializer.validated_data
+
+        # 插件使用方，传了才更新
+        if "distributors" in validated_data:
+            try:
+                set_distributors(plugin_app, validated_data["distributors"])
+            except RuntimeError:
+                logger.exception(f"Unable to set distributor for {plugin_app}")
+                raise error_codes.UNABLE_TO_SET_DISTRIBUTORS
+
+        serializer.save()
+        return Response(serializers.BkPluginProfileSLZ(instance=profile).data)
 
 
 class SysBkPluginLogsViewset(viewsets.ViewSet):

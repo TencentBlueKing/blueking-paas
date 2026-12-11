@@ -17,7 +17,7 @@ import type {
   PreviewResponse,
   PreviewStartResponse,
   PublicationAppNameValidationRet,
-  PublicationDeploymentRequest,
+  PublicationPublishRequest,
   PublicationResponse,
   ProjectFromPromptRequest,
   ProjectFromPromptResponse,
@@ -33,6 +33,10 @@ import type {
 export type {
   AgUiEvent,
   AnonymousUserResponse,
+  AskUserAnswerInput,
+  AskUserOption,
+  AskUserQuestion,
+  AskUserResponseInput,
   AuthenticatedUserResponse,
   ConversationAttachment,
   ConversationHistoryRecord,
@@ -53,15 +57,17 @@ export type {
   PagedProjectResponse,
   PagedResponse,
   PageQuery,
+  PendingQuestion,
   PreviewResponse,
   PreviewStartResponse,
   PublicationAppNameValidationRet,
-  PublicationDeploymentRequest,
   PublicationDevCenterLinks,
   PublicationFailure,
   PublicationOnlineVersion,
+  PublicationPublishRequest,
   PublicationResponse,
   PublicationTask,
+  PublicationTaskKind,
   PublicationTaskStage,
   PublicationUnseenResult,
   ProjectFromPromptRequest,
@@ -142,12 +148,12 @@ export const getPublication = (projectId: string): Promise<PublicationResponse> 
 );
 
 /** 发布当前工作区最新版本。已发布项目调用同一接口即为更新版本。 */
-export const createPublicationDeployment = (
+export const publishProject = (
   projectId: string,
-  payload: PublicationDeploymentRequest = {},
+  payload: PublicationPublishRequest = {},
 ): Promise<PublicationResponse> => (
   http.post(
-    `${apiPrefix}/projects/${projectId}/publication/deployments/`,
+    `${apiPrefix}/projects/${projectId}/publication/publish/`,
     payload,
     { globalError: false },
   )

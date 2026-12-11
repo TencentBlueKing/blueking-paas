@@ -16,14 +16,19 @@
 # to the current version of the project delivered to anyone in the future.
 
 from decimal import Decimal
+from unittest import mock
 
 import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
+from paas_wl.infras.cluster.models import Cluster, ClusterE2BConfig
+from paasng.core.tenant.user import DEFAULT_TENANT_ID
+from paasng.platform.agent_sandbox.management.commands import upsert_sandbox_config
 from paasng.platform.agent_sandbox.models import SandboxAppSettings
+from tests.utils.cluster import CLUSTER_NAME_FOR_TESTING
 
-pytestmark = pytest.mark.django_db
+pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
 
 
 class TestUpsertSandboxConfigCommand:
@@ -103,3 +108,91 @@ class TestUpsertSandboxConfigCommand:
     def test_invalid_cpu_value(self, bk_app):
         with pytest.raises(CommandError, match="Invalid cpu"):
             call_command("upsert_sandbox_config", app_code=bk_app.code, cpu="abc", memory="1")
+
+    @pytest.mark.parametrize(
+        ("kwargs", "match"),
+        [
+            ({"cpu": "0.04"}, "Invalid cpu.*must not be less than"),
+            ({"memory": "0.19"}, "Invalid memory.*must not be less than"),
+            ({"memory": "NaN"}, "Invalid memory.*must be a number"),
+        ],
+    )
+    def test_reject_invalid_resources(self, bk_app, kwargs, match):
+        """低于沙箱 Pod 固定 requests 或非有限数值的配置会被拒绝"""
+        with pytest.raises(CommandError, match=match):
+            call_command("upsert_sandbox_config", app_code=bk_app.code, **kwargs)
+        assert not SandboxAppSettings.objects.filter(application=bk_app).exists()
+
+
+class TestUpsertE2BCluster:
+    """Test pinning the e2b cluster via the upsert_sandbox_config command."""
+
+    @pytest.fixture()
+    def e2b_config(self) -> ClusterE2BConfig:
+        """给测试集群登记一份启用的 e2b 配置。"""
+        return ClusterE2BConfig.objects.create(
+            cluster=Cluster.objects.get(name=CLUSTER_NAME_FOR_TESTING),
+            control_plane_url="http://e2b-gateway.bcs-system:8080",
+            data_plane_address="e2b.example.com",
+            api_key="key",
+            tenant_id=DEFAULT_TENANT_ID,
+        )
+
+    @pytest.fixture()
+    def resync(self):
+        with mock.patch.object(upsert_sandbox_config, "resync_custom_templates_of") as resync:
+            yield resync
+
+    @pytest.mark.usefixtures("e2b_config")
+    def test_pin_cluster(self, bk_app, resync):
+        call_command("upsert_sandbox_config", app_code=bk_app.code, e2b_cluster=CLUSTER_NAME_FOR_TESTING)
+
+        config = SandboxAppSettings.objects.get(application=bk_app)
+        assert config.e2b_cluster_name == CLUSTER_NAME_FOR_TESTING
+        assert config.cpu is None
+        resync.assert_called_once_with(bk_app)
+
+    def test_other_fields_keep_pinned_cluster(self, bk_app, resync):
+        SandboxAppSettings.objects.create(
+            application=bk_app, e2b_cluster_name=CLUSTER_NAME_FOR_TESTING, tenant_id=bk_app.tenant_id
+        )
+
+        call_command("upsert_sandbox_config", app_code=bk_app.code, cpu="2")
+
+        assert SandboxAppSettings.objects.get(application=bk_app).e2b_cluster_name == CLUSTER_NAME_FOR_TESTING
+        resync.assert_not_called()
+
+    def test_reject_cluster_without_e2b(self, bk_app, resync):
+        with pytest.raises(CommandError, match="Invalid e2b cluster"):
+            call_command("upsert_sandbox_config", app_code=bk_app.code, e2b_cluster=CLUSTER_NAME_FOR_TESTING)
+        assert not SandboxAppSettings.objects.filter(application=bk_app).exists()
+        resync.assert_not_called()
+
+    def test_clear_cluster(self, bk_app, resync):
+        SandboxAppSettings.objects.create(
+            application=bk_app, cpu=Decimal(2), e2b_cluster_name=CLUSTER_NAME_FOR_TESTING, tenant_id=bk_app.tenant_id
+        )
+
+        call_command("upsert_sandbox_config", app_code=bk_app.code, clear_e2b_cluster=True)
+
+        config = SandboxAppSettings.objects.get(application=bk_app)
+        assert config.e2b_cluster_name is None
+        assert config.cpu == Decimal(2)
+        resync.assert_called_once_with(bk_app)
+
+    def test_reset_with_pinned_cluster_resyncs(self, bk_app, resync):
+        SandboxAppSettings.objects.create(
+            application=bk_app, e2b_cluster_name=CLUSTER_NAME_FOR_TESTING, tenant_id=bk_app.tenant_id
+        )
+
+        call_command("upsert_sandbox_config", app_code=bk_app.code, reset=True)
+
+        assert not SandboxAppSettings.objects.filter(application=bk_app).exists()
+        resync.assert_called_once_with(bk_app)
+
+    def test_reset_without_pinned_cluster_skips_resync(self, bk_app, resync):
+        SandboxAppSettings.objects.create(application=bk_app, cpu=Decimal(2), tenant_id=bk_app.tenant_id)
+
+        call_command("upsert_sandbox_config", app_code=bk_app.code, reset=True)
+
+        resync.assert_not_called()

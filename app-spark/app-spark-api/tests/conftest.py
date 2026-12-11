@@ -24,7 +24,9 @@ import pytest
 from django.urls import get_script_prefix, set_script_prefix
 
 from app_spark_api.core.projects.models import Project
+from app_spark_api.infras.bk_paas import BkPaaSClient
 from tests.helpers import create_user
+from tests.infras.bk_paas.fake_standalone_services import FakeStandaloneServices
 from tests.infras.forgejo.fake import FakeForgejo, repo_server_config
 from tests.infras.llm.support import live_llm
 from tests.repository.storage.fake_bkrepo import BKREPO_CONFIG, SOURCE_PACKAGES_BUCKET, FakeBkRepoServer
@@ -75,6 +77,14 @@ def fake_bkrepo(settings, monkeypatch):
     settings.BLOBSTORE_BUCKET_SOURCE_PACKAGES = SOURCE_PACKAGES_BUCKET
     monkeypatch.setattr("app_spark_api.repository.storage.blob_stores.BKGenericRepo", server.client)
     return server
+
+
+@pytest.fixture
+def fake_standalone_services(monkeypatch) -> FakeStandaloneServices:
+    """Point the developer center client at an in-memory one. Tests never reach a real developer center."""
+    fake = FakeStandaloneServices()
+    monkeypatch.setattr(BkPaaSClient, "from_settings", fake.client)
+    return fake
 
 
 @pytest.fixture()

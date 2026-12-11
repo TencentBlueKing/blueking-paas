@@ -22,6 +22,10 @@ from app_spark_api.infras.bk_paas.console import ConsoleLinks, build_console_lin
 from app_spark_api.infras.bk_paas.entities import (
     ARCHIVE_ALREADY_IN_PROGRESS_CODE,
     ARCHIVE_ENV_NOT_DEPLOYED_CODE,
+    CANNOT_PROVISION_INSTANCE_CODE,
+    CANNOT_READ_INSTANCE_INFO_CODE,
+    STANDALONE_SERVICE_INSTANCE_NOT_FOUND_CODE,
+    STANDALONE_SERVICE_NOT_CONFIGURED_CODE,
     UNIQUE_APP_FIELD_CODE,
     AppBasicInfoValidation,
     AppFieldError,
@@ -32,6 +36,7 @@ from app_spark_api.infras.bk_paas.entities import (
     Deployment,
     DeploymentResult,
     DeploymentStatus,
+    StandaloneServiceInstance,
 )
 from app_spark_api.infras.bk_paas.exceptions import (
     BkPaaSApiError,
@@ -45,6 +50,10 @@ __all__ = [
     "ARCHIVE_ENV_NOT_DEPLOYED_CODE",
     "BKAPI_AUTHORIZATION_HEADER",
     "BK_TENANT_ID_HEADER",
+    "CANNOT_PROVISION_INSTANCE_CODE",
+    "CANNOT_READ_INSTANCE_INFO_CODE",
+    "STANDALONE_SERVICE_INSTANCE_NOT_FOUND_CODE",
+    "STANDALONE_SERVICE_NOT_CONFIGURED_CODE",
     "UNIQUE_APP_FIELD_CODE",
     "AppBasicInfoValidation",
     "AppFieldError",
@@ -61,6 +70,7 @@ __all__ = [
     "Deployment",
     "DeploymentResult",
     "DeploymentStatus",
+    "StandaloneServiceInstance",
     "build_console_links",
     "build_deployment_detail_url",
     "build_gateway_base_url",

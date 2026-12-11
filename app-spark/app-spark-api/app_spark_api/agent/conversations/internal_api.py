@@ -14,7 +14,7 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-"""The endpoints an Agent Runtime writes its state back through.
+"""The endpoints an Agent Runtime writes its state back through, and asks for project resources by.
 
 Not part of the user-facing API and not authenticated as a user: the caller is a process this
 service started itself, and it proves that with the token it was handed at spawn time. The
@@ -35,6 +35,8 @@ from uuid import UUID  # noqa: TC003
 from django.http import HttpResponse
 from ninja import Field, Path, Router, Schema
 
+from app_spark_api.addons.constants import AddonKind
+from app_spark_api.addons.services import aensure_addon
 from app_spark_api.agent.conversations import attachments, checkpoints, state
 from app_spark_api.agent.conversations.attachment_storage import AGENT_CONTENT_PATH
 from app_spark_api.agent.conversations.models import Conversation
@@ -45,6 +47,7 @@ from app_spark_api.agent.conversations.tokens import (
 )
 from app_spark_api.agent.runtime.factory import get_agent_runtime_provider
 from app_spark_api.agent.runtime.lifetime import extend_lifetime_quietly
+from app_spark_api.core.projects.models import Project
 from app_spark_api.entities import ERROR_RESPONSES
 from app_spark_api.utils.api_errors.error_codes import error_codes
 from app_spark_api.utils.urls import reverse_public
@@ -65,6 +68,8 @@ UI_EVENTS_SEGMENT = "ui-events"
 CONTEXT_SEGMENT = "context"
 CHECKPOINT_SEGMENT = "checkpoint"
 ATTACHMENTS_SEGMENT = "attachments"
+# Not under the state root: it is a request for a project resource, not state being written back.
+ADDONS_SEGMENT = "addons"
 
 APPEND_MESSAGES_URL_NAME = "internal-append-messages"
 
@@ -164,6 +169,13 @@ class CheckpointRequest(Schema):
 
 class CheckpointResponse(Schema):
     """检查点已登记。"""
+
+
+class AddonResponse(Schema):
+    """增强服务的连接信息。"""
+
+    kind: AddonKind = Field(description="服务类型")
+    env: dict[str, str] = Field(description="连接用的环境变量，键名与正式环境注入应用的一致，如 MYSQL_HOST；含密码")
 
 
 class AgentAttachmentSourceResponse(Schema):
@@ -314,6 +326,36 @@ async def get_attachment_content(
     conversation = await _authorized_conversation(request, conversation_id)
     attachment = await attachments.aget_attachment(conversation, attachment_id)
     return HttpResponse(await attachments.aread_content(attachment), content_type=attachment.mime_type)
+
+
+@router.post(
+    f"{{conversation_id}}/{ADDONS_SEGMENT}/{{kind}}/",
+    response={**ERROR_RESPONSES, HTTPStatus.OK: AddonResponse},
+    url_name="internal-ensure-addon",
+    summary="为项目开通增强服务",
+)
+async def ensure_addon(
+    request: HttpRequest,
+    kind: AddonKind,
+    conversation_id: UUID = CONVERSATION_ID,
+):
+    """为会话所属的项目开通一种增强服务，已开通时直接返回同一个实例的连接信息。
+
+    模型在对话中途决定要用（如要存数据）时由 Runtime 调用；连接信息由 Runtime 自己注入
+    沙箱。项目只认 token 指向的会话所属的那个，调用方没有办法指定别的项目。kind 只能取服务端登记过的
+    类型，其他值按参数错误拒绝。
+    """
+    conversation = await _authorized_conversation(request, conversation_id)
+    if not conversation.is_live:
+        raise error_codes.CONVERSATION_CLOSED
+    try:
+        project = await Project.objects.aget(pk=conversation.project_id)
+    except Project.DoesNotExist as exc:
+        raise error_codes.CONVERSATION_NOT_FOUND from exc
+
+    operator = conversation.owner.username if conversation.owner else None
+    env = await aensure_addon(project, kind, operator=operator)
+    return AddonResponse(kind=kind, env=env)
 
 
 async def _append(

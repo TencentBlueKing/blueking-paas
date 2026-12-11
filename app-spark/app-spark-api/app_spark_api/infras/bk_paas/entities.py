@@ -223,6 +223,26 @@ class ArchiveResult:
         return cls(status=status, error_detail=error_detail)
 
 
+# 独立增强服务接口的错误码：没给 AppSpark 配置该方案（要管理员处理）、按实例 ID 查不到实例，
+# 以及增强服务后端一时建不了或读不出实例（可以重试）。
+STANDALONE_SERVICE_NOT_CONFIGURED_CODE = "STANDALONE_SERVICE_NOT_CONFIGURED"
+STANDALONE_SERVICE_INSTANCE_NOT_FOUND_CODE = "STANDALONE_SERVICE_INSTANCE_NOT_FOUND"
+CANNOT_PROVISION_INSTANCE_CODE = "CANNOT_PROVISION_INSTANCE"
+CANNOT_READ_INSTANCE_INFO_CODE = "CANNOT_READ_INSTANCE_INFO"
+
+
+@attrs.frozen
+class StandaloneServiceInstance:
+    """A standalone add-on service instance, held by the developer center for AppSpark rather than for an application.
+
+    :param instance_id: 增强服务实例 ID，查询、释放都用它。
+    :param credentials: 连接用的环境变量，键名与正式环境注入应用的一致，如 MYSQL_HOST。含密码，不进 repr。
+    """
+
+    instance_id: str
+    credentials: dict[str, str] = attrs.field(repr=False)
+
+
 def structure_payload[T](payload: Any, cls: type[T]) -> T:
     """Structure a developer center response into one of the classes above.
 

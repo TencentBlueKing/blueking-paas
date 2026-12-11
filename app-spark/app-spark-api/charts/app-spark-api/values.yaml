@@ -142,6 +142,9 @@ appSecret: ""
 # bkpaasApigwName: bkpaas3
 # 开发者中心前端站点地址，只用来拼发布结果里的开发者中心页面链接；不填时不返回这些链接。
 # bkpaasUrl: ""
+# 项目可申请的增强服务在本部署开发者中心的注册名，键是服务类型，值是注册名；不填时 mysql 用 mysql。
+# 例如 MySQL 注册为 gcs_mysql 时填 {mysql: gcs_mysql}。
+# bkpaasAddonServiceNames: {}
 bkAuth:
   # 同时决定换票 backend：bk_token 直连 SSM，其余直连 auth api。
   backendType: bk_token

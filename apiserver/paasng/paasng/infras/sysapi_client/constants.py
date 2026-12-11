@@ -62,6 +62,8 @@ class ClientAction(StrStructuredEnum):
     DEPLOY_APPLICATIONS = EnumField("sysapi:deploy:applications", label=_("部署/下架应用"))
     READ_AI_AGENT_APP = EnumField("sysapi:read:ai-agent-app", label=_("查询 AI Agent 应用信息"))
     MANAGE_AI_AGENT_PROCESS = EnumField("sysapi:manage:ai-agent-process", label=_("管理 AI Agent 应用进程"))
+    # 删除 AI Agent 应用下的沙箱, 只给 AIDEV 使用
+    MANAGE_AI_AGENT_SANDBOX = EnumField("sysapi:manage:ai-agent-sandbox", label=_("管理 AI Agent 应用沙箱"))
 
     # 仅供 AppSpark 使用
     CREATE_APP_SPARK_APP = EnumField("sysapi:create:app-spark-app", label=_("创建 AppSpark 应用"))

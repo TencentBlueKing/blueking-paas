@@ -136,6 +136,12 @@ urlpatterns += [
         SysAgentSandboxViewSet.as_view({"get": "list"}),
         name="sys.api.agent_sandbox.sandboxes",
     ),
+    # 删除任意应用下的沙箱
+    path(
+        "sys/api/agent_sandbox/sandboxes/<str:sandbox_id>",
+        SysAgentSandboxViewSet.as_view({"delete": "destroy"}),
+        name="sys.api.agent_sandbox.sandboxes.destroy",
+    ),
     # 镜像构建 API
     path("sys/api/agent_sandbox/image_build/", include("paasng.platform.agent_sandbox.image_build.urls")),
 ]

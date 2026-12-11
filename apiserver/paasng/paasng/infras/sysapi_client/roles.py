@@ -76,6 +76,8 @@ class ClientPermChecker:
             ClientAction.READ_AI_AGENT_APP: False,
             # 管理 AI Agent 应用进程（启停、扩缩容）只给 AIDEV。
             ClientAction.MANAGE_AI_AGENT_PROCESS: False,
+            # 管理 AI Agent 应用沙箱（删除）只给 AIDEV。
+            ClientAction.MANAGE_AI_AGENT_SANDBOX: False,
             # 创建 AppSpark 应用只给 APP_SPARK，AIDEV 也不能调。
             ClientAction.CREATE_APP_SPARK_APP: False,
             # 独立增强服务实例只给登记了归属方的角色（见 servicehub.standalone_services），目前只有 APP_SPARK。
@@ -113,6 +115,7 @@ class ClientPermChecker:
             ClientAction.DEPLOY_APPLICATIONS: True,
             ClientAction.READ_AI_AGENT_APP: True,
             ClientAction.MANAGE_AI_AGENT_PROCESS: True,
+            ClientAction.MANAGE_AI_AGENT_SANDBOX: True,
             ClientAction.MANAGE_CLOUD_API: True,
             ClientAction.MANAGE_PLUGIN_PROFILE: True,
             ClientAction.FETCH_APP_ACCESS_TOKEN: True,

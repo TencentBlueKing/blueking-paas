@@ -18,6 +18,7 @@
 from django.urls import include, path
 
 from .views import (
+    AgentSandboxConsoleViewSet,
     AgentSandboxFSViewSet,
     AgentSandboxProcessViewSet,
     AgentSandboxViewSet,
@@ -119,6 +120,20 @@ urlpatterns = [
         "api/agent_sandbox/sandboxes/<str:sandbox_id>/logs",
         AgentSandboxProcessViewSet.as_view({"get": "logs"}),
         name="agent_sandbox.process.logs",
+    ),
+]
+
+# 开发者中心页面使用的接口，以用户登录态调用
+urlpatterns += [
+    path(
+        "api/bkapps/applications/<slug:code>/agent_sandbox/sandboxes/",
+        AgentSandboxConsoleViewSet.as_view({"get": "list"}),
+        name="agent_sandbox.console.sandboxes",
+    ),
+    path(
+        "api/bkapps/applications/<slug:code>/agent_sandbox/sandboxes/<uuid:sandbox_id>/webconsole/",
+        AgentSandboxConsoleViewSet.as_view({"get": "webconsole"}),
+        name="agent_sandbox.console.sandboxes.webconsole",
     ),
 ]
 

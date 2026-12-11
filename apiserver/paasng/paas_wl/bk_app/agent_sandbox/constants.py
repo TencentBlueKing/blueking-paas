@@ -29,6 +29,9 @@ DEFAULT_RESOURCES = {
 }
 
 
+# The name of the container running the sandbox daemon and user workload
+SANDBOX_MAIN_CONTAINER_NAME = "main"
+
 # The command for sandbox daemon
 DAEMON_BINARY_PATH = "/usr/local/bin/daemon"
 DAEMON_COMMAND = [DAEMON_BINARY_PATH]

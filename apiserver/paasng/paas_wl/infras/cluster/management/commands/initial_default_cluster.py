@@ -15,6 +15,28 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
+"""初始化平台的应用集群, 部署时由 migrate Job 调用, 用于写入或覆盖默认集群及其关联配置.
+
+Examples:
+
+    # 使用默认的 uuid 与名称初始化集群, 集群已存在时跳过
+    python manage.py initial_default_cluster
+
+    # 覆盖已存在集群的配置, 如证书, 访问域名, 特性开关等
+    python manage.py initial_default_cluster --overwrite
+
+    # 多机房部署时, 为备机房指定独立的集群标识
+    python manage.py initial_default_cluster --overwrite --cluster-uuid 0d2f4c1e-8a3b-4f6d-9c5e-1a2b3c4d5e6f --cluster-name default-sub
+
+    # 也可以只通过环境变量提供标识, 命令行参数的优先级更高
+    export PAAS_WL_CLUSTER_UUID=0d2f4c1e-8a3b-4f6d-9c5e-1a2b3c4d5e6f
+    export PAAS_WL_CLUSTER_NAME=default-sub
+    python manage.py initial_default_cluster --overwrite
+
+    # 预览将要写入的数据与名称冲突, 不写库
+    python manage.py initial_default_cluster --dry_run
+"""
+
 import re
 from typing import Dict, List
 from uuid import UUID

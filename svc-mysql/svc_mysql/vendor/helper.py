@@ -143,9 +143,8 @@ class MySQLAuthorizer(MySQLEngine):
         with self.db.cursor() as cursor:
             for auth_ip in self.client_hosts:
                 # 在 MySQL 8.0 版本中，`identified by` 语法已被弃用，需要分 2 步来完成
-                create_user_sql = f"create user `{user}`@`{auth_ip}` identified by %s;"
-                logger.info("Mysql 正在执行 `create user `%s`@`%s` identified by '******';`...", user, auth_ip)
-                cursor.execute(create_user_sql, [password])
+                logger.info("Mysql 正在执行 `create user '%s'@'%s' identified by '******';`...", user, auth_ip)
+                cursor.execute(constants.CREATE_USER_FMT, [user, auth_ip, password])
 
                 grant_sql = constants.GRANT_SQL_FMT.format(
                     db_name=db_name,

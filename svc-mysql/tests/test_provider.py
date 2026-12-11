@@ -18,7 +18,9 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from svc_mysql.vendor import constants
 from svc_mysql.vendor.exceptions import MySQLException
+from svc_mysql.vendor.helper import MySQLAuthorizer
 from svc_mysql.vendor.provider import Provider
 
 
@@ -172,3 +174,21 @@ class TestCreatePreserveCredentials:
         with pytest.raises(MySQLException, match="already exists"):
             make_provider(host="10.0.0.2", port=3306).create(params)
         mock_authorizer.grant_db.assert_not_called()
+
+    def test_grant_db_parameterizes_wildcard_host_and_special_password(self):
+        cursor = MagicMock()
+        fake_db = MagicMock()
+        fake_db.cursor.return_value.__enter__.return_value = cursor
+        authorizer = MySQLAuthorizer(
+            host="10.0.0.2", port=3306, user="root", password="admin", name="orig_db", client_hosts=["%"]
+        )
+        authorizer.__dict__["db"] = fake_db
+
+        with patch("svc_mysql.vendor.helper.get_node_ip", return_value=None):
+            authorizer.grant_db(user="orig_user", password="Orig'Pwd\\1%x", db_name="orig_db")
+
+        sql, params = cursor.execute.call_args_list[0].args
+        assert sql == constants.CREATE_USER_FMT
+        assert params == ["orig_user", "%", "Orig'Pwd\\1%x"]
+        # 验证 pymysql 风格的 % 参数插值在 auth_ip='%' 时不会触发 ValueError
+        assert sql % tuple(repr(p) for p in params) == "create user 'orig_user'@'%' identified by \"Orig'Pwd\\\\1%x\";"

@@ -107,7 +107,7 @@ class Provider(BaseProvider):
         client_hosts = set(json.loads(egress_info).get("egress_ips", self.auth_ip_list)) | set(self.auth_ip_list)
 
         preserve_credentials = bool(params.get("preserve_credentials"))
-        db_name, db_user, db_password = self._resolve_db_credentials(params, server)
+        db_name, db_user, db_password = self._resolve_db_credentials(params, server, preserve_credentials)
 
         with TLSCertificateManager(server.tls) as mgr:
             # 1. 授权 Mysql 权限
@@ -208,8 +208,10 @@ class Provider(BaseProvider):
     def patch(self, instance_data: InstanceData, params: Dict) -> InstanceData:
         raise NotImplementedError
 
-    def _resolve_db_credentials(self, params: Dict, server: Server) -> tuple[str, str, str]:
-        if not params.get("preserve_credentials"):
+    def _resolve_db_credentials(
+        self, params: Dict, server: Server, preserve_credentials: bool
+    ) -> tuple[str, str, str]:
+        if not preserve_credentials:
             # max length of uid is 16 according to gcs mysql
             uid = gen_unique_id(params.get("engine_app_name", ""))[:16]
             return uid, uid, generate_mysql_password(settings.PASSWORD_LENGTH, settings.PASSWORD_DICTIONARY_WORDS)

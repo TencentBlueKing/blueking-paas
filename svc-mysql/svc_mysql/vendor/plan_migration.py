@@ -308,8 +308,7 @@ def _prepare_one(
             provider,
             ref,
             egress_ips,
-            source_credentials=source_credentials,
-            preserve_credentials=preserve_credentials,
+            preserved_credentials=source_credentials if preserve_credentials else None,
         )
         try:
             _ensure_credential_keys(instance_data.credentials)
@@ -321,7 +320,7 @@ def _prepare_one(
                 developer=developer,
                 source_plan=instance.plan,
                 target_plan=target_plan,
-                source_credentials=json.dumps(instance.get_credentials()),
+                source_credentials=json.dumps(source_credentials),
                 target_credentials=json.dumps(instance_data.credentials),
                 source_config=_parse_config(instance.config),
                 target_config=_parse_config(instance_data.config),
@@ -405,8 +404,7 @@ def _create_target_database(
     ref: InstanceRef,
     egress_ips: list[str],
     *,
-    source_credentials: dict | None = None,
-    preserve_credentials: bool = False,
+    preserved_credentials: dict | None = None,
 ) -> InstanceData:
     # provider 用它生成库名和用户名（截取前 16 位），便于运维从库名认出所属应用
     preferred_name = f"{ref.app_code}-{ref.module}-{ref.environment}"
@@ -415,19 +413,18 @@ def _create_target_database(
         "engine_app_name": preferred_name,
         "egress_info": json.dumps({"egress_ips": egress_ips}),
     }
-    if preserve_credentials:
-        source_credentials = source_credentials or {}
-        _ensure_credential_keys(source_credentials)
-        if not source_credentials.get("password"):
+    if preserved_credentials is not None:
+        _ensure_credential_keys(preserved_credentials)
+        if not preserved_credentials.get("password"):
             raise CommandError("源库凭证缺少密码，无法复用")
         params.update(
             {
                 "preserve_credentials": True,
-                "db_name": source_credentials["name"],
-                "db_user": source_credentials["user"],
-                "db_password": source_credentials["password"],
-                "source_host": source_credentials["host"],
-                "source_port": source_credentials["port"],
+                "db_name": preserved_credentials["name"],
+                "db_user": preserved_credentials["user"],
+                "db_password": preserved_credentials["password"],
+                "source_host": preserved_credentials["host"],
+                "source_port": preserved_credentials["port"],
             }
         )
     return provider.create(params=params)

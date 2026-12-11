@@ -76,6 +76,14 @@ class SandboxResourceLimitExceeded(SandboxError):
         self.max_memory = max_memory
 
 
+class SandboxNotRunning(SandboxError):
+    """Raised when an operation requires the sandbox to be running."""
+
+
+class SandboxWebConsoleError(SandboxError):
+    """Raised when creating a web console session for the sandbox fails."""
+
+
 class SandboxFileError(SandboxError):
     """Raised when file operations in the sandbox fail."""
 

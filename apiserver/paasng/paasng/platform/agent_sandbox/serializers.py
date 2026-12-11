@@ -254,6 +254,13 @@ class SandboxCreateOutputSLZ(serializers.ModelSerializer):
         }
 
 
+class SandboxWebConsoleOutputSLZ(serializers.Serializer):
+    """The serializer for sandbox web console session output."""
+
+    session_id = serializers.CharField(label="会话 ID")
+    web_console_url = serializers.CharField(label="控制台入口地址")
+
+
 class VolumeCreateInputSLZ(serializers.Serializer):
     """The serializer for creating a shared volume."""
 

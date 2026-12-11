@@ -28,6 +28,14 @@ class ExecResult:
 
 
 @define(frozen=True)
+class WebConsoleSession:
+    """BCS 提供的 WebConsole 会话"""
+
+    session_id: str
+    web_console_url: str
+
+
+@define(frozen=True)
 class CodeRunResult:
     """单次代码执行结果"""
 

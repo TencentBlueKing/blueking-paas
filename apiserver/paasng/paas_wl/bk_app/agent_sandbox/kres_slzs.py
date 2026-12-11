@@ -30,6 +30,7 @@ from paas_wl.bk_app.agent_sandbox.constants import (
     SANDBOX_INSTANCE_DESIRED_STATE_RUNNING,
     SANDBOX_INSTANCE_NETWORK_MODE,
     SANDBOX_INSTANCE_RUNTIME_CLASS_NAME,
+    SANDBOX_MAIN_CONTAINER_NAME,
     SHARED_VOLUME_NAME_IN_POD,
     STARTUP_PROBE_PERIOD_SECONDS,
     SandboxInstancePhase,
@@ -133,7 +134,7 @@ class AgentSandboxPodSerializer(KresAppEntitySerializer["AgentSandboxPod"]):
         env = [{"name": key, "value": value} for key, value in obj.env.items()]
 
         main_container = {
-            "name": "main",
+            "name": SANDBOX_MAIN_CONTAINER_NAME,
             "image": obj.image,
             "command": obj.command,
             "args": obj.args,

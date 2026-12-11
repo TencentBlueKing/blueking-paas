@@ -41,12 +41,7 @@ class ProjectAddonManager(models.Manager["ProjectAddon"]):
         return self.get_queryset().preview_unreleased()
 
     async def amark_preview_released(self, record: "ProjectAddon") -> bool:
-        """记下记录对应的预览实例已经释放。
-
-        只改仍是读出时状态的记录，期间又申请到了实例时不会把它抹掉。
-
-        :return: 是否改到了记录。
-        """
+        """标记预览实例释放"""
         changed = await self.filter(
             pk=record.pk, preview_status=record.preview_status, preview_instance_id=record.preview_instance_id
         ).aupdate(preview_status=PreviewStatus.RELEASED, preview_instance_id="", updated_at=timezone.now())
@@ -55,13 +50,9 @@ class ProjectAddonManager(models.Manager["ProjectAddon"]):
 
 class ProjectAddon(TimestampedModel):
     """项目的一种增强服务（见 AddonKind），每个项目每种服务一行。
+    NOTE: 只记录实例的申请信息， 实例的秘钥等信息不落库，通过开发者中心幂等接口需要时获取。
 
-    行在项目第一次申请时创建，之后只随项目删除。enabled_at 非空表示项目用到了这个服务，发布时据此在
-    开发者中心为应用开启同名增强服务。
-
-    发布前项目用开发者中心的独立实例预览：开发者中心只知道实例属于 AppSpark，不知道属于哪个项目，以本记录
-    为准。连接信息不落库，每次都向开发者中心要。向开发者中心申请前先把 preview_status 标为 requesting，
-    这样即使实例建好了却没拿到结果，删除项目时也能按幂等键找回并释放。
+    enabled_at 非空表示项目用到了这个服务，发布时据此在开发者中心为应用开启同名增强服务。
     """
 
     project = models.ForeignKey(
@@ -71,15 +62,12 @@ class ProjectAddon(TimestampedModel):
         related_name="addons",
     )
     kind = models.CharField(verbose_name="服务类型，取 AddonKind 的值", max_length=32)
-    # 用于判断是否在发布正式环境时需要开启对应的服务
     enabled_at = models.DateTimeField(verbose_name="启用 addon 的时间", null=True)
     preview_status = models.CharField(verbose_name="预览实例状态", max_length=16, default=PreviewStatus.RELEASED.value)
-    preview_instance_id = models.CharField(
-        verbose_name="预览用的开发者中心独立实例 ID", max_length=64, blank=True, default=""
-    )
-    # 记的是最近一个预览实例建在哪个方案上；为方案配置以后改动时区分新老实例留下依据。
-    preview_plan = models.CharField(verbose_name="预览实例所在的方案名", max_length=64, blank=True, default="")
-    # 只用于排障，申请成功后清空。
+    preview_instance_id = models.CharField(verbose_name="预览实例 ID", max_length=64, blank=True, default="")
+    # 记录预览实例使用的方案（来自开发者中心)
+    preview_plan = models.CharField(verbose_name="预览实例方案名", max_length=64, blank=True, default="")
+    # 记录异常信息方便 Agent 排障&提示用户
     last_error = models.CharField(verbose_name="最近一次申请失败的原因", max_length=255, blank=True, default="")
     last_failed_at = models.DateTimeField(verbose_name="最近一次申请失败的时间", null=True)
     tenant_id = tenant_id_field_factory()

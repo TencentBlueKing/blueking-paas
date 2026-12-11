@@ -28,9 +28,8 @@ from paas_wl.workloads.images.entities import ImageCredentialRef
 from paas_wl.workloads.images.kres_entities import ImageCredentialsManager as _ImageCredentialsManager
 from paas_wl.workloads.images.models import AppUserCredential
 from paasng.accessories.servicehub.services import EngineAppInstanceRel
-from paasng.accessories.servicehub.tls import list_provisioned_tls_enabled_rels
+from paasng.accessories.servicehub.tls import get_tls_config, list_provisioned_tls_enabled_rels
 from paasng.accessories.services.models import PreCreatedInstance
-from paasng.accessories.services.utils import gen_addons_cert_secret_name
 from paasng.platform.applications.models import Application, ModuleEnvironment
 
 logger = logging.getLogger(__name__)
@@ -66,9 +65,14 @@ class ImageCredentialsManager(_ImageCredentialsManager):
     kres = contextmanager(_kres)
 
 
-def get_tls_certs_from_addons_rel(rel: EngineAppInstanceRel) -> Dict[str, str] | None:
-    """获取增强服务 TLS 证书内容"""
-    cfg = rel.get_instance().config
+def get_tls_certs_from_addons_rel(
+    rel: EngineAppInstanceRel, instance_config: Dict | None = None
+) -> Dict[str, str] | None:
+    """获取增强服务 TLS 证书内容, key 为证书文件名
+
+    :param instance_config: 已知的实例 config, 传入可避免重复查询远程实例
+    """
+    cfg = instance_config if instance_config is not None else rel.get_instance().config
 
     tls = None
     # 预先创建的资源实例 -> 资源池类型，证书数据存在 PreCreatedInstance.config 中
@@ -83,15 +87,7 @@ def get_tls_certs_from_addons_rel(rel: EngineAppInstanceRel) -> Dict[str, str] |
     if not tls:
         return None
 
-    tls_certs = {}
-    if ca := tls.get("ca"):
-        tls_certs["ca.crt"] = ca
-
-    cert, cert_key = tls.get("cert"), tls.get("key")
-    if cert and cert_key:
-        tls_certs.update({"tls.crt": cert, "tls.key": cert_key})
-
-    return tls_certs
+    return get_tls_config(rel).build_secret_data(tls) or None
 
 
 def deploy_addons_tls_certs(env: ModuleEnvironment):
@@ -101,15 +97,16 @@ def deploy_addons_tls_certs(env: ModuleEnvironment):
 
     for rel in list_provisioned_tls_enabled_rels(env):
         svc_inst = rel.get_instance()
-        cfg = svc_inst.config
+        tls_config = get_tls_config(rel, svc_inst.config)
 
-        tls_certs = get_tls_certs_from_addons_rel(rel)
+        tls_certs = get_tls_certs_from_addons_rel(rel, svc_inst.config)
         if not tls_certs:
             logger.warning("%s, service instance %s cannot generate tls certs, skip...", env_info, svc_inst.uuid)
             continue
 
-        secret_name = gen_addons_cert_secret_name(cfg["provider_name"])
         # Q: 为什么不使用 SecretType.TLS 类型？
         # A: 因为 TLS 类型的 Secret 会强制检查 tls.crt, tls.key 是否存在，但是我们如果只使用单向认证，
         # 则只需要也只会提供 ca.crt，此时如果使用 TLS 类型的 Secret 会出错，因此还是使用 Opaque 类型的 Secret 即可
-        secret_kmodel.upsert(Secret(app=env.wl_app, name=secret_name, type=SecretType.OPAQUE, data=tls_certs))
+        secret_kmodel.upsert(
+            Secret(app=env.wl_app, name=tls_config.secret_name, type=SecretType.OPAQUE, data=tls_certs)
+        )

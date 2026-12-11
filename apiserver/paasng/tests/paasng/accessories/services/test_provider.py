@@ -23,6 +23,7 @@ from django_dynamic_fixture import G
 from paasng.accessories.services.constants import PreCreatedInstanceAllocationType
 from paasng.accessories.services.exceptions import InsufficientResourceError
 from paasng.accessories.services.models import Plan, PreCreatedInstance
+from paasng.accessories.services.tls import TLSConfig
 
 pytestmark = pytest.mark.django_db
 
@@ -182,3 +183,41 @@ class TestResourcePoolProvider:
 
         with pytest.raises(InsufficientResourceError, match="资源不足"):
             bk_service.create_service_instance_by_plan(bk_plan, {})
+
+
+class TestResourcePoolProviderTLSCredentials:
+    """资源池 TLS 证书路径与环境变量名"""
+
+    def _provision(self, bk_service, plan: Plan, tls: dict):
+        G(PreCreatedInstance, plan=plan, credentials=json.dumps({"host": "127.0.0.1"}), config={"tls": tls})
+        return bk_service.create_service_instance_by_plan(plan, {})
+
+    def test_layout_snapshot_survives_service_change(self, bk_service, bk_plan):
+        """开通后服务修改 tls_config, 已分配实例的部署布局不受影响"""
+        instance = self._provision(bk_service, bk_plan, {"ca": "ca"})
+        assert instance.config["enable_tls"] is True
+
+        bk_service.config = {
+            "provider_name": "pool",
+            "tls": True,
+            "tls_config": {"mount_dir": "/opt/dm-ssl", "file_names": {"ca": "ca-cert.pem"}},
+        }
+        bk_service.save(update_fields=["config"])
+
+        # 部署侧读快照, 与已持久化的凭证路径保持一致
+        layout = TLSConfig.resolve(instance.config, bk_service.name, bk_service.provider_name)
+
+        assert layout.cert_path("ca") == "/opt/blueking/bkapp-addons-certs/redis/ca.crt"
+        assert json.loads(instance.credentials)["REDIS_CA"] == layout.cert_path("ca")
+
+    def test_conflicting_final_env_var_name_rejected(self, bk_service, bk_plan):
+        """TLS 自定义环境变量名与格式化后的业务凭证最终 key 相同时, 拒绝开通"""
+        bk_service.config = {
+            "provider_name": "pool",
+            "tls": True,
+            "tls_config": {"env_var_names": {"ca": "REDIS_HOST"}},
+        }
+        bk_service.save(update_fields=["config"])
+
+        with pytest.raises(ValueError, match="环境变量名冲突"):
+            self._provision(bk_service, bk_plan, {"ca": "ca"})

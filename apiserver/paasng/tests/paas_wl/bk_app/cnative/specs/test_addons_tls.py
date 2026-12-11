@@ -1,0 +1,81 @@
+# -*- coding: utf-8 -*-
+# TencentBlueKing is pleased to support the open source community by making
+# 蓝鲸智云 - PaaS 平台 (BlueKing - PaaS System) available.
+# Copyright (C) Tencent. All rights reserved.
+# Licensed under the MIT License (the "License"); you may not use this file except
+# in compliance with the License. You may obtain a copy of the License at
+#
+#     http://opensource.org/licenses/MIT
+#
+# Unless required by applicable law or agreed to in writing, software distributed under
+# the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+# either express or implied. See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# We undertake not to change the open source license (MIT license) applicable
+# to the current version of the project delivered to anyone in the future.
+
+"""增强服务 TLS 证书下发: 验证证书内容与挂载配置的接线"""
+
+from dataclasses import dataclass
+from typing import Dict, cast
+
+import pytest
+from django_dynamic_fixture import G
+
+from paas_wl.bk_app.cnative.specs.credentials import get_tls_certs_from_addons_rel
+from paasng.accessories.servicehub.services import EngineAppInstanceRel
+from paasng.accessories.servicehub.tls import get_tls_config
+from paasng.accessories.services.models import Plan, PreCreatedInstance, Service
+from paasng.accessories.services.tls import TLSConfig
+from tests.paasng.accessories.services.test_tls import DM_TLS_CONFIG
+
+pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
+
+
+@dataclass
+class FakeInstance:
+    config: Dict
+
+
+@dataclass
+class FakeRelation:
+    instance: FakeInstance
+    service: Service
+
+    def get_instance(self):
+        return self.instance
+
+    def get_service(self):
+        return self.service
+
+
+def make_rel(service: Service, plan: Plan, tls: Dict | None) -> EngineAppInstanceRel:
+    pre_created = G(PreCreatedInstance, plan=plan, credentials="{}", config={"tls": tls} if tls else {})
+    instance_config = {"is_pre_created": True, "__pk__": str(pre_created.pk), "provider_name": "pool"}
+    instance_config["tls_layout"] = TLSConfig.build(service.config, service.name, "pool").to_snapshot()
+    return cast("EngineAppInstanceRel", FakeRelation(instance=FakeInstance(config=instance_config), service=service))
+
+
+@pytest.fixture()
+def service() -> Service:
+    """已配置自定义 TLS 布局的增强服务"""
+    return G(Service, name="dm", config={"provider_name": "pool", "tls": True, "tls_config": DM_TLS_CONFIG})
+
+
+@pytest.fixture()
+def plan(service: Service) -> Plan:
+    return G(Plan, config="{}", service=service, name="default")
+
+
+class TestGetTLSCertsFromAddonsRel:
+    def test_uses_custom_layout(self, service, plan):
+        """Secret 名按服务名生成, data key 取配置的证书文件名"""
+        rel = make_rel(service, plan, {"ca": "ca-content", "cert": "cert-content", "key": "key-content"})
+
+        assert get_tls_config(rel).secret_name == "bkapp-addons-certs-dm"
+        assert get_tls_certs_from_addons_rel(rel) == {
+            "ca-cert.pem": "ca-content",
+            "client-cert.pem": "cert-content",
+            "client-key.pem": "key-content",
+        }

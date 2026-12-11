@@ -46,7 +46,7 @@
       :outer-border="false"
       :size="'small'"
       :pagination="pagination"
-      @row-click="handleShowLog"
+      @row-click="handleShowLog($event)"
       @page-limit-change="handlePageLimitChange"
       @page-change="handlePageChange"
     >
@@ -135,11 +135,12 @@
       />
     </bk-table>
 
+    <!-- 顾问展开后加宽，避免日志区被挤没 -->
     <bk-sideslider
-      :width="920"
+      :width="showAiAdvisor ? 'min(1320px, calc(100vw - 32px))' : 920"
       :is-show.sync="historySideslider.isShow"
       :quick-close="true"
-      @hidden="errorTips = {}"
+      @hidden="handleLogHidden"
     >
       <div
         slot="header"
@@ -172,33 +173,47 @@
             class="mt20 ml15 mr15"
             style="min-width: 250px"
           />
-          <div class="paas-log-box">
+          <div
+            class="paas-log-box"
+            :class="{ 'with-ai-diagnosis': canDiagnose }"
+          >
             <div
-              v-if="isMatchedSolutionsFound"
+              v-if="isMatchedSolutionsFound || canDiagnose"
               class="wrapper danger"
             >
               <div class="fl">
                 <span class="paasng-icon paasng-info-circle-shape" />
               </div>
-              <section style="position: relative; margin-left: 50px">
-                <p class="deploy-pending-text">
-                  {{ $t('部署失败') }}
-                </p>
-                <p class="deploy-text-wrapper">
-                  <span class="reason mr5">{{ errorTips.possible_reason }}</span>
-                  <span
-                    v-for="(help, index) in errorTips.helpers"
-                    :key="index"
+              <section class="failure-summary">
+                <div>
+                  <p class="deploy-pending-text">
+                    {{ $t('部署失败') }}
+                  </p>
+                  <p
+                    v-if="isMatchedSolutionsFound"
+                    class="deploy-text-wrapper"
                   >
-                    <a
-                      :href="help.link"
-                      target="_blank"
-                      class="mr10"
+                    <span class="reason mr5">{{ errorTips.possible_reason }}</span>
+                    <span
+                      v-for="(help, index) in errorTips.helpers"
+                      :key="index"
                     >
-                      {{ help.text }}
-                    </a>
-                  </span>
-                </p>
+                      <a
+                        :href="help.link"
+                        target="_blank"
+                        class="mr10"
+                      >
+                        {{ help.text }}
+                      </a>
+                    </span>
+                  </p>
+                </div>
+                <!-- 日志请求失败时不可诊断；空日志仍可打开后手动提问 -->
+                <deploy-ai-button
+                  v-if="canDiagnose"
+                  :disabled="logLoadFailed"
+                  @click="openDeployDiagnosis()"
+                />
               </section>
             </div>
             <bk-alert
@@ -207,8 +222,34 @@
               type="warning"
               :title="$t('仅展示准备阶段、构建阶段日志')"
             />
-            <pre v-dompurify-html="curDeployLog" />
+            <!-- 失败部署才逐行展示「问小鲸」，其它记录保持原日志 -->
+            <log-display
+              v-if="canDiagnose"
+              ref="deployLog"
+              :content="curDeployLog"
+              :ansi-content="rawDeployLog"
+              interactive
+              @diagnose="openDeployDiagnosis"
+            />
+            <pre
+              v-else
+              v-dompurify-html="curDeployLog"
+            />
           </div>
+          <!-- 按部署 ID 重建会话，避免沿用上一条记录的诊断 -->
+          <deploy-ai-advisor
+            v-if="historySideslider.isShow && canDiagnose"
+            :key="currentDeployment.deployment_id"
+            ref="deployAiAdvisor"
+            :app-code="appCode"
+            :module-id="curModuleId"
+            :environment="currentDeployment.environment"
+            :deployment-id="currentDeployment.deployment_id"
+            :has-logs="Boolean(rawDeployLog.trim())"
+            @open="showAiAdvisor = true"
+            @close="showAiAdvisor = false"
+            @locate="locateLogLine"
+          />
         </template>
       </div>
     </bk-sideslider>
@@ -219,11 +260,18 @@
 import appBaseMixin from '@/mixins/app-base-mixin';
 import deployTimeline from './comps/deploy-timeline';
 import user from '@/components/user';
+import { deployAiAgentUrl } from '@/common/deploy-ai';
+import DeployAiAdvisor from '@/components/deploy/deploy-ai-advisor.vue';
+import DeployAiButton from '@/components/deploy/deploy-ai-button.vue';
+import LogDisplay from '@/components/log-display';
 
 export default {
   components: {
     user,
     deployTimeline,
+    DeployAiAdvisor,
+    DeployAiButton,
+    LogDisplay,
   },
   mixins: [appBaseMixin],
   data() {
@@ -231,6 +279,10 @@ export default {
       choosedEnv: 'all',
       historyList: [],
       curDeployLog: '',
+      rawDeployLog: '',
+      currentDeployment: null,
+      showAiAdvisor: false,
+      logLoadFailed: false,
       logDetail: '',
       isLoading: true,
       isPageLoading: true,
@@ -271,9 +323,18 @@ export default {
     isMatchedSolutionsFound() {
       return this.errorTips.matched_solutions_found;
     },
+    // 未配置 Agent，或当前不是失败的部署记录时不展示。下架日志没有 currentDeployment。
+    canDiagnose() {
+      return Boolean(deployAiAgentUrl) && this.currentDeployment?.status === 'failed';
+    },
   },
   watch: {
-    $route() {
+    $route(to, from) {
+      // 只去掉 diagnose 时不重新拉列表，避免打断已经开始的自动诊断
+      if (to.path === from.path && to.query.deployId === from.query.deployId
+        && from.query.diagnose === '1' && !to.query.diagnose) {
+        return;
+      }
       this.isLoading = true;
       this.getDeployHistory();
     },
@@ -427,11 +488,19 @@ export default {
         this.historyList = res.results;
         this.pagination.count = res.count;
 
-        // 如果有deployid，默认显示
-        if (this.$route.query.deployId) {
-          const recordItem = this.historyList.find(item => item.deployment_id === this.$route.query.deployId);
+        const { deployId, diagnose, ...query } = this.$route.query;
+        if (deployId) {
+          const autoDiagnose = Boolean(deployAiAgentUrl) && diagnose === '1';
+          let recordItem = this.historyList.find(item => item.deployment_id === deployId);
+          if (autoDiagnose) {
+            // 消费诊断意图，刷新页面或切换筛选时只按部署 ID 查看日志。
+            await this.$router.replace({ query: { ...query, deployId } });
+            if (!recordItem) {
+              recordItem = await this.getLatestStagDeployment(deployId);
+            }
+          }
           if (recordItem) {
-            this.handleShowLog(recordItem);
+            this.handleShowLog(recordItem, autoDiagnose);
           }
         }
         this.isTableError = false;
@@ -458,28 +527,73 @@ export default {
       this.getDeployHistory(newPage);
     },
 
-    handleShowLog(row) {
-      this.timeLineList = [];
-      this.curDeployLog = '';
+    /**
+     * 当前页找不到目标时，用最新一条预发布部署核对部署 ID。
+     */
+    async getLatestStagDeployment(deployId) {
+      const { results } = await this.$store.dispatch('deploy/getDeployHistory', {
+        appCode: this.appCode,
+        moduleId: this.curModuleId,
+        pageParams: { environment: 'stag', limit: 1, offset: 0 },
+      });
+      const [operation] = results;
+      if (operation?.operation_type === 'online' && operation.deployment.deployment_id === deployId) {
+        return {
+          ...operation,
+          deployment_id: deployId,
+          environment: operation.deployment.environment,
+          name: operation.deployment.repo.name,
+        };
+      }
+      return null;
+    },
+
+    async handleShowLog(row, autoDiagnose = false) {
       if (this.isTimelineLoading || this.isLogLoading) {
-        return false;
+        return;
       }
 
+      this.timeLineList = [];
+      this.curDeployLog = '';
+      this.rawDeployLog = '';
+      this.errorTips = {};
+      this.logLoadFailed = false;
+      this.showAiAdvisor = false;
+      this.currentDeployment = row.operation_type === 'online' ? row : null;
       const operator = row.operator.username;
       const time = row.created;
       if (row.operation_type === 'offline') {
         const title = `${row.environment === 'prod' ? this.$t('生产环境') : this.$t('预发布环境')}${this.$t('下架日志')} (${operator}${this.$t('于')}${time}${this.$t('下架')}`;
         this.historySideslider.title = title;
         this.curDeployLog = row.logDetail;
-      } else {
-        const branch = row.name;
-        this.historySideslider.title = `${
-          row.environment === 'prod' ? this.$t('生产环境') : this.$t('预发布环境')
-        }${this.$t('部署日志')} (${operator}${this.$t('于')}${time}${this.$t('部署')}${branch}${this.$t('分支')})`;
-        this.getDeployTimeline(row);
-        this.getDeployLog(row);
+        this.historySideslider.isShow = true;
+        return;
       }
+
+      const branch = row.name;
+      this.historySideslider.title = `${
+        row.environment === 'prod' ? this.$t('生产环境') : this.$t('预发布环境')
+      }${this.$t('部署日志')} (${operator}${this.$t('于')}${time}${this.$t('部署')}${branch}${this.$t('分支')})`;
       this.historySideslider.isShow = true;
+      const [timelineLoaded] = await Promise.all([this.getDeployTimeline(row), this.getDeployLog(row)]);
+      // 阶段和日志都就绪后才自动诊断。日志请求失败时留给手动入口。
+      if (autoDiagnose && row.environment === 'stag' && timelineLoaded && !this.logLoadFailed) {
+        await this.$nextTick();
+        this.openDeployDiagnosis();
+      }
+    },
+
+    handleLogHidden() {
+      this.errorTips = {};
+      this.showAiAdvisor = false;
+    },
+
+    openDeployDiagnosis(line) {
+      this.$refs.deployAiAdvisor?.open(line);
+    },
+
+    locateLogLine(id) {
+      this.$refs.deployLog?.locate(id);
     },
 
     async getDeployTimeline(params) {
@@ -514,8 +628,11 @@ export default {
           });
         });
         this.timeLineList = timeLineList;
+        return true;
       } catch (e) {
         this.timeLineList = [];
+        this.catchErrorHandler(e);
+        return false;
       } finally {
         this.isTimelineLoading = false;
       }
@@ -536,14 +653,13 @@ export default {
           env: params.environment,
           deployId: params.deployment_id,
         });
-        this.curDeployLog = this.ansiUp ? this.ansiUp.ansi_to_html(res.logs) : res.logs;
+        this.rawDeployLog = res.logs || '';
+        this.curDeployLog = this.ansiUp ? this.ansiUp.ansi_to_html(this.rawDeployLog) : this.rawDeployLog;
         this.errorTips = Object.assign({}, res.error_tips);
       } catch (e) {
         this.curDeployLog = '';
-        this.$paasMessage({
-          theme: 'error',
-          message: e.detail || e.message,
-        });
+        this.logLoadFailed = true;
+        this.catchErrorHandler(e);
       } finally {
         this.isLogLoading = false;
       }
@@ -662,6 +778,39 @@ export default {
 .deploy-detail {
   display: flex;
   height: 100%;
+
+  .failure-summary {
+    position: relative;
+    margin-left: 50px;
+  }
+
+  .with-ai-diagnosis {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding-right: 0;
+    padding-bottom: 0;
+    overflow: hidden;
+
+    .wrapper {
+      flex: none;
+      height: auto;
+      min-height: 64px;
+      margin-right: 0;
+    }
+
+    .failure-summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 64px;
+      gap: 12px;
+    }
+
+    .log-display {
+      padding: 0 20px 20px 0;
+    }
+  }
 
   /deep/ .paas-deploy-log-wrapper {
     height: 100%;

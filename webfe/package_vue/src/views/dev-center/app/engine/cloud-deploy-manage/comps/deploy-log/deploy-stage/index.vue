@@ -14,12 +14,23 @@
         ref="content"
         class="log-content"
       >
-        <pre
-          v-for="(item, index) in releaseList"
-          :key="index"
-          class="log-item"
-          v-dompurify-html="item"
+        <log-display
+          v-if="interactive"
+          ref="logDisplay"
+          :ansi-content="ansiContent"
+          line-prefix="release"
+          class="stage-log-display"
+          interactive
+          @diagnose="$emit('diagnose', $event)"
         />
+        <template v-else>
+          <pre
+            v-for="(item, index) in releaseList"
+            :key="index"
+            class="log-item"
+            v-dompurify-html="item.html"
+          />
+        </template>
       </section>
     </section>
 
@@ -50,11 +61,13 @@
 </template>
 <script>
 import appBaseMixin from '@/mixins/app-base-mixin.js';
+import LogDisplay from '@/components/log-display';
 import ProcessItem from './render-process-item';
 import StatusItem from './render-status-item';
 export default {
   name: '',
   components: {
+    LogDisplay,
     ProcessItem,
     StatusItem,
   },
@@ -80,6 +93,10 @@ export default {
       type: String,
       default: 'stag',
     },
+    interactive: {
+      type: Boolean,
+      default: false,
+    },
   },
   data() {
     return {
@@ -87,6 +104,10 @@ export default {
     };
   },
   computed: {
+    // 流式日志按行存放。交互模式拼回一份 ANSI，供逐行识别报错。
+    ansiContent() {
+      return this.releaseList.map(log => log.line.replace(/\r?\n$/, '')).join('\n');
+    },
     abnormalCount() {
       let abnormalLen = 0;
       this.data.forEach((item) => {
@@ -110,6 +131,9 @@ export default {
     },
   },
   methods: {
+    locate(lineId) {
+      return this.$refs.logDisplay?.locate(lineId);
+    },
     handleProcessData(payload) {
       if (!payload || payload.length < 1) {
         return [];
@@ -131,6 +155,11 @@ export default {
 </script>
 <style lang="scss">
     .paas-deploy-log-deploy-stage-wrapper {
+        .stage-log-display {
+            padding: 0;
+            color: #c4c6cc;
+        }
+
         .title {
             display: inline-block;
             margin-bottom: 8px;

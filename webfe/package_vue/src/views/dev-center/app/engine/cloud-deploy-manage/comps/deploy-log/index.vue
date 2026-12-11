@@ -6,6 +6,9 @@
       :class="{ 'fill-remaining-stage': !isShowBuild && !isShowRelease }"
       :title="$t('准备阶段')"
       :data="readyList"
+      :interactive="interactive"
+      line-prefix="preparation"
+      @diagnose="$emit('diagnose', $event)"
     />
     <stage-item
       v-if="isShowBuild"
@@ -14,7 +17,10 @@
       :title="$t('构建阶段')"
       can-full-screen
       :data="buildList"
+      :interactive="interactive"
+      line-prefix="build"
       style="margin-top: 8px"
+      @diagnose="$emit('diagnose', $event)"
     />
     <deploy-stage-item
       v-if="isShowRelease"
@@ -22,8 +28,10 @@
       :loading="processLoading"
       :release-list="releaseList"
       :data="processList"
+      :interactive="interactive"
       style="margin-top: 8px"
       :environment="environment"
+      @diagnose="$emit('diagnose', $event)"
     />
     <skip-stage-item
       v-if="isShowSkip"
@@ -76,6 +84,10 @@ export default {
       type: String,
       default: 'stag',
     },
+    interactive: {
+      type: Boolean,
+      default: false,
+    },
   },
   data() {
     return {};
@@ -87,8 +99,9 @@ export default {
     isShowBuild() {
       return this.stateProcess.includes('build');
     },
+    // 失败日志可能先于阶段标记到达，已有发布阶段内容时仍展示报错行
     isShowRelease() {
-      return this.stateProcess.includes('release');
+      return this.stateProcess.includes('release') || (this.interactive && this.releaseList.length > 0);
     },
   },
   watch: {
@@ -102,6 +115,11 @@ export default {
     },
   },
   methods: {
+    // 日志行 id 带阶段前缀，落在对应阶段内滚动
+    locate(lineId) {
+      const { readyStageRef, buildStageRef, nowStageRef } = this.$refs;
+      return [readyStageRef, buildStageRef, nowStageRef].some(stage => stage?.locate(lineId));
+    },
     handleScrollToLocation(type) {
       const $dom = document.querySelector('.paas-deploy-log-wrapper');
       if (type === 'preparation') {

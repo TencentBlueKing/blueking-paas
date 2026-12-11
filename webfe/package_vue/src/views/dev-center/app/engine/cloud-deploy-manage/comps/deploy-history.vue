@@ -191,11 +191,12 @@
       </bk-table>
     </paas-content-loader>
 
-    <!-- 部署日志 -->
+    <!-- 部署日志。仅云原生部署历史启用诊断，镜像构建历史不传该属性 -->
     <deploy-log-sideslider
       ref="logSidesliderRef"
       :app-code="appCode"
       :module-id="moduleValue"
+      enable-ai-advisor
       @redeploy="handleRedeploy"
     />
 

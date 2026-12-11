@@ -1,6 +1,6 @@
 <template>
   <bk-sideslider
-    :width="920"
+    :width="isAiAdvisorOpen ? 'min(1320px, calc(100vw - 40px))' : 920"
     :is-show.sync="historySideslider.isShow"
     :quick-close="true"
     ext-cls="deploy-history-sideslider"
@@ -32,9 +32,12 @@
     <div
       slot="content"
       v-bkloading="{ isLoading: isLogLoading || isTimelineLoading || isDebugStatusLoading, opacity: 1 }"
-      class="deploy-detail"
+      class="deploy-log-layout"
     >
-      <template v-if="!(isLogLoading || isTimelineLoading || isDebugStatusLoading)">
+      <div
+        v-if="!(isLogLoading || isTimelineLoading || isDebugStatusLoading)"
+        class="deploy-detail"
+      >
         <!-- 部署状态栏 -->
         <deploy-status-bar
           v-if="isDeployOperation"
@@ -47,7 +50,13 @@
           :debug-disabled="!currentDeployment.isLatestDeployment"
           @redeploy="handleRedeploy"
           @back="handleBack"
-        />
+        >
+          <deploy-ai-button
+            v-if="canDiagnoseDeployment"
+            slot="before-actions"
+            @click="openAiAdvisor()"
+          />
+        </deploy-status-bar>
         <div class="deploy-log-content">
           <deploy-timeline
             v-if="timeLineList.length"
@@ -84,10 +93,31 @@
               type="warning"
               :title="$t('仅展示准备阶段、构建阶段日志')"
             />
-            <log-display :content="curDeployLog" />
+            <!-- 有可分析日志时才逐行展示「问小鲸」 -->
+            <log-display
+              ref="logDisplay"
+              :content="curDeployLog"
+              :ansi-content="rawDeployLog || ''"
+              :interactive="canDiagnoseDeployment && hasDeployLogs"
+              @diagnose="openAiAdvisor"
+            />
           </div>
         </div>
-      </template>
+      </div>
+      <!-- 按部署 ID 重建会话，避免沿用上一条记录的诊断 -->
+      <deploy-ai-advisor
+        v-if="canDiagnoseDeployment && historySideslider.isShow"
+        :key="currentDeployment.deployment_id"
+        ref="deployAiAdvisor"
+        :app-code="appCode"
+        :module-id="currentDeployment.moduleName || moduleId"
+        :environment="currentDeployment.environment"
+        :deployment-id="currentDeployment.deployment_id"
+        :has-logs="hasDeployLogs"
+        @open="isAiAdvisorOpen = true"
+        @close="isAiAdvisorOpen = false"
+        @locate="$refs.logDisplay.locate($event)"
+      />
     </div>
   </bk-sideslider>
 </template>
@@ -95,6 +125,9 @@
 <script>
 import deployTimeline from './deploy-timeline';
 import DeployStatusBar from './deploy-status-bar.vue';
+import DeployAiAdvisor from './deploy-ai-advisor.vue';
+import DeployAiButton from './deploy-ai-button.vue';
+import { deployAiAgentUrl } from '@/common/deploy-ai';
 import LogDisplay from '@/components/log-display';
 import UserDisplay from '@/components/user/user-display.vue';
 import { mapGetters } from 'vuex';
@@ -103,6 +136,8 @@ export default {
   components: {
     deployTimeline,
     DeployStatusBar,
+    DeployAiAdvisor,
+    DeployAiButton,
     LogDisplay,
     UserDisplay,
   },
@@ -115,6 +150,11 @@ export default {
       type: [String, Number],
       default: '',
     },
+    // 仅云原生部署历史传入。镜像构建等调用方保持关闭。
+    enableAiAdvisor: {
+      type: Boolean,
+      default: false,
+    },
   },
 
   data() {
@@ -126,6 +166,8 @@ export default {
       isBuildDebugAvailable: false,
       ansiUp: null,
       curDeployLog: '',
+      rawDeployLog: null,
+      isAiAdvisorOpen: false,
       timeLineList: [],
       historySideslider: {
         title: '',
@@ -146,6 +188,18 @@ export default {
     },
     isDeployOperation() {
       return this.currentDeployment.operation_type === 'online';
+    },
+    // rawDeployLog 为 null 表示日志未返回或请求失败，空字符串才是空日志
+    canDiagnoseDeployment() {
+      return !!deployAiAgentUrl
+        && this.enableAiAdvisor
+        && this.isDeployOperation
+        && this.currentDeployment.status === 'failed'
+        && this.rawDeployLog !== null;
+    },
+    // 空日志仍展示入口，打开后只提示并保留手动输入
+    hasDeployLogs() {
+      return !!this.rawDeployLog?.trim();
     },
     ...mapGetters(['isMultiTenantDisplayMode']),
   },
@@ -215,10 +269,11 @@ export default {
           moduleId: params.moduleName || this.moduleId,
           deployId: params.deployment_id,
         });
-        if (res.logs && res.logs === '\n') {
-          res.logs = this.$t('暂无日志');
-        }
-        this.curDeployLog = this.ansiUp ? this.ansiUp.ansi_to_html(res.logs) : res.logs;
+        const logs = res.logs || '';
+        // 失败部署保留原文供逐行识别。请求失败时不赋值，维持 null，不当作空日志。
+        this.rawDeployLog = this.enableAiAdvisor && params.status === 'failed' ? logs : null;
+        const logContent = logs === '\n' ? this.$t('暂无日志') : logs;
+        this.curDeployLog = this.ansiUp ? this.ansiUp.ansi_to_html(logContent) : logContent;
         this.errorTips = Object.assign({}, res.error_tips);
       } catch (e) {
         this.curDeployLog = '';
@@ -360,9 +415,14 @@ export default {
       this.historySideslider.isShow = false;
     },
 
+    openAiAdvisor(line) {
+      this.$refs.deployAiAdvisor.open(line);
+    },
+
     handleSidesliderHidden() {
       this.errorTips = {};
       this.currentDeployment = {};
+      this.isAiAdvisorOpen = false;
       this.isBuildDebugEnabled = false;
       this.isBuildDebugAvailable = false;
     },
@@ -376,6 +436,7 @@ export default {
         return false;
       }
       this.currentDeployment = row;
+      this.rawDeployLog = null;
 
       const { operator, created: time, moduleName, environment, operation_type: operationType } = row;
 
@@ -439,10 +500,16 @@ export default {
 .deploy-history-sideslider :deep(.bk-sideslider-content) {
   overflow: unset;
 }
+.deploy-log-layout {
+  display: flex;
+  height: 100%;
+}
 .deploy-detail {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
   height: 100%;
   padding: 20px 24px;
 

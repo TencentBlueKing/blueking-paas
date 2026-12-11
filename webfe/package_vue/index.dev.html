@@ -61,6 +61,7 @@
         '<%= process.env.BK_TCGIT_COPILOT_URL %>' || '';
       var GLOBAL_CONFIG = {
         APP_VERSION: '<%= htmlWebpackPlugin.options.APP_VERSION %>',
+        DEPLOY_AI_AGENT_URL: '<%= process.env.BK_AI_AGENT_API_URL %>' || '',
         LOGIN_SERVICE_URL: '<%= process.env.BK_LOGIN_URL %>',
         USERS_URL:
           '<%= process.env.BK_COMPONENT_API_URL %>/api/c/compapi/v2/usermanage/fs_list_users/' ||

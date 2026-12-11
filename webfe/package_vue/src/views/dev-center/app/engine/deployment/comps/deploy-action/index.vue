@@ -347,16 +347,15 @@
             </span>
           </div>
 
-          <router-link
-            class="fr mr5"
-            :to="{
-              name: 'appDeployForHistory',
-              params: { id: appCode, moduleId: curModuleId },
-              query: { deployId: lastDeploymentInfo.id },
-            }"
-          >
-            {{ $t('查看部署日志') }}
-          </router-link>
+          <div class="fr mr5 flex-row align-items-center gap-12">
+            <deploy-ai-button
+              v-if="showDeployAi"
+              @click="openDeployDiagnosis"
+            />
+            <router-link :to="historyLogRoute">
+              {{ $t('查看部署日志') }}
+            </router-link>
+          </div>
         </div>
       </div>
 
@@ -1139,12 +1138,15 @@ import deployTimeline from '../deploy-timeline';
 import deployLog from '../deploy-log';
 import { bus } from '@/common/bus';
 import { fileDownload } from '@/common/utils';
+import { deployAiAgentUrl } from '@/common/deploy-ai';
+import DeployAiButton from '@/components/deploy/deploy-ai-button.vue';
 
 export default {
   isBranchesLoading: true,
   components: {
     deployTimeline,
     deployLog,
+    DeployAiButton,
   },
   mixins: [appBaseMixin],
   props: {
@@ -1345,6 +1347,17 @@ export default {
     },
     envName() {
       return this.environment === 'stag' ? this.$t('预发布环境') : this.$t('生产环境');
+    },
+    // 只在预发布页、最近一次部署失败且已配置 Agent 时展示
+    showDeployAi() {
+      return Boolean(deployAiAgentUrl) && this.environment === 'stag' && this.lastDeploymentInfo?.status === 'failed';
+    },
+    historyLogRoute() {
+      return {
+        name: 'appDeployForHistory',
+        params: { id: this.appCode, moduleId: this.curModuleId },
+        query: { deployId: this.lastDeploymentInfo.id },
+      };
     },
     deployDisabled() {
       // 没有分支列表
@@ -2115,6 +2128,16 @@ export default {
           true,
         );
       }
+    },
+
+    /**
+     * 打开对应部署历史，并用一次性参数触发自动诊断。普通查看不带该参数。
+     */
+    openDeployDiagnosis() {
+      this.$router.push({
+        ...this.historyLogRoute,
+        query: { ...this.historyLogRoute.query, diagnose: '1' },
+      });
     },
 
     /**

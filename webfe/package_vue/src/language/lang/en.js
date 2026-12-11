@@ -20,6 +20,16 @@ import platformManagementEn from './platform-management/en';
 
 export default {
   ...platformManagementEn,
+  'AI 诊断': 'AI diagnosis',
+  'AI 智能顾问': 'AI Advisor',
+  关闭: 'Close',
+  问小鲸: 'Ask AI',
+  定位到报错日志行: 'Locate the error log line',
+  '未获取到本次部署的错误日志内容，无法自动发起根因诊断。您可以将本地报错或标准输出日志粘贴到下方输入框继续向小鲸提问。': 'There are no error logs available for automatic diagnosis. Paste a local error or standard output below to ask for help.',
+  '正在处理上一条诊断请求，已将该报错行添加到输入框引用，可稍后发送': 'A diagnosis is already running. The error line has been added as a reference for your next message.',
+  '当前正在生成诊断结果，请等待完成或先停止当前任务': 'A diagnosis is already running. Wait for it to finish or stop the current request.',
+  '请分析这条报错日志的原因，并给出具体的修复步骤。': 'Analyze this error log line and provide specific steps to fix it.',
+  '请结合本次部署日志和阶段状态，诊断部署失败根因并给出修复方案。': 'Use this deployment’s logs and phase statuses to diagnose the root cause and suggest a fix.',
   '工蜂 Git': '工蜂 Git',
   '工蜂 Git 授权': '工蜂 Git Authorization',
   'GitHub 授权': 'GitHub Authorization',

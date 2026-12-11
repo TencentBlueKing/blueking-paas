@@ -14,15 +14,3 @@
 #
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
-
-from paasng.plat_admin.admin42.utils.mixins import GenericTemplateView
-
-
-class OperationIndexView(GenericTemplateView):
-    name = "运营数据概览"
-    template_name = "admin42/operation/base.html"
-
-
-__all__ = [
-    "OperationIndexView",
-]

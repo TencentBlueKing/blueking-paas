@@ -1851,6 +1851,8 @@ AGENT_SANDBOX_E2B_TEMPLATE_STORAGE_CLASS = settings.get("AGENT_SANDBOX_E2B_TEMPL
 FE_FEATURE_SETTINGS_APP_AVAILABILITY_LEVEL = settings.get("FE_FEATURE_SETTINGS_APP_AVAILABILITY_LEVEL", False)
 # 是否展示 MCP Server 云 API 权限
 FE_FEATURE_SETTINGS_MCP_SERVER_API = settings.get("FE_FEATURE_SETTINGS_MCP_SERVER_API", True)
+# 是否开启域名 txt 校验文件（通过 ingress-nginx configuration-snippet 返回内容，需集群开启 allow-snippet-annotations）
+ENABLE_DOMAIN_TXT_VERIFICATION = settings.get("ENABLE_DOMAIN_TXT_VERIFICATION", False)
 
 # 部署应用时, 是否检查 apiserver 与 operator 的版本一致性
 APISERVER_OPERATOR_VERSION_CHECK = settings.get("APISERVER_OPERATOR_VERSION_CHECK", True)

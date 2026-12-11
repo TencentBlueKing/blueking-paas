@@ -148,6 +148,7 @@ grant_permissions:
       - "granted_ai_agent_distributors"
       - "delete_ai_agent_distributors"
       - "patch_bk_plugin_profile"
+      - "list_bk_plugin_tags"
       - "sys_module_offline"
       - "sys_get_offline_result"
       - "sys_get_repo_branches"

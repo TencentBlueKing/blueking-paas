@@ -33,7 +33,7 @@ import (
 
 	paasv1alpha2 "bk.tencent.com/paas-app-operator/api/v1alpha2"
 	"bk.tencent.com/paas-app-operator/controllers/base"
-	hookres "bk.tencent.com/paas-app-operator/pkg/controllers/bkapp/hooks/resources"
+	"bk.tencent.com/paas-app-operator/pkg/config"
 	"bk.tencent.com/paas-app-operator/pkg/metrics"
 )
 
@@ -107,10 +107,11 @@ func (r *BkappFinalizer) allHooksFinishedOrTimeout(
 		return false, err
 	}
 
+	timeout := config.Global.GetHookExecuteTimeout()
 	// 检查 PodList 里是否有仍然在执行中的 Pod
 	anyRunning := lo.ContainsBy(pods.Items, func(pod corev1.Pod) bool {
 		if pod.Status.Phase == corev1.PodRunning {
-			if isPodExecTimeout(pod, hookres.HookExecuteTimeoutThreshold) {
+			if isPodExecTimeout(pod, timeout) {
 				log.V(1).Info("pod have executed timeout, ignore", "pod-name", pod.GetName())
 				return false
 			}

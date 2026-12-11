@@ -14,6 +14,9 @@ import httpx2
 # 蓝鲸网关公共鉴权头。值为 JSON 字符串，本期只放 access_token。
 BKAPI_AUTHORIZATION_HEADER = "X-Bkapi-Authorization"
 
+# 蓝鲸网关多租户请求头，声明本次调用所属用户的租户。
+BK_TENANT_ID_HEADER = "X-Bk-Tenant-Id"
+
 # bkaidev 自己的 OpenAI 客户端把 api_key 填成这个占位；真正过网关靠上面那个头。
 OPENAI_API_KEY_PLACEHOLDER = "empty"
 
@@ -30,14 +33,21 @@ def authorization_payload(access_token: str) -> dict[str, str]:
     return {"access_token": token}
 
 
-def authorization_headers(access_token: str) -> dict[str, str]:
-    """返回出站 HTTP 头。JSON 用紧凑分隔符，避免空白差异干扰对照。"""
-    return {
+def authorization_headers(access_token: str, *, tenant_id: str | None = None) -> dict[str, str]:
+    """构造带用户票据和租户的网关请求头。"""
+
+    headers = {
         BKAPI_AUTHORIZATION_HEADER: json.dumps(
             authorization_payload(access_token),
             separators=(",", ":"),
         )
     }
+
+    # 旧沙箱和独立运行可能没有配置租户，不能把它们的 token 绑定到猜测的租户。
+    if tenant_id is not None:
+        headers[BK_TENANT_ID_HEADER] = tenant_id
+
+    return headers
 
 
 class WithoutAuthorization(httpx2.AsyncBaseTransport):

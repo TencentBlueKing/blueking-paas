@@ -17,7 +17,8 @@
 """Find out how bkaidev gateway models take thinking settings, and check the thinking whitelist.
 
 The steps that use it are in the README, 「为网关模型适配 thinking」. Credentials come from the same
-variables as the live tests, APP_SPARK_LIVE_BKAIDEV_ACCESS_TOKEN and APP_SPARK_LIVE_BKAIDEV_BASE_URL::
+variables as the live tests, APP_SPARK_LIVE_BKAIDEV_ACCESS_TOKEN and APP_SPARK_LIVE_BKAIDEV_BASE_URL
+(plus optional APP_SPARK_LIVE_BKAIDEV_TENANT_ID when the gateway enforces multi-tenant checks)::
 
     set -a; . ~/.app-spark-live-bkaidev.env; set +a
     uv run python -m scripts.probe_gateway_thinking list
@@ -51,6 +52,7 @@ from app_spark_api.infras.llm import GatewayLLMConfig, LLMCallError, LLMClient, 
 
 ACCESS_TOKEN_ENV = "APP_SPARK_LIVE_BKAIDEV_ACCESS_TOKEN"
 BASE_URL_ENV = "APP_SPARK_LIVE_BKAIDEV_BASE_URL"
+TENANT_ID_ENV = "APP_SPARK_LIVE_BKAIDEV_TENANT_ID"
 
 # 要几步推理、但答案只有一个数字：思考与否在 completion token 上差得很明显，答案本身只占几个 token。
 PROMPT = "一共有 3 个苹果，吃掉 1 个，又买了 5 个，现在有几个？只回答数字。"
@@ -77,17 +79,20 @@ class Gateway:
 
     base_url: str
     access_token: str = attrs.field(repr=False)
+    tenant_id: str | None = None
 
     @classmethod
     def from_env(cls) -> Gateway:
         access_token, base_url = os.environ.get(ACCESS_TOKEN_ENV, ""), os.environ.get(BASE_URL_ENV, "")
         if not access_token or not base_url:
             sys.exit(f"Set {ACCESS_TOKEN_ENV} and {BASE_URL_ENV} first")
-        return cls(base_url=base_url.rstrip("/"), access_token=access_token)
+
+        tenant_id = os.environ.get(TENANT_ID_ENV, "").strip() or None
+        return cls(base_url=base_url.rstrip("/"), access_token=access_token, tenant_id=tenant_id)
 
     @property
     def headers(self) -> dict[str, str]:
-        return build_authorization_headers(self.access_token)
+        return build_authorization_headers(self.access_token, tenant_id=self.tenant_id)
 
 
 async def send(client: httpx2.AsyncClient, method: str, url: str, **kwargs: Any) -> httpx2.Response:
@@ -207,7 +212,12 @@ async def verify(gateway: Gateway, models: list[str]) -> None:
     }
     for model in models:
         print(f"\n== {model}")
-        config = GatewayLLMConfig(base_url=gateway.base_url, access_token=gateway.access_token, model_id=model)
+        config = GatewayLLMConfig(
+            base_url=gateway.base_url,
+            access_token=gateway.access_token,
+            model_id=model,
+            tenant_id=gateway.tenant_id,
+        )
         for name, thinking in cases.items():
             recorder = Recorder()
             outcome = "成功"

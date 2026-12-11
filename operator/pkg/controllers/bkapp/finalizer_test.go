@@ -35,9 +35,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	paasv1alpha1 "bk.tencent.com/paas-app-operator/api/v1alpha1"
 	paasv1alpha2 "bk.tencent.com/paas-app-operator/api/v1alpha2"
+	"bk.tencent.com/paas-app-operator/pkg/config"
 	"bk.tencent.com/paas-app-operator/pkg/controllers/bkapp/common/names"
-	hookres "bk.tencent.com/paas-app-operator/pkg/controllers/bkapp/hooks/resources"
 )
 
 var _ = Describe("Test BkappFinalizer", func() {
@@ -132,9 +133,13 @@ var _ = Describe("Test BkappFinalizer", func() {
 			Expect(finished).To(BeFalse())
 		})
 
-		It("with running pods but all is timeout", func() {
+		It("ignores running hooks past the configured timeout", func() {
+			originalConfig := config.Global
+			DeferCleanup(config.SetConfig, originalConfig)
+			config.SetConfig(&paasv1alpha1.ProjectConfig{HookExecuteTimeoutSeconds: 120})
+
 			pod.Status.Phase = corev1.PodRunning
-			pod.Status.StartTime = lo.ToPtr(metav1.NewTime(time.Now().Add(-hookres.HookExecuteTimeoutThreshold)))
+			pod.Status.StartTime = lo.ToPtr(metav1.NewTime(time.Now().Add(-3 * time.Minute)))
 			r := NewBkappFinalizer(builder.WithObjects(pod).Build())
 
 			finished, err := r.allHooksFinishedOrTimeout(context.Background(), bkapp)

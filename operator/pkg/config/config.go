@@ -19,6 +19,11 @@
 // Package config provides project config
 package config
 
+import "time"
+
+// DefaultHookExecuteTimeout is the default time allowed for a pre-release hook.
+const DefaultHookExecuteTimeout = 15 * time.Minute
+
 // ProjectConfigReader is an interface for reading project config, it is used to
 // avoid import "paasv1alpha1" package from here so that import cycle will not happen.
 type ProjectConfigReader interface {
@@ -41,6 +46,9 @@ type ProjectConfigReader interface {
 	GetLegacyLogHostPath() string
 	// GetMulModuleLogHostPath returns the host path for multi-module app logging volume
 	GetMulModuleLogHostPath() string
+
+	// GetHookExecuteTimeout returns the pre-release hook execution timeout.
+	GetHookExecuteTimeout() time.Duration
 }
 
 // defaultConfig is a default implementation of ProjectConfigReader, it will be used
@@ -90,6 +98,10 @@ func (d defaultConfig) GetLegacyLogHostPath() string {
 
 func (d defaultConfig) GetMulModuleLogHostPath() string {
 	return "/data/bkapp/v3logs"
+}
+
+func (d defaultConfig) GetHookExecuteTimeout() time.Duration {
+	return DefaultHookExecuteTimeout
 }
 
 // Global global config instance

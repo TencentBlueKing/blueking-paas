@@ -37,11 +37,13 @@ class UserCredential:
     :param type: Which login cookie ``value`` came from.
     :param value: The cookie value; never logged.
     :param username: The user it belongs to.
+    :param tenant_id: The authenticated user's tenant, used when calling a gateway with the exchanged token.
     """
 
     type: UserCredentialType
     value: str = attrs.field(repr=False, validator=validate_non_empty_string)
     username: str = attrs.field(validator=validate_non_empty_string)
+    tenant_id: str = attrs.field(validator=validate_non_empty_string)
 
 
 @attrs.frozen

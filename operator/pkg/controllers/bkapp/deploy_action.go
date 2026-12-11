@@ -32,6 +32,7 @@ import (
 
 	paasv1alpha2 "bk.tencent.com/paas-app-operator/api/v1alpha2"
 	"bk.tencent.com/paas-app-operator/controllers/base"
+	"bk.tencent.com/paas-app-operator/pkg/config"
 	"bk.tencent.com/paas-app-operator/pkg/controllers/bkapp/hooks"
 	hookres "bk.tencent.com/paas-app-operator/pkg/controllers/bkapp/hooks/resources"
 	procres "bk.tencent.com/paas-app-operator/pkg/controllers/bkapp/processes/resources"
@@ -131,7 +132,7 @@ func (r *DeployActionReconciler) validateNoRunningHooks(ctx context.Context, bka
 			ctx,
 			r.Client,
 			bkapp,
-			hookres.HookExecuteTimeoutThreshold,
+			config.Global.GetHookExecuteTimeout(),
 		)
 		if err != nil {
 			return err

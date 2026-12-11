@@ -30,6 +30,7 @@ from paasng.infras.accounts.permissions.constants import PlatMgtAction
 from paasng.infras.accounts.permissions.plat_mgt import plat_mgt_perm_class
 from paasng.misc.audit.constants import OperationEnum, OperationTarget
 from paasng.misc.audit.service import DataDetail, add_plat_mgt_audit_record
+from paasng.plat_mgt.infras.services.desensitize import desensitize_audit_data
 from paasng.plat_mgt.infras.services.serializers import (
     BasePlanObjSLZ,
     PlanUpsertInputSLZ,
@@ -93,6 +94,7 @@ class PlanViewSet(viewsets.GenericViewSet):
         slz.is_valid(raise_exception=True)
         data = slz.validated_data
         data["tenant_id"] = tenant_id
+        data_after = DataDetail(data=desensitize_audit_data(data))
 
         service = mixed_service_mgr.get(uuid=service_id)
         try:
@@ -105,7 +107,7 @@ class PlanViewSet(viewsets.GenericViewSet):
             operation=OperationEnum.CREATE,
             target=OperationTarget.ADDON_PLAN,
             attribute=f"{service.name} - {data['name']}",
-            data_after=DataDetail(data=data),
+            data_after=data_after,
         )
         return Response(status=status.HTTP_201_CREATED)
 
@@ -116,7 +118,7 @@ class PlanViewSet(viewsets.GenericViewSet):
     )
     def destroy(self, request, service_id, tenant_id, plan_id, *args, **kwargs):
         service, plan = self.get_service_and_plan(service_id, plan_id, tenant_id)
-        data_before = DataDetail(data=BasePlanObjSLZ(plan).data)
+        data_before = DataDetail(data=desensitize_audit_data(BasePlanObjSLZ(plan).data))
 
         try:
             mixed_plan_mgr.delete(service, plan_id)
@@ -145,7 +147,7 @@ class PlanViewSet(viewsets.GenericViewSet):
         data["tenant_id"] = tenant_id
 
         service, plan = self.get_service_and_plan(service_id, plan_id, tenant_id)
-        data_before = DataDetail(data=BasePlanObjSLZ(plan).data)
+        data_before = DataDetail(data=desensitize_audit_data(BasePlanObjSLZ(plan).data))
 
         # 请求未提供的字段沿用当前值，避免被序列化器的默认值（空字典）覆盖
         for field in ("config", "properties"):
@@ -164,7 +166,7 @@ class PlanViewSet(viewsets.GenericViewSet):
             target=OperationTarget.ADDON_PLAN,
             attribute=f"{service.name}" + (f" - {plan.name}" if plan else ""),
             data_before=data_before,
-            data_after=DataDetail(data=BasePlanObjSLZ(plan).data),
+            data_after=DataDetail(data=desensitize_audit_data(BasePlanObjSLZ(plan).data)),
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
 

@@ -16,18 +16,14 @@
 # to the current version of the project delivered to anyone in the future.
 
 from django.conf import settings
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from paasng.accessories.publish.sync_market.managers import AppUseRecordManger
 from paasng.core.core.storages.sqlalchemy import console_db
 from paasng.core.tenant.user import get_tenant
-from paasng.infras.accounts.permissions.application import application_perm_class
-from paasng.infras.iam.permissions.resources.application import AppAction
 from paasng.platform.applications.models import Application
 
-from .handlers import on_product_deploy_success
 from .serializers import PVGroupByAppSLZ
 
 
@@ -55,12 +51,3 @@ class StatisticsPVAPIView(APIView):
         session = console_db.get_scoped_session()
         data = AppUseRecordManger(session).get_app_records(application_codes, form["days_before"], form["limit"])
         return Response({"data": data})
-
-
-class TestONProductDeployAPIView(APIView):
-    permission_classes = [IsAuthenticated, application_perm_class(AppAction.MANAGE_APP_MARKET)]
-
-    def get(self, request, code):
-        application = Application.objects.get(code=code)
-        on_product_deploy_success(application.get_product(), "prod")
-        return Response({"msg": "ok!", "data": application.code})

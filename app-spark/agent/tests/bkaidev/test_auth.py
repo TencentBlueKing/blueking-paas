@@ -6,6 +6,7 @@ import httpx2
 import pytest
 
 from app_spark_agent.bkaidev.auth import (
+    BK_TENANT_ID_HEADER,
     BKAPI_AUTHORIZATION_HEADER,
     WithoutAuthorization,
     authorization_headers,
@@ -27,6 +28,9 @@ def test_authorization_header_is_compact_json() -> None:
     parsed = json.loads(headers[BKAPI_AUTHORIZATION_HEADER])
     assert "bk_app_code" not in parsed
     assert "bk_app_secret" not in parsed
+
+    with_tenant = authorization_headers("user-token", tenant_id="tenant-alice")
+    assert with_tenant[BK_TENANT_ID_HEADER] == "tenant-alice"
 
 
 @pytest.mark.parametrize("token", ["", "   "])

@@ -726,21 +726,27 @@ class UnboundServiceEngineAppAttachmentViewSet(viewsets.ViewSet, ApplicationCode
         serializer = slzs.UnboundServiceEngineAppAttachmentSLZ(results, many=True)
         return Response(serializer.data)
 
+    def _get_unbound_instance_rel(self, module: Module, service_id: str, instance_id):
+        service_obj = mixed_service_mgr.get_or_404(service_id)
+        try:
+            unbound_rel = mixed_service_mgr.get_unbound_instance_rel_by_instance_id(service_obj, instance_id)
+        except UnboundSvcAttachmentDoesNotExist:
+            raise Http404
+
+        module_engine_app_ids = set(module.envs.values_list("engine_app_id", flat=True))
+        if unbound_rel.db_obj.engine_app_id not in module_engine_app_ids:
+            raise Http404
+        return unbound_rel
+
     @swagger_auto_schema(tags=["增强服务"], query_serializer=slzs.DeleteUnboundServiceEngineAppAttachmentSLZ)
     def delete(self, request, code, module_name, service_id):
         """回收已解绑增强服务"""
+        module = self.get_module_via_path()
         slz = slzs.DeleteUnboundServiceEngineAppAttachmentSLZ(data=request.query_params)
         slz.is_valid(raise_exception=True)
         data = slz.validated_data
 
-        service_obj = mixed_service_mgr.get_or_404(service_id)
-        try:
-            unbound_instance = mixed_service_mgr.get_unbound_instance_rel_by_instance_id(
-                service_obj, data["instance_id"]
-            )
-        except UnboundSvcAttachmentDoesNotExist:
-            raise Http404
-
+        unbound_instance = self._get_unbound_instance_rel(module, service_id, data["instance_id"])
         unbound_instance.recycle_resource()
 
         return Response()
@@ -748,6 +754,7 @@ class UnboundServiceEngineAppAttachmentViewSet(viewsets.ViewSet, ApplicationCode
     @swagger_auto_schema(tags=["增强服务"], request_body=slzs.RetrieveUnboundServiceSensitiveFieldSLZ)
     def retrieve_sensitive_field(self, request, code, module_name, service_id):
         """验证验证码查看解绑实例的敏感信息字段"""
+        module = self.get_module_via_path()
         serializer = slzs.RetrieveUnboundServiceSensitiveFieldSLZ(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
@@ -763,14 +770,7 @@ class UnboundServiceEngineAppAttachmentViewSet(viewsets.ViewSet, ApplicationCode
                 "Verification code functionality is not currently supported. Returning the sensitive field directly."
             )
 
-        service_obj = mixed_service_mgr.get_or_404(service_id)
-
-        try:
-            unbound_instance_rel = mixed_service_mgr.get_unbound_instance_rel_by_instance_id(
-                service_obj, data["instance_id"]
-            )
-        except UnboundSvcAttachmentDoesNotExist:
-            raise Http404
+        unbound_instance_rel = self._get_unbound_instance_rel(module, service_id, data["instance_id"])
 
         instance = unbound_instance_rel.get_instance()
         if not instance:

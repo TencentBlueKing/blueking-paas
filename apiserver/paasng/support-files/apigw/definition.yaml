@@ -12,9 +12,9 @@ apigateway:
 
 # 更新了 resource.yaml 后必须修改 title
 release:
-  version: 1.4.19
-  title: "Add patch_bk_plugin_profile for AIDEV."
-  comment: "Add a system API for AIDEV to partially update a bk_plugin's profile (introduction, contact, tag and distributors) with AIDEV-only permission."
+  version: 1.4.20
+  title: "Add the standalone service instance APIs."
+  comment: "Add sys_ensure_standalone_service_instance, sys_get_standalone_service_instance and sys_release_standalone_service_instance for third-party systems to use add-on services without applications, grant them to bk-app-spark."
 
 stages:
   - name: "prod"
@@ -173,6 +173,9 @@ grant_permissions:
       - "sys_interrupt_deployment"
       - "sys_module_offline"
       - "sys_get_offline_result"
+      - "sys_ensure_standalone_service_instance"
+      - "sys_get_standalone_service_instance"
+      - "sys_release_standalone_service_instance"
   - bk_app_code: bk_dbm
     grant_dimension: "resource"
     resource_names:

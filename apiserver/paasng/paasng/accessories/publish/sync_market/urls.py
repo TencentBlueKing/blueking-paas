@@ -27,12 +27,3 @@ urlpatterns = [
         name="api.global.statistics.pv.top5",
     ),
 ]
-
-
-urlpatterns += [
-    re_path(
-        r"^api/sync_market/test_on_product_deploy/(?P<code>[^/]+)/",
-        views.TestONProductDeployAPIView.as_view(),
-        name="api.sync_market.test_on_product_deploy",
-    ),
-]

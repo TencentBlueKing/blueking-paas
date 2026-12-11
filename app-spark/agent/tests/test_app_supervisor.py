@@ -234,7 +234,12 @@ def test_spec_starts_the_import_path_the_instructions_promise(tmp_path: Path, st
 
     assert stack_spec.import_path in spec.argv
     assert stack_spec.import_path in settings.build_instructions(stack)
-    assert any("8123" in arg for arg in spec.argv)
+    if stack is AppStack.DJANGO:
+        bind_index = spec.argv.index("--bind")
+        assert spec.argv[bind_index : bind_index + 2] == ("--bind", "0.0.0.0:8123")
+    else:
+        port_index = spec.argv.index("--port")
+        assert spec.argv[port_index : port_index + 2] == ("--port", "8123")
     assert spec.cwd == tmp_path
 
 
@@ -250,7 +255,7 @@ async def test_launch_runs_pre_start_for_django_and_skips_it_for_legacy_fastapi(
 
     # Default Django project runs manage.py migrate before spawning.
     await app.supervisor.restart()
-    assert app.pre_start_calls == [("manage.py", "migrate", "--noinput")]
+    assert app.pre_start_calls == [(str(workspace / ".venv" / "bin" / "python"), "manage.py", "migrate", "--noinput")]
 
     # A failing pre-start aborts launch before spawning a new process.
     app.listening = False

@@ -158,17 +158,18 @@ async def sync_project_environment(workspace: Path, log_path: Path) -> None:
 
 async def run_pre_start_command(
     workspace: Path,
-    args: tuple[str, ...],
+    argv: tuple[str, ...],
     log_path: Path,
     *,
     env: Mapping[str, str],
 ) -> None:
-    """Run a stack's pre-start step (such as Django migrate) inside the project's environment."""
-    python = project_python(workspace)
-    command_label = " ".join(("python", *args))
+    """Run one pre-start command in the project workspace and fail the launch when it does not finish."""
+
+    # 错误里只留可执行文件名。调用方传入的往往是项目 .venv 里的绝对路径，整段贴给模型没有帮助。
+    command_label = " ".join((Path(argv[0]).name, *argv[1:]))
 
     await _run_logged_command(
-        (str(python), *args),
+        argv,
         cwd=workspace,
         env=env,
         log_path=log_path,
@@ -211,13 +212,13 @@ async def _run_logged_command(
                 start_new_session=True,
             )
         except OSError as exc:
-            raise AppLaunchFailed(start_error.format(exc=exc)) from exc
+            raise AppLaunchFailed(_render_error_message(start_error, exc=exc)) from exc
 
         try:
             await asyncio.wait_for(process.wait(), timeout_seconds)
         except TimeoutError:
             tail = await asyncio.to_thread(_read_tail, output, start)
-            raise AppLaunchFailed(timeout_error.format(tail=tail)) from None
+            raise AppLaunchFailed(_render_error_message(timeout_error, tail=tail)) from None
         finally:
             # 超时之外，所在的 launch 被取消也走这里。不收掉就会留下一个没人等的孤儿进程。
             if process.returncode is None:
@@ -226,7 +227,15 @@ async def _run_logged_command(
 
         if process.returncode != 0:
             tail = await asyncio.to_thread(_read_tail, output, start)
-            raise AppLaunchFailed(exit_error.format(code=process.returncode, tail=tail))
+            raise AppLaunchFailed(_render_error_message(exit_error, code=process.returncode, tail=tail))
+
+
+def _render_error_message(template: str, **values: object) -> str:
+    """Replace known error placeholders without interpreting command output as a format string."""
+    for name, value in values.items():
+        template = template.replace(f"{{{name}}}", str(value))
+
+    return template
 
 
 def _open_output(log_path: Path) -> IO[bytes]:

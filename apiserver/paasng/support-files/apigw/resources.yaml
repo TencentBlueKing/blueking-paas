@@ -1653,29 +1653,6 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn: get deploy phases for deployment instance
-  /system/bkapps/applications/{app_code}/modules/{module}/envs/{env}/addons/{service_name}/:
-    get:
-      operationId: get_addon_instance_info
-      description: 查询增强服务实例信息
-      tags:
-      - 增强服务
-      x-bk-apigateway-resource:
-        isPublic: false
-        allowApplyPermission: false
-        matchSubpath: false
-        enableWebsocket: false
-        backend:
-          name: default
-          method: get
-          path: /{env.BKPAAS_SUB_PATH}backend/sys/api/bkapps/applications/{app_code}/modules/{module}/envs/{env}/addons/{service_name}/
-          matchSubpath: false
-          timeout: 30
-        pluginConfigs: []
-        authConfig:
-          userVerifiedRequired: false
-          appVerifiedRequired: true
-          resourcePermissionRequired: true
-        descriptionEn: get addon instance info
   /bkapps/applications/{app_code}/modules/{module}/log/standard_output/list/:
     get:
       operationId: search_standard_log_with_get

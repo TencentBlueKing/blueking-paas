@@ -59,11 +59,6 @@ urlpatterns = [
         name="sys.api.lesscode.bind_db_service",
     ),
     re_path(
-        make_app_pattern(suffix=r"/addons/(?P<service_name>[^/]+)/$", prefix="sys/api/bkapps/applications/"),
-        SysAddonsAPIViewSet.as_view({"get": "query_credentials"}),
-        name="sys.api.applications.addons",
-    ),
-    re_path(
         make_app_pattern(suffix=r"/addons/$", prefix="sys/api/bkapps/applications/"),
         SysAddonsAPIViewSet.as_view({"get": "list_services"}),
         name="sys.api.applications.list_addons",

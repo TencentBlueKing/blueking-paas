@@ -12,9 +12,9 @@ apigateway:
 
 # 更新了 resource.yaml 后必须修改 title
 release:
-  version: 1.4.20
-  title: "Add the standalone service instance APIs."
-  comment: "Add sys_ensure_standalone_service_instance, sys_get_standalone_service_instance and sys_release_standalone_service_instance for third-party systems to use add-on services without applications, grant them to bk-app-spark."
+  version: 1.4.21
+  title: "Remove the unused get_addon_instance_info API."
+  comment: "Delete get_addon_instance_info. The API is no longer used."
 
 stages:
   - name: "prod"

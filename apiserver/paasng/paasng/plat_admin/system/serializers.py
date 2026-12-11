@@ -155,10 +155,6 @@ class ModuleEnvBasicSLZ(serializers.ModelSerializer):
         fields = ["id", "environment", "module_id", "engine_app_id", "is_offlined"]
 
 
-class AddonCredentialsSLZ(serializers.Serializer):
-    credentials = serializers.DictField(child=serializers.CharField())
-
-
 class SearchApplicationSLZ(serializers.Serializer):
     keyword = serializers.CharField(default="", allow_blank=False, help_text="应用ID、应用名称")
     include_inactive_apps = serializers.BooleanField(default=True, help_text="是否查询已下架的应用")

@@ -121,7 +121,7 @@
                             <bk-table-column v-for="col in planCompareColumns" :key="col.key"
                                 :label="col.label" :width="col.width">
                                 <template slot-scope="{ row }">
-                                    <span :style="{ color: row.changed[col.key] ? '#ff9c01' : '' }" v-text="row[col.key]"></span>
+                                    <span :class="{ 'plan-compare-changed': row.changed[col.key] }" v-text="row[col.key]"></span>
                                 </template>
                             </bk-table-column>
                         </bk-table>
@@ -220,6 +220,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 },
                 processSpecPlanList: [],
+                planCompareColumns: PLAN_COMPARE_COLUMNS,
                 urlForCreatingprocessSpecPlan: '{% url "admin.process_spec_plan.manage" %}',
             }
         },
@@ -231,9 +232,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     return null
                 }
                 return this.processSpecPlanList.find(plan => plan.id === planId) || null
-            },
-            planCompareColumns() {
-                return PLAN_COMPARE_COLUMNS
             },
             // 对比表的数据: 第一行为当前绑定方案, 第二行为将要切换到的方案
             planCompareData() {
@@ -474,6 +472,10 @@ document.addEventListener('DOMContentLoaded', () => {
         text-align: center;
         padding: 20px;
         color: #c4c6cc;
+    }
+    /* 对比表中与当前方案不同的资源值 */
+    .plan-compare-changed {
+        color: #ff9c01;
     }
 </style>
 

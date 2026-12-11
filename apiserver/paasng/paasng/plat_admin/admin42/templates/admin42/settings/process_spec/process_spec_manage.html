@@ -91,7 +91,7 @@
         </bk-table-column>
     </bk-table>
 
-    <bk-dialog v-model="dialog.visible" header-position="center" width="500" :confirm-fn="submitDialog">
+    <bk-dialog v-model="dialog.visible" header-position="center" width="800" :confirm-fn="submitDialog">
         <div slot="header">
             调整 <b>[ $[ dialog.row.type ]进程 ]</b> $[ dialog.form.type ]
         </div>
@@ -100,17 +100,34 @@
             <span>环境: <b>$[ dialog.row.metadata.env | env2zh ]</b></span>
         </div>
 
-        <bk-form :label-width="120" :model="dialog.form" :loading="dialog.loading">
+        <bk-form :label-width="100" :model="dialog.form" :loading="dialog.loading">
             <bk-form-item label="资源方案" :required="true" v-if="dialog.form.type === '资源方案'">
-                <div style="display: flex;align-items: center;">
-                    <bk-select v-model="dialog.form.process_spec_plan_id" style="flex-grow: 1;" searchable>
-                        <bk-option v-for="plan in processSpecPlanList"
-                            :key="plan.id"
-                            :id="plan.id"
-                            :name="plan.name">
-                        </bk-option>
-                    </bk-select>
-                    <span style="margin-left: 10px;cursor: pointer;"
+                <div style="display: flex; align-items: flex-start;">
+                    <div style="flex: 1; min-width: 0;">
+                        <bk-select v-model="dialog.form.process_spec_plan_id" searchable :scroll-height="260">
+                            <bk-option v-for="plan in processSpecPlanList"
+                                :key="plan.id"
+                                :id="plan.id"
+                                :name="plan.name">
+                                <div style="padding: 6px 0; line-height: 20px;">
+                                    <div>$[ plan.name ]</div>
+                                    <div style="font-size: 12px; color: #979ba5;">$[ formatPlanSummary(plan) ]</div>
+                                </div>
+                            </bk-option>
+                        </bk-select>
+                        <bk-table v-if="dialogSelectedPlan" class="mt10" :data="planCompareData">
+                            <bk-table-column prop="role" :width="85"></bk-table-column>
+                            <bk-table-column label="方案" prop="name" :width="120" show-overflow-tooltip></bk-table-column>
+                            <bk-table-column v-for="col in planCompareColumns" :key="col.key"
+                                :label="col.label" :width="col.width">
+                                <template slot-scope="{ row }">
+                                    <span :class="{ 'plan-compare-changed': row.changed[col.key] }" v-text="row[col.key]"></span>
+                                </template>
+                            </bk-table-column>
+                        </bk-table>
+                        <div v-else class="mt10" style="color: #979ba5;">请选择资源方案后对比</div>
+                    </div>
+                    <span style="margin-left: 10px; line-height: 32px; cursor: pointer;"
                           class="bk-icon icon-plus-square"
                           @click="gotoCreateProcessSpecPlan"
                           v-bk-tooltips="{content: '新增资源方案', placements: ['right'] }"
@@ -149,6 +166,13 @@ const URLRouter = {
     retrieve: decodeURI("{% url 'wl_api.application.process_instance' '${engine_app_name}' '${process_type}' '${process_instance_name}' %}"),
 }
 
+// 资源方案对比表的列定义, 术语与方案列表页保持一致
+const PLAN_COMPARE_COLUMNS = [
+    { key: "limits", label: "最大资源限制", width: 150 },
+    { key: "requests", label: "最小资源需求", width: 150 },
+    { key: "max_replicas", label: "最大副本数", width: 100 },
+]
+
 document.addEventListener('DOMContentLoaded', () => {
     Vue.filter('appStatus2zh', function (value) {
         const map = { 'not_deployed': '未部署', 'normal': '正常', 'offline': '下架' }
@@ -183,6 +207,11 @@ document.addEventListener('DOMContentLoaded', () => {
                     type: 'edit',
                     visible: false,
                     loading: true,
+                    form: {
+                        type: '',
+                        process_spec_plan_id: undefined,
+                        target_replicas: undefined,
+                    },
                     row: {
                         metadata: {},
                         plan: {
@@ -191,10 +220,63 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 },
                 processSpecPlanList: [],
+                planCompareColumns: PLAN_COMPARE_COLUMNS,
                 urlForCreatingprocessSpecPlan: '{% url "admin.process_spec_plan.manage" %}',
             }
         },
+        computed: {
+            // 弹窗中当前选择的资源方案
+            dialogSelectedPlan() {
+                const planId = this.dialog.form.process_spec_plan_id
+                if (planId === undefined || planId === null || planId === '') {
+                    return null
+                }
+                return this.processSpecPlanList.find(plan => plan.id === planId) || null
+            },
+            // 对比表的数据: 第一行为当前绑定方案, 第二行为将要切换到的方案
+            planCompareData() {
+                const currentPlan = this.dialog.row.plan || {}
+                const buildRow = (role, plan, isTarget) => {
+                    const row = { role, name: plan.name || '--', changed: {} }
+                    PLAN_COMPARE_COLUMNS.forEach(({ key }) => {
+                        row[key] = this.formatPlanResources(plan, key)
+                        // 未选择方案时不做对比
+                        row.changed[key] = isTarget && !!this.dialogSelectedPlan
+                            && this.planResourceChanged(currentPlan, plan, key)
+                    })
+                    return row
+                }
+                return [
+                    buildRow('当前方案', currentPlan, false),
+                    buildRow('调整后', this.dialogSelectedPlan || {}, true),
+                ]
+            },
+        },
         methods: {
+            // 格式化方案的资源值, 资源类字段拼接 CPU 与内存, 如 "1000m / 1024Mi"
+            formatPlanResources(plan, key) {
+                if (key === 'max_replicas') {
+                    return plan.max_replicas === undefined || plan.max_replicas === null
+                        ? '--' : `${plan.max_replicas}`
+                }
+                const resources = plan[key] || {}
+                return `${resources.cpu || '--'} / ${resources.memory || '--'}`
+            },
+            planResourceChanged(fromPlan, toPlan, key) {
+                if (key === 'max_replicas') {
+                    return fromPlan.max_replicas !== toPlan.max_replicas
+                }
+                const from = fromPlan[key] || {}
+                const to = toPlan[key] || {}
+                return from.cpu !== to.cpu || from.memory !== to.memory
+            },
+            // 方案下拉选项中的资源摘要
+            formatPlanSummary(plan) {
+                const limits = this.formatPlanResources(plan, 'limits')
+                const requests = this.formatPlanResources(plan, 'requests')
+                const replicas = this.formatPlanResources(plan, 'max_replicas')
+                return `Limits ${limits} · Requests ${requests} · 最大副本数 ${replicas}`
+            },
             clearSearch() {
                 this.filterKey = '';
                 let prefix = window.location.href
@@ -390,6 +472,10 @@ document.addEventListener('DOMContentLoaded', () => {
         text-align: center;
         padding: 20px;
         color: #c4c6cc;
+    }
+    /* 对比表中与当前方案不同的资源值 */
+    .plan-compare-changed {
+        color: #ff9c01;
     }
 </style>
 

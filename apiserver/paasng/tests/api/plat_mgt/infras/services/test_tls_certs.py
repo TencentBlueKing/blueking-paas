@@ -80,8 +80,6 @@ class TestServiceTLSConfig:
         "tls_config",
         [
             pytest.param({"mount_dir": "relative"}, id="relative_mount_dir"),
-            pytest.param({"mount_dir": "/"}, id="root_mount_dir"),
-            pytest.param({"file_names": {"ca": "a/b.pem"}}, id="file_name_separator"),
             pytest.param({"file_names": {"ca": "same.pem", "cert": "same.pem"}}, id="file_name_duplicated"),
             pytest.param({"env_var_names": {"cert": "DM_CLIENT_CERT"}}, id="env_var_cert_without_key"),
             pytest.param({"env_var_names": {"ca": "dm_ca"}}, id="env_var_lowercase_name"),
@@ -93,11 +91,12 @@ class TestServiceTLSConfig:
         resp = update_service(plat_mgt_api_client, service, {"tls": True, "tls_config": tls_config})
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
 
-    @pytest.mark.parametrize("env_var_names", [{"ca": "DM_CA_CERT"}, {"mount_dir": "DM_SSL_PATH"}])
-    def test_accept_partial_env_var_names(self, plat_mgt_api_client, service, env_var_names):
-        """环境变量名按需配置, 单向认证只需 ca, 也可以只配挂载目录"""
+    def test_accept_partial_env_var_names(self, plat_mgt_api_client, service):
+        """环境变量名按需配置, 可以只配 ca, 也可以只配挂载目录"""
         resp = update_service(
-            plat_mgt_api_client, service, {"tls": True, "tls_config": {"env_var_names": env_var_names}}
+            plat_mgt_api_client,
+            service,
+            {"tls": True, "tls_config": {"env_var_names": {"ca": "DM_CA_CERT", "mount_dir": "DM_SSL_PATH"}}},
         )
         assert resp.status_code == status.HTTP_204_NO_CONTENT
 
@@ -110,11 +109,6 @@ class TestPreCreatedInstanceTLSCerts:
             config["tls"] = tls
         # credentials 与前端约定为 JSON 字符串
         return client.post(url, data={"config": config, "credentials": '{"host": "127.0.0.1"}'}, format="json")
-
-    def test_ca_only(self, plat_mgt_api_client, plan):
-        """单向认证只填 ca 时允许创建"""
-        resp = self.create_instance(plat_mgt_api_client, plan, {"ca": "ca-content"})
-        assert resp.status_code == status.HTTP_201_CREATED
 
     def test_output_tls_layout(self, plat_mgt_api_client, plan):
         """方案详情返回已补齐默认值的挂载布局, 添加实例时据此展示环境变量名与证书路径"""

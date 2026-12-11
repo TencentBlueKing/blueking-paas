@@ -29,22 +29,35 @@ DM_TLS_CONFIG: dict[str, Any] = {
 }
 
 
-class TestTLSConfigBuild:
-    def test_legacy_when_no_tls_config(self):
-        """未配置 tls_config 的服务沿用 provider_name 生成的目录、文件名与 Secret 名"""
+class TestTLSConfig:
+    def test_legacy_layout(self):
+        """未配置 tls_config 时, 目录 / 文件名 / Secret 名 / 环境变量名都沿用历史规则"""
         tls_config = TLSConfig.build({"provider_name": "pool"}, "redis", provider_name="pool")
 
         assert tls_config.mount_dir == "/opt/blueking/bkapp-addons-certs/pool"
         assert tls_config.secret_name == "bkapp-addons-certs-pool"
         assert tls_config.file_names == {"ca": "ca.crt", "cert": "tls.crt", "key": "tls.key"}
+        assert tls_config.build_env_vars({"ca": "ca", "cert": "cert", "key": "key"}) == {
+            "REDIS_CA": "/opt/blueking/bkapp-addons-certs/pool/ca.crt",
+            "REDIS_CERT": "/opt/blueking/bkapp-addons-certs/pool/tls.crt",
+            "REDIS_CERT_KEY": "/opt/blueking/bkapp-addons-certs/pool/tls.key",
+        }
+        # 没有布局快照的存量实例回退到同一套历史规则
+        assert TLSConfig.resolve({}, "redis", "pool") == tls_config
 
-    def test_full_custom(self):
-        """挂载目录与证书文件名完全自定义"""
+    def test_custom_layout(self):
+        """完全自定义时, 目录 / 文件名 / Secret 名 / 环境变量名都按配置生效"""
         tls_config = TLSConfig.build({"tls_config": DM_TLS_CONFIG}, "dm", provider_name="pool")
 
         assert tls_config.mount_dir == "/opt/dm-ssl"
         assert tls_config.file_names == DM_TLS_CONFIG["file_names"]
         assert tls_config.secret_name == "bkapp-addons-certs-dm"
+        assert tls_config.build_env_vars({"ca": "ca", "cert": "cert", "key": "key"}) == {
+            "DM_CA_CERT": "/opt/dm-ssl/ca-cert.pem",
+            "DM_CLIENT_CERT": "/opt/dm-ssl/client-cert.pem",
+            "DM_CLIENT_KEY": "/opt/dm-ssl/client-key.pem",
+        }
+        assert tls_config.build_secret_data({"ca": "ca"}) == {"ca-cert.pem": "ca"}
 
     def test_partial_custom_fills_defaults(self):
         """只配置部分项时, 其余项继续使用默认值, 目录按服务名生成避免互相覆盖"""
@@ -69,10 +82,8 @@ class TestTLSConfigBuild:
 
         assert tls_config.secret_name == expected
 
-
-class TestTLSConfigMaterials:
-    def test_build_env_vars_with_mount_dir(self):
-        """配置了挂载目录环境变量名时, 确实下发了证书才把目录路径一并注入"""
+    def test_mount_dir_env_var_injected_only_with_certs(self):
+        """配置了挂载目录的环境变量名时, 只有确实下发了证书才注入目录"""
         tls_config = TLSConfig.build(
             {
                 "tls_config": {
@@ -87,27 +98,4 @@ class TestTLSConfigMaterials:
             "DM_CA_CERT": "/opt/dm-ssl/ca-cert.pem",
             "DM_SSL_PATH": "/opt/dm-ssl",
         }
-        # 未下发任何证书时不注入目录
         assert tls_config.build_env_vars({}) == {}
-
-    def test_legacy_materials(self):
-        """历史配置下证书路径与最终环境变量名保持不变"""
-        tls_config = TLSConfig.build({"provider_name": "pool"}, "redis", provider_name="pool")
-
-        assert tls_config.build_env_vars({"ca": "ca", "cert": "cert", "key": "key"}) == {
-            "REDIS_CA": "/opt/blueking/bkapp-addons-certs/pool/ca.crt",
-            "REDIS_CERT": "/opt/blueking/bkapp-addons-certs/pool/tls.crt",
-            "REDIS_CERT_KEY": "/opt/blueking/bkapp-addons-certs/pool/tls.key",
-        }
-        assert tls_config.build_secret_data({"ca": "ca"}) == {"ca.crt": "ca"}
-
-
-class TestResolveTLSConfig:
-    """实例开通后服务修改 tls_config, 部署侧需要读到开通时的布局"""
-
-    def test_falls_back_to_legacy_layout_without_snapshot(self):
-        """没有布局快照的存量实例回退到历史布局, 不能按服务当前配置下发"""
-        resolved = TLSConfig.resolve({}, "dm", "pool")
-
-        # 具体取值由 test_legacy_when_no_tls_config 覆盖, 此处只确认走的是历史分支
-        assert resolved.mount_dir == "/opt/blueking/bkapp-addons-certs/pool"

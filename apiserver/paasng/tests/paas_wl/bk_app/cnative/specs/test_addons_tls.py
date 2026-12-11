@@ -66,11 +66,20 @@ def make_rel(service: Service, plan: Plan, tls: Dict | None) -> EngineAppInstanc
     )
 
 
+@pytest.fixture()
+def service() -> Service:
+    """已配置自定义 TLS 布局的增强服务"""
+    return G(Service, name="dm", config={"provider_name": "pool", "tls": True, "tls_config": DM_TLS_CONFIG})
+
+
+@pytest.fixture()
+def plan(service: Service) -> Plan:
+    return G(Plan, config="{}", service=service, name="default")
+
+
 class TestGetTLSCertsFromAddonsRel:
-    def test_uses_custom_layout(self):
+    def test_uses_custom_layout(self, service, plan):
         """Secret 名按服务名生成, data key 取配置的证书文件名"""
-        service = G(Service, name="dm", config={"provider_name": "pool", "tls": True, "tls_config": DM_TLS_CONFIG})
-        plan = G(Plan, config="{}", service=service, name="default")
         rel = make_rel(service, plan, {"ca": "ca-content", "cert": "cert-content", "key": "key-content"})
 
         assert get_tls_config(rel).secret_name == "bkapp-addons-certs-dm"
@@ -80,11 +89,8 @@ class TestGetTLSCertsFromAddonsRel:
             "client-key.pem": "key-content",
         }
 
-    def test_returns_none_without_certs(self):
-        """实例未填写任何证书时返回 None, 调用方跳过 Secret 下发"""
-        service = G(Service, name="dm", config={"provider_name": "pool", "tls": True, "tls_config": DM_TLS_CONFIG})
-        plan = G(Plan, config="{}", service=service, name="default")
-
+    def test_returns_none_without_certs(self, service, plan):
+        """实例未填写证书 (或只填了不完整的客户端证书) 时返回 None, 调用方跳过 Secret 下发"""
         for tls in (None, {"cert": "cert-content"}):
             rel = make_rel(service, plan, tls)
             assert get_tls_certs_from_addons_rel(rel) is None

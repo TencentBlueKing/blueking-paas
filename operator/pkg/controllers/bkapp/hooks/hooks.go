@@ -38,6 +38,7 @@ import (
 
 	paasv1alpha2 "bk.tencent.com/paas-app-operator/api/v1alpha2"
 	"bk.tencent.com/paas-app-operator/controllers/base"
+	"bk.tencent.com/paas-app-operator/pkg/config"
 	"bk.tencent.com/paas-app-operator/pkg/controllers/bkapp/common/labels"
 	"bk.tencent.com/paas-app-operator/pkg/controllers/bkapp/common/names"
 	hookres "bk.tencent.com/paas-app-operator/pkg/controllers/bkapp/hooks/resources"
@@ -77,12 +78,13 @@ func (r *HookReconciler) Reconcile(ctx context.Context, bkapp *paasv1alpha2.BkAp
 
 	log.V(1).Info("handling pre-release-hook reconciliation")
 	if current.Pod != nil {
-		if err := r.UpdateStatus(bkapp, current, hookres.HookExecuteTimeoutThreshold); err != nil {
+		timeout := config.Global.GetHookExecuteTimeout()
+		if err := r.UpdateStatus(bkapp, current, timeout); err != nil {
 			return r.Result.WithError(err)
 		}
 
 		switch {
-		case current.TimeoutExceededProgressing(hookres.HookExecuteTimeoutThreshold):
+		case current.TimeoutExceededProgressing(timeout):
 			// Pod 执行超时之后，终止调和循环
 			return r.Result.End()
 		case current.TimeoutExceededFailed(hookres.HookExecuteFailedTimeoutThreshold):
@@ -93,7 +95,7 @@ func (r *HookReconciler) Reconcile(ctx context.Context, bkapp *paasv1alpha2.BkAp
 			return r.Result.End()
 		case current.Progressing():
 			// 当 Hook 执行成功或失败时会由 owned pod 触发新的调和循环, 因此只需要通过 Requeue 处理超时事件即可
-			return r.Result.Requeue(hookres.HookExecuteTimeoutThreshold)
+			return r.Result.Requeue(timeout)
 		case current.Succeeded():
 			return r.Result
 		default:

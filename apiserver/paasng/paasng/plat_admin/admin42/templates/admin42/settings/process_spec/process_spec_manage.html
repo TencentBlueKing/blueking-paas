@@ -115,8 +115,9 @@
                                 </div>
                             </bk-option>
                         </bk-select>
-                        <bk-table class="mt10" :data="planCompareData">
-                            <bk-table-column label="方案" prop="name" :width="140" show-overflow-tooltip></bk-table-column>
+                        <bk-table v-if="dialogSelectedPlan" class="mt10" :data="planCompareData">
+                            <bk-table-column prop="role" :width="85"></bk-table-column>
+                            <bk-table-column label="方案" prop="name" :width="120" show-overflow-tooltip></bk-table-column>
                             <bk-table-column v-for="col in planCompareColumns" :key="col.key"
                                 :label="col.label" :width="col.width">
                                 <template slot-scope="{ row }">
@@ -124,6 +125,7 @@
                                 </template>
                             </bk-table-column>
                         </bk-table>
+                        <div v-else class="mt10" style="color: #979ba5;">请选择资源方案后对比</div>
                     </div>
                     <span style="margin-left: 10px; line-height: 32px; cursor: pointer;"
                           class="bk-icon icon-plus-square"
@@ -166,9 +168,9 @@ const URLRouter = {
 
 // 资源方案对比表的列定义, 术语与方案列表页保持一致
 const PLAN_COMPARE_COLUMNS = [
-    { key: "limits", label: "最大资源限制", width: 180 },
-    { key: "requests", label: "最小资源需求", width: 180 },
-    { key: "max_replicas", label: "最大副本数", width: 120 },
+    { key: "limits", label: "最大资源限制", width: 150 },
+    { key: "requests", label: "最小资源需求", width: 150 },
+    { key: "max_replicas", label: "最大副本数", width: 100 },
 ]
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -228,19 +230,16 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (planId === undefined || planId === null || planId === '') {
                     return null
                 }
-                // 当前方案可能不在列表中(如方案数量超出列表上限), 此时用进程当前绑定的方案兜底
-                const currentPlan = this.dialog.row.plan
-                return this.processSpecPlanList.find(plan => String(plan.id) === String(planId))
-                    || (currentPlan && String(currentPlan.id) === String(planId) ? currentPlan : null)
+                return this.processSpecPlanList.find(plan => plan.id === planId) || null
             },
             planCompareColumns() {
                 return PLAN_COMPARE_COLUMNS
             },
-            // 对比表的数据: 当前方案 + 调整后方案各一行
+            // 对比表的数据: 第一行为当前绑定方案, 第二行为将要切换到的方案
             planCompareData() {
                 const currentPlan = this.dialog.row.plan || {}
-                const buildRow = (plan, isTarget) => {
-                    const row = { name: plan.name || '--', changed: {} }
+                const buildRow = (role, plan, isTarget) => {
+                    const row = { role, name: plan.name || '--', changed: {} }
                     PLAN_COMPARE_COLUMNS.forEach(({ key }) => {
                         row[key] = this.formatPlanResources(plan, key)
                         // 未选择方案时不做对比
@@ -250,8 +249,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     return row
                 }
                 return [
-                    buildRow(currentPlan, false),
-                    buildRow(this.dialogSelectedPlan || {}, true),
+                    buildRow('当前方案', currentPlan, false),
+                    buildRow('调整后', this.dialogSelectedPlan || {}, true),
                 ]
             },
         },

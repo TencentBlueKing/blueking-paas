@@ -18,6 +18,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from svc_mysql.vendor.exceptions import MySQLException
 from svc_mysql.vendor.provider import Provider
 
 
@@ -108,7 +109,7 @@ class TestCreateCharsetDetection:
 
     def test_external_template_skips_detection(self, mysql_mocks):
         """外部模板不含 {charset}/{collation} 占位符 -> 不执行探测"""
-        mock_authorizer, mock_engine = mysql_mocks
+        mock_authorizer, _mock_engine = mysql_mocks
 
         provider = make_provider()
         provider.db_operator_template["CREATE_DATABASE"] = "CREATE DATABASE IF NOT EXISTS `{engine.name}`;"
@@ -119,7 +120,7 @@ class TestCreateCharsetDetection:
     def test_literal_charset_template_skips_detection(self, mysql_mocks):
         """自定义模板 charset=utf8 是字面值而非占位符 -> 不探测"""
 
-        mock_authorizer, mock_engine = mysql_mocks
+        mock_authorizer, _mock_engine = mysql_mocks
 
         provider = make_provider()
         provider.db_operator_template["CREATE_DATABASE"] = (
@@ -128,3 +129,46 @@ class TestCreateCharsetDetection:
         provider.create({"engine_app_name": "test-app"})
 
         mock_authorizer.execute.assert_not_called()
+
+
+class TestCreatePreserveCredentials:
+    def test_reuses_db_user_and_password(self, mysql_mocks):
+        mock_authorizer, _mock_engine = mysql_mocks
+        mock_authorizer.database_exists.return_value = False
+        mock_authorizer.execute.return_value = [("utf8mb4", "utf8mb4_general_ci")]
+
+        result = make_provider(host="10.0.0.2", port=3306).create(
+            {
+                "preserve_credentials": True,
+                "db_name": "orig_db",
+                "db_user": "orig_user",
+                "db_password": "Orig'Pwd#1",
+                "source_host": "10.0.0.1",
+                "source_port": 3306,
+            }
+        )
+
+        mock_authorizer.database_exists.assert_called_once_with("orig_db")
+        mock_authorizer.grant_db.assert_called_once_with(user="orig_user", password="Orig'Pwd#1", db_name="orig_db")
+        assert result.credentials["name"] == "orig_db"
+        assert result.credentials["user"] == "orig_user"
+        assert result.credentials["password"] == "Orig'Pwd#1"
+
+    def test_rejects_same_server_and_existing_db(self, mysql_mocks):
+        mock_authorizer, _mock_engine = mysql_mocks
+        params = {
+            "preserve_credentials": True,
+            "db_name": "orig_db",
+            "db_user": "orig_user",
+            "db_password": "secret",
+            "source_host": "10.0.0.1",
+            "source_port": 3306,
+        }
+
+        with pytest.raises(ValueError, match="differ from source server"):
+            make_provider(host="10.0.0.1", port=3306).create(params)
+
+        mock_authorizer.database_exists.return_value = True
+        with pytest.raises(MySQLException, match="already exists"):
+            make_provider(host="10.0.0.2", port=3306).create(params)
+        mock_authorizer.grant_db.assert_not_called()

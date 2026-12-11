@@ -114,6 +114,11 @@ class MySQLAuthorizer(MySQLEngine):
         super().__post_init__()
         self.db_hosts = f"{self.host}#{self.port}"
 
+    def database_exists(self, db_name: str) -> bool:
+        with self.db.cursor() as cursor:
+            cursor.execute("SELECT 1 FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = %s", [db_name])
+            return cursor.fetchone() is not None
+
     def grant_db(
         self,
         user: str,
@@ -138,13 +143,9 @@ class MySQLAuthorizer(MySQLEngine):
         with self.db.cursor() as cursor:
             for auth_ip in self.client_hosts:
                 # 在 MySQL 8.0 版本中，`identified by` 语法已被弃用，需要分 2 步来完成
-                create_user_sql = constants.CREATE_USER_FMT.format(
-                    db_user=user,
-                    auth_ip=auth_ip,
-                    db_password=password,
-                )
-                logger.info(f"Mysql 正在执行 `{create_user_sql.replace(password, '******')}`...")
-                cursor.execute(create_user_sql)
+                create_user_sql = f"create user `{user}`@`{auth_ip}` identified by %s;"
+                logger.info("Mysql 正在执行 `create user `%s`@`%s` identified by '******';`...", user, auth_ip)
+                cursor.execute(create_user_sql, [password])
 
                 grant_sql = constants.GRANT_SQL_FMT.format(
                     db_name=db_name,

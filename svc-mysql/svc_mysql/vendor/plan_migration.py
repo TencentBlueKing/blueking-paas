@@ -132,11 +132,17 @@ def list_bound_instances(scope: MigrationScope) -> list[InstanceRef]:
 
 
 def prepare_migrations(
-    scope: MigrationScope, target_plan: Plan, developer: str, egress_ips: list[str]
+    scope: MigrationScope,
+    target_plan: Plan,
+    developer: str,
+    egress_ips: list[str],
+    *,
+    preserve_credentials: bool = False,
 ) -> PrepareResult:
     """预分配目标库。服务不一致、目标 plan 冲突都在创建任何库之前拒绝。
 
     :param egress_ips: 新库授权的来源 IP，"%" 表示允许全部来源
+    :param preserve_credentials: 是否在目标库复用源库的 db_name、username、password
     """
     refs = list_bound_instances(scope)
     _reject_service_mismatch(refs, target_plan)
@@ -147,7 +153,7 @@ def prepare_migrations(
     failures: list[str] = []
     for ref in refs:
         try:
-            outcome = _prepare_one(ref, target_plan, developer, egress_ips)
+            outcome = _prepare_one(ref, target_plan, developer, egress_ips, preserve_credentials=preserve_credentials)
         except CommandError as exc:
             # 身份对不上或凭证不完整时只失败这一条，其他实例继续。
             failures.append(f"{_make_label(ref)}：{exc}")
@@ -259,7 +265,14 @@ def _apply_each(
     return BatchResult(labels=labels, failures=failures)
 
 
-def _prepare_one(ref: InstanceRef, target_plan: Plan, developer: str, egress_ips: list[str]) -> PrepareOutcome:
+def _prepare_one(
+    ref: InstanceRef,
+    target_plan: Plan,
+    developer: str,
+    egress_ips: list[str],
+    *,
+    preserve_credentials: bool = False,
+) -> PrepareOutcome:
     """在目标 plan 上为单个实例建库并创建 prepared 记录，已准备过的实例不重复建库。"""
     with transaction.atomic():
         # 锁住实例，避免两个 prepare 同时给同一实例建库、留下两条 prepared 记录
@@ -289,8 +302,15 @@ def _prepare_one(ref: InstanceRef, target_plan: Plan, developer: str, egress_ips
         # 上一轮迁移的 switched 记录会在新记录建好后标成 superseded，此后不能再 revert。
         # 核对放在建库之前：实例和上一轮记录对不上时直接失败，不会白建一个目标库
         previous = _lock_matching_switched_records(instance)
+        source_credentials = instance.get_credentials()
         provider = get_provider_cls()(**target_plan.get_config())
-        instance_data = _create_target_database(provider, ref, egress_ips)
+        instance_data = _create_target_database(
+            provider,
+            ref,
+            egress_ips,
+            source_credentials=source_credentials,
+            preserve_credentials=preserve_credentials,
+        )
         try:
             _ensure_credential_keys(instance_data.credentials)
             record = PlanMigration.objects.create(
@@ -380,16 +400,37 @@ def _revert_one(record: PlanMigration) -> None:
         logger.info("reverted mysql plan migration for %s instance=%s", _make_label(locked), instance.uuid)
 
 
-def _create_target_database(provider: BaseProvider, ref: InstanceRef, egress_ips: list[str]) -> InstanceData:
+def _create_target_database(
+    provider: BaseProvider,
+    ref: InstanceRef,
+    egress_ips: list[str],
+    *,
+    source_credentials: dict | None = None,
+    preserve_credentials: bool = False,
+) -> InstanceData:
     # provider 用它生成库名和用户名（截取前 16 位），便于运维从库名认出所属应用
     preferred_name = f"{ref.app_code}-{ref.module}-{ref.environment}"
     # provider 会把 egress_ips 和 plan 的 auth_ip_list 并在一起授权
-    return provider.create(
-        params={
-            "engine_app_name": preferred_name,
-            "egress_info": json.dumps({"egress_ips": egress_ips}),
-        }
-    )
+    params: dict = {
+        "engine_app_name": preferred_name,
+        "egress_info": json.dumps({"egress_ips": egress_ips}),
+    }
+    if preserve_credentials:
+        source_credentials = source_credentials or {}
+        _ensure_credential_keys(source_credentials)
+        if not source_credentials.get("password"):
+            raise CommandError("源库凭证缺少密码，无法复用")
+        params.update(
+            {
+                "preserve_credentials": True,
+                "db_name": source_credentials["name"],
+                "db_user": source_credentials["user"],
+                "db_password": source_credentials["password"],
+                "source_host": source_credentials["host"],
+                "source_port": source_credentials["port"],
+            }
+        )
+    return provider.create(params=params)
 
 
 def _drop_target_database(provider: BaseProvider, instance_data: InstanceData, ref: InstanceRef) -> None:

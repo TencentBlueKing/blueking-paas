@@ -306,3 +306,27 @@ def test_revert_rejects_when_instance_left_the_target_database(service, source_p
     instance.refresh_from_db()
     assert instance.get_credentials()["host"] == "moved.db"
     assert PlanMigration.objects.get().status == PlanMigrationStatus.SWITCHED
+
+
+def test_prepare_preserve_credentials_passes_source_credentials(service, source_plan, target_plan, provider):
+    """--preserve-credentials 把源库 name/user/password 与 host/port 透传给 provider.create。"""
+    bind_instance(service, source_plan, "default", "stag", name="keep-db")
+
+    run_migrate(
+        "prepare",
+        "--app-code",
+        APP_CODE,
+        "--target-plan",
+        "plan-b",
+        "--environment",
+        "stag",
+        "--preserve-credentials",
+    )
+
+    params = provider.create.call_args.kwargs["params"]
+    assert params["preserve_credentials"] is True
+    assert params["db_name"] == "keep-db"
+    assert params["db_user"] == "keep-db"
+    assert params["db_password"] == OLD_PASSWORD
+    assert params["source_host"] == "old-stag.db"
+    assert params["source_port"] == 10000

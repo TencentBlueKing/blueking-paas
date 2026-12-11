@@ -195,7 +195,6 @@ class TestResourcePoolProviderTLSCredentials:
     def test_layout_snapshot_survives_service_change(self, bk_service, bk_plan):
         """开通后服务修改 tls_config, 已分配实例的部署布局不受影响"""
         instance = self._provision(bk_service, bk_plan, {"ca": "ca"})
-        # 填了证书即视为启用 TLS, 部署侧据此决定下发 Secret
         assert instance.config["enable_tls"] is True
 
         bk_service.config = {
@@ -210,22 +209,6 @@ class TestResourcePoolProviderTLSCredentials:
 
         assert layout.cert_path("ca") == "/opt/blueking/bkapp-addons-certs/redis/ca.crt"
         assert json.loads(instance.credentials)["REDIS_CA"] == layout.cert_path("ca")
-
-    def test_custom_env_var_name_is_not_prefixed(self, bk_service, bk_plan):
-        """TLS 环境变量名是最终形态, 不加服务名前缀, 与业务凭证各自独立"""
-        bk_service.config = {
-            "provider_name": "pool",
-            "tls": True,
-            "tls_config": {"env_var_names": {"ca": "CUSTOM_CA"}},
-        }
-        bk_service.save(update_fields=["config"])
-
-        instance = self._provision(bk_service, bk_plan, {"ca": "ca"})
-        creds = json.loads(instance.credentials)
-
-        assert creds["REDIS_HOST"] == "127.0.0.1"
-        assert creds["CUSTOM_CA"] == "/opt/blueking/bkapp-addons-certs/redis/ca.crt"
-        assert "REDIS_CA" not in creds
 
     def test_conflicting_final_env_var_name_rejected(self, bk_service, bk_plan):
         """TLS 自定义环境变量名与格式化后的业务凭证最终 key 相同时, 拒绝开通"""

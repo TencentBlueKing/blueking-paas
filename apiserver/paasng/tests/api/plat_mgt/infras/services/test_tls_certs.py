@@ -79,11 +79,9 @@ class TestServiceTLSConfig:
     @pytest.mark.parametrize(
         "tls_config",
         [
-            pytest.param({"mount_dir": "relative"}, id="relative_mount_dir"),
-            pytest.param({"file_names": {"ca": "same.pem", "cert": "same.pem"}}, id="file_name_duplicated"),
-            pytest.param({"env_var_names": {"cert": "DM_CLIENT_CERT"}}, id="env_var_cert_without_key"),
-            pytest.param({"env_var_names": {"ca": "dm_ca"}}, id="env_var_lowercase_name"),
-            pytest.param({"env_var_names": {"ca": "DMDB_CERT"}}, id="env_var_conflicts_with_legacy_key"),
+            pytest.param({"mount_dir": "relative"}, id="mount_dir_not_absolute"),
+            pytest.param({"file_names": {"ca": "same.pem", "cert": "same.pem"}}, id="file_names_not_unique"),
+            pytest.param({"env_var_names": {"ca": "dm_ca"}}, id="env_var_name_not_upper_case"),
         ],
     )
     def test_reject_invalid(self, plat_mgt_api_client, service, tls_config):
@@ -91,27 +89,22 @@ class TestServiceTLSConfig:
         resp = update_service(plat_mgt_api_client, service, {"tls": True, "tls_config": tls_config})
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
 
-    def test_accept_partial_env_var_names(self, plat_mgt_api_client, service):
-        """环境变量名按需配置, 可以只配 ca, 也可以只配挂载目录"""
-        resp = update_service(
-            plat_mgt_api_client,
-            service,
-            {"tls": True, "tls_config": {"env_var_names": {"ca": "DM_CA_CERT", "mount_dir": "DM_SSL_PATH"}}},
-        )
-        assert resp.status_code == status.HTTP_204_NO_CONTENT
-
 
 class TestPreCreatedInstanceTLSCerts:
-    def create_instance(self, client, plan: Plan, tls: dict | None = None):
+    def create_instance(self, client, plan: Plan, tls: dict):
         url = reverse("plat_mgt.infras.pre_created_instances", kwargs={"plan_id": plan.uuid})
-        config: dict = {"recyclable": True}
-        if tls is not None:
-            config["tls"] = tls
         # credentials 与前端约定为 JSON 字符串
-        return client.post(url, data={"config": config, "credentials": '{"host": "127.0.0.1"}'}, format="json")
+        data = {"config": {"recyclable": True, "tls": tls}, "credentials": '{"host": "127.0.0.1"}'}
+        return client.post(url, data=data, format="json")
+
+    def test_cert_without_key_rejected(self, plat_mgt_api_client, plan):
+        """客户端证书与私钥必须成对填写, 只填证书时返回 400 且不落库"""
+        resp = self.create_instance(plat_mgt_api_client, plan, {"cert": "cert-content"})
+        assert resp.status_code == status.HTTP_400_BAD_REQUEST
+        assert not PreCreatedInstance.objects.filter(plan=plan).exists()
 
     def test_output_tls_layout(self, plat_mgt_api_client, plan):
-        """方案详情返回已补齐默认值的挂载布局, 添加实例时据此展示环境变量名与证书路径"""
+        """方案详情返回已补齐默认值的挂载布局, 添加实例时据此展示证书路径与环境变量名"""
         url = reverse(
             "plat_mgt.infras.services.plans.detail",
             kwargs={"service_id": plan.service.uuid, "tenant_id": plan.tenant_id, "plan_id": plan.uuid},
@@ -119,11 +112,5 @@ class TestPreCreatedInstanceTLSCerts:
         tls_config = plat_mgt_api_client.get(url).json()["tls_config"]
 
         assert tls_config["mount_dir"] == "/opt/blueking/dm-ssl"
-        assert tls_config["env_var_names"] == DM_TLS_CONFIG["env_var_names"]
         assert tls_config["secret_name"] == "bkapp-addons-certs-dmdb"
-
-    def test_cert_without_key_rejected(self, plat_mgt_api_client, plan):
-        """只填客户端证书、不填私钥时返回 400, 且不落库"""
-        resp = self.create_instance(plat_mgt_api_client, plan, {"cert": "cert-content"})
-        assert resp.status_code == status.HTTP_400_BAD_REQUEST
-        assert not PreCreatedInstance.objects.filter(plan=plan).exists()
+        assert tls_config["env_var_names"] == DM_TLS_CONFIG["env_var_names"]

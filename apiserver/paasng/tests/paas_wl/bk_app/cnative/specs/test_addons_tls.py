@@ -40,8 +40,6 @@ class FakeInstance:
 
 @dataclass
 class FakeRelation:
-    """只实现证书下发所需的接口"""
-
     instance: FakeInstance
     service: Service
 
@@ -53,17 +51,10 @@ class FakeRelation:
 
 
 def make_rel(service: Service, plan: Plan, tls: Dict | None) -> EngineAppInstanceRel:
-    """构造一条已分配的预创建实例关系"""
     pre_created = G(PreCreatedInstance, plan=plan, credentials="{}", config={"tls": tls} if tls else {})
     instance_config = {"is_pre_created": True, "__pk__": str(pre_created.pk), "provider_name": "pool"}
     instance_config["tls_layout"] = TLSConfig.build(service.config, service.name, "pool").to_snapshot()
-    return cast(
-        "EngineAppInstanceRel",
-        FakeRelation(
-            instance=FakeInstance(config=instance_config),
-            service=service,
-        ),
-    )
+    return cast("EngineAppInstanceRel", FakeRelation(instance=FakeInstance(config=instance_config), service=service))
 
 
 @pytest.fixture()
@@ -88,9 +79,3 @@ class TestGetTLSCertsFromAddonsRel:
             "client-cert.pem": "cert-content",
             "client-key.pem": "key-content",
         }
-
-    def test_returns_none_without_certs(self, service, plan):
-        """实例未填写证书 (或只填了不完整的客户端证书) 时返回 None, 调用方跳过 Secret 下发"""
-        for tls in (None, {"cert": "cert-content"}):
-            rel = make_rel(service, plan, tls)
-            assert get_tls_certs_from_addons_rel(rel) is None

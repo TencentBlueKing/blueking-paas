@@ -57,7 +57,6 @@
         v-if="chatComponent"
         ref="chat"
         :url="agentUrl"
-        :request-options="requestOptions"
         :message-tools="messageTools"
         :error-toast="false"
         :execution-tab-visible="false"
@@ -100,7 +99,6 @@ export default {
     hasLogs: Boolean,
   },
   data() {
-    const advisor = this;
     return {
       agentUrl: deployAiAgentUrl,
       visible: false,
@@ -110,20 +108,8 @@ export default {
       isSending: false, // SDK 已开始生成，尚未结束或停止
       diagnosisLine: null, // 本次自动发送对应的报错行，整次诊断时为空
       draftLine: null, // 生成过程中点击「问小鲸」时暂存，供稍后手动发送
-      sentLineId: null, // 当前请求附带的日志行，由 context 在发送时读取
+      sentLineId: null, // 当前提问对应的日志行，用于结果定位
       lineIdsByMessage: {}, // 回复消息 ID 到日志行 ID，供定位使用
-      // SDK 在发送时读取 context 对象。冻结外层配置，避免 Vue 2 深度监听触发会话重建。
-      requestOptions: Object.freeze({
-        get context() {
-          return {
-            app_code: advisor.appCode,
-            module_name: advisor.moduleId,
-            environment: advisor.environment,
-            deployment_id: advisor.deploymentId,
-            ...(advisor.sentLineId ? { log_line_id: advisor.sentLineId } : {}),
-          };
-        },
-      }),
     };
   },
   computed: {
@@ -182,10 +168,11 @@ export default {
         if (!this.visible || !this.hasLogs) return; // 空日志只展示提示，不自动发送
 
         chat.setCiteText(line ? line.text : '');
-        const prompt = line
+        const question = line
           ? this.$t('请分析这条报错日志的原因，并给出具体的修复步骤。')
           : this.$t('请结合本次部署日志和阶段状态，诊断部署失败根因并给出修复方案。');
-        await chat.sendMessage(prompt);
+        const deployment = `app_code: ${this.appCode}, module_name: ${this.moduleId}, deployment_id: ${this.deploymentId}`;
+        await chat.sendMessage(`${deployment}  ${question}`);
       } catch (error) {
         // SDK 初始化和发送失败通过 error 事件上报。
         if (!chat) this.handleError(error);
@@ -199,7 +186,7 @@ export default {
       this.$emit('close');
     },
     /**
-     * send-message 在 SDK 读取 context 之前触发，此处先记下日志行。
+     * 在 SDK 发送消息时记下日志行，供诊断结果定位。
      * 本次诊断尚未发出时，把生成中暂存的引用写回输入框。
      */
     handleSend() {

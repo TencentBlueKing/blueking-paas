@@ -44,7 +44,7 @@ def service() -> Service:
 
 @pytest.fixture()
 def plan(service: Service) -> Plan:
-    """服务已配置自定义 TLS 布局的方案, 挂载目录按平台管理侧的习惯放在 /opt/blueking 下"""
+    """服务已配置自定义 TLS 布局的方案"""
     tls_config = {**DM_TLS_CONFIG, "mount_dir": "/opt/blueking/dm-ssl"}
     service.config = {"provider_name": "pool", "tls": True, "tls_config": tls_config}
     service.save(update_fields=["config"])
@@ -112,7 +112,7 @@ class TestPreCreatedInstanceTLSCerts:
         return client.post(url, data={"config": config, "credentials": '{"host": "127.0.0.1"}'}, format="json")
 
     def test_ca_only(self, plat_mgt_api_client, plan):
-        """单向认证只填 ca 时允许创建 (字段编码由既有逻辑保证)"""
+        """单向认证只填 ca 时允许创建"""
         resp = self.create_instance(plat_mgt_api_client, plan, {"ca": "ca-content"})
         assert resp.status_code == status.HTTP_201_CREATED
 

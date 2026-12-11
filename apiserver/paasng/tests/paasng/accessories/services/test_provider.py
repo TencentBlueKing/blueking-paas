@@ -195,7 +195,7 @@ class TestResourcePoolProviderTLSCredentials:
     def test_layout_snapshot_survives_service_change(self, bk_service, bk_plan):
         """开通后服务修改 tls_config, 已分配实例的部署布局不受影响"""
         instance = self._provision(bk_service, bk_plan, {"ca": "ca"})
-        # 填了证书即视为启用 TLS, 部署侧据此决定下发 Secret (历史行为)
+        # 填了证书即视为启用 TLS, 部署侧据此决定下发 Secret
         assert instance.config["enable_tls"] is True
 
         bk_service.config = {

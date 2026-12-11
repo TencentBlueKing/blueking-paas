@@ -21,7 +21,7 @@ import pytest
 
 from paasng.accessories.services.tls import TLSConfig
 
-# 达梦驱动要求自定义目录与文件名; servicehub 与 plat_mgt 的部署/接口测试共用同一份自定义布局
+# 自定义目录与文件名; servicehub 与 plat_mgt 的部署/接口测试共用同一份自定义布局
 DM_TLS_CONFIG: dict[str, Any] = {
     "mount_dir": "/opt/dm-ssl",
     "file_names": {"ca": "ca-cert.pem", "cert": "client-cert.pem", "key": "client-key.pem"},
@@ -39,7 +39,7 @@ class TestTLSConfigBuild:
         assert tls_config.file_names == {"ca": "ca.crt", "cert": "tls.crt", "key": "tls.key"}
 
     def test_full_custom(self):
-        """挂载目录与证书文件名完全自定义 (如达梦驱动的要求)"""
+        """挂载目录与证书文件名完全自定义"""
         tls_config = TLSConfig.build({"tls_config": DM_TLS_CONFIG}, "dm", provider_name="pool")
 
         assert tls_config.mount_dir == "/opt/dm-ssl"
@@ -72,7 +72,7 @@ class TestTLSConfigBuild:
 
 class TestTLSConfigMaterials:
     def test_build_env_vars_with_mount_dir(self):
-        """配置了挂载目录环境变量名时, 确实下发了证书才把目录路径一并注入 (如达梦的 ssl_path)"""
+        """配置了挂载目录环境变量名时, 确实下发了证书才把目录路径一并注入"""
         tls_config = TLSConfig.build(
             {
                 "tls_config": {

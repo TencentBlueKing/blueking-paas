@@ -26,7 +26,7 @@ from paasng.accessories.services.utils import gen_addons_cert_mount_dir, gen_add
 
 # 证书种类, 与实例 config.tls 中的内容字段一一对应
 CERT_KINDS = ("ca", "cert", "key")
-# 除证书外, 还可以注入一个指向挂载目录的环境变量 (如达梦的 ssl_path)
+# 除证书外, 还可以注入一个指向挂载目录的环境变量, 供客户端按目录查找证书
 MOUNT_DIR_ENV_KEY = "mount_dir"
 
 # 历史默认的证书文件名, 即 k8s Secret 的 data key

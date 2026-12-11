@@ -17,14 +17,10 @@
 
 from django.urls import path
 
-from paas_wl.apis.admin.views import certs, domain, logs, processes
+from paas_wl.apis.admin.views import certs, processes
 
 urlpatterns = [
     # 应用资源方案-API
-    path(
-        "wl_api/platform/process_spec_plan/manage/",
-        processes.ProcessSpecPlanManageViewSet.as_view({"get": "get_context_data"}),
-    ),
     path(
         "wl_api/platform/process_spec_plan/",
         processes.ProcessSpecPlanManageViewSet.as_view(dict(post="create", get="list")),
@@ -50,17 +46,6 @@ urlpatterns = [
         processes.ProcessInstanceViewSet.as_view({"get": "retrieve"}),
         name="wl_api.application.process_instance",
     ),
-    # 独立域名相关 API
-    path(
-        "wl_api/applications/<str:code>/domains/",
-        domain.AppDomainsViewSet.as_view({"get": "list", "post": "create"}),
-        name="wl_api.application.domains",
-    ),
-    path(
-        "wl_api/applications/<str:code>/domains/<int:id>/",
-        domain.AppDomainsViewSet.as_view({"put": "update", "delete": "destroy"}),
-        name="wl_api.application.domain_by_id",
-    ),
     # Shared certificates
     path(
         "wl_api/platform/app_certs/shared/",
@@ -71,11 +56,5 @@ urlpatterns = [
         "wl_api/platform/app_certs/shared/<str:name>",
         certs.AppDomainSharedCertsViewSet.as_view({"get": "retrieve", "put": "update", "delete": "destroy"}),
         name="wl_api.shared_app_cert_by_name",
-    ),
-    # 日志采集管理
-    path(
-        "wl_api/applications/<str:code>/log_config/",
-        logs.AppLogConfigViewSet.as_view({"get": "list", "post": "toggle"}),
-        name="wl_api.application.log_config",
     ),
 ]

@@ -107,23 +107,6 @@
             ],
         },
         {% endif %}
-
-        {% if perm.manage_platform %}
-            {% if not AUTO_CREATE_REGULAR_USER %}
-            // 如果平台不在用户登录的时候自动创建用户，则需要在用户列表中将用户添加为普通用户后，用户才能访问开发者中心
-                {
-                    name: '用户管理',
-                    children: [
-                        {
-                            name: '用户列表',
-                            icon: 'icon-block-shape',
-                            desc: '仅在平台启用用户灰度访问限制时，需要管理员手动添加用户时使用；',
-                            url: "{% url 'admin.accountmgr.userprofiles.index' %}",
-                        },
-                    ],
-                },
-            {% endif %}
-        {% endif %}
     ];
 </script>
 {% endblock %}

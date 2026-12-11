@@ -13,8 +13,8 @@ apigateway:
 # 更新了 resource.yaml 后必须修改 title
 release:
   version: 1.4.20
-  title: "Add the standalone service instance APIs."
-  comment: "Add sys_ensure_standalone_service_instance, sys_get_standalone_service_instance and sys_release_standalone_service_instance for third-party systems to use add-on services without applications, grant them to bk-app-spark."
+  title: "Add sys_destroy_agent_sandbox for AIDEV."
+  comment: "Add a system API for AIDEV to destroy an Agent sandbox of any application (delete failed sandboxes, e.g. err_creating / err_deleting)."
 
 stages:
   - name: "prod"

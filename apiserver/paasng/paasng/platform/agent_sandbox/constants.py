@@ -43,14 +43,15 @@ class SandboxWorkloadType(StrStructuredEnum):
 
 
 class SandboxDeleteSource(StrStructuredEnum):
-    """沙箱删除来源, 指标 ``agent_sandbox_lifetime_seconds`` 的 delete_source 取值."""
+    """沙箱删除来源, 指标 `agent_sandbox_lifetime_seconds` 的 delete_source 取值."""
 
     USER = EnumField("user", label="用户主动删除")
     EXPIRED = EnumField("expired", label="过期被清理")
+    AIDEV = EnumField("aidev", label="AIDEV 主动删除")
 
 
 class SandboxCreateFailureReason(StrStructuredEnum):
-    """沙箱创建失败原因, 指标 ``agent_sandbox_create_failures_total`` 的 reason 取值."""
+    """沙箱创建失败原因, 指标 `agent_sandbox_create_failures_total` 的 reason 取值."""
 
     NO_CLUSTER = EnumField("no_cluster", label="没有可用集群")
     IMAGE_VALIDATE = EnumField("image_validate", label="快照镜像校验失败")
@@ -65,7 +66,7 @@ class SandboxCreateFailureReason(StrStructuredEnum):
 
 
 class SandboxOperation(StrStructuredEnum):
-    """沙箱接口的操作名, 指标 ``agent_sandbox_requests_total`` 的 operation 取值.
+    """沙箱接口的操作名, 指标 `agent_sandbox_requests_total` 的 operation 取值.
 
     只覆盖沙箱生命周期与文件/进程接口.
     """
@@ -83,7 +84,7 @@ class SandboxOperation(StrStructuredEnum):
 
 
 class SandboxRequestResult(StrStructuredEnum):
-    """接口调用结果, 指标 ``agent_sandbox_requests_total`` 与两个耗时直方图的 result 取值"""
+    """接口调用结果, 指标 `agent_sandbox_requests_total` 与两个耗时直方图的 result 取值"""
 
     SUCCESS = EnumField("success", label="成功")
     FAILURE = EnumField("failure", label="失败")

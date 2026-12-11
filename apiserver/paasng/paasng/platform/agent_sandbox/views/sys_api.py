@@ -20,9 +20,12 @@
 这些接口注册在 `sys/api/` 路径下, 仅供 AIDEV 等固定的系统调用, 鉴权依赖 sysapi_client.
 """
 
+import logging
+
 from django.conf import settings
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status, viewsets
+from rest_framework.generics import get_object_or_404
 from rest_framework.response import Response
 
 from paasng.accessories.cloudapi_v2.apigateway.clients import ApiGatewayClient
@@ -30,7 +33,11 @@ from paasng.accessories.cloudapi_v2.apigateway.exceptions import ApiGatewayServi
 from paasng.infras.accounts.utils import ForceAllowAuthedApp
 from paasng.infras.sysapi_client.constants import ClientAction
 from paasng.infras.sysapi_client.roles import sysapi_client_perm_class
-from paasng.platform.agent_sandbox.sandbox import list_sandboxes
+from paasng.platform.agent_sandbox.constants import SandboxDeleteSource, SandboxOperation
+from paasng.platform.agent_sandbox.exceptions import SandboxError
+from paasng.platform.agent_sandbox.mixins import record_sandbox_request
+from paasng.platform.agent_sandbox.models import Sandbox
+from paasng.platform.agent_sandbox.sandbox import delete_sandbox, list_sandboxes
 from paasng.platform.agent_sandbox.serializers import (
     GrantAgentSandboxPermissionSLZ,
     SandboxCreateOutputSLZ,
@@ -39,6 +46,8 @@ from paasng.platform.agent_sandbox.serializers import (
 from paasng.platform.applications.mixins import SysManagedAppInPathMixin
 from paasng.platform.applications.tenant import get_tenant_id_for_app
 from paasng.utils.error_codes import error_codes
+
+logger = logging.getLogger(__name__)
 
 
 @ForceAllowAuthedApp.mark_view_set
@@ -81,9 +90,18 @@ class SysAgentSandboxAPIPermissionViewSet(viewsets.ViewSet):
 
 
 class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
-    """应用态 Agent Sandbox 查询接口, 目前仅支持 AIDEV 查询 AI Agent 应用的沙箱"""
+    """应用态 Agent Sandbox 接口, 仅 AIDEV 可调用
+
+    list 只允许查询 AI Agent 应用; destroy 凭 sandbox_id 删除任意应用下的沙箱
+    """
 
     permission_classes = [sysapi_client_perm_class(ClientAction.READ_AI_AGENT_APP)]
+
+    def get_permissions(self):
+        # 删除是破坏性动作, 单独用管理权限; 查询等其余动作沿用类级读权限
+        if self.action == "destroy":
+            return [sysapi_client_perm_class(ClientAction.MANAGE_AI_AGENT_SANDBOX)()]
+        return super().get_permissions()
 
     @swagger_auto_schema(
         tags=["agent_sandbox"],
@@ -92,9 +110,9 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
         responses={status.HTTP_200_OK: SandboxCreateOutputSLZ(many=True)},
     )
     def list(self, request, code):
-        """应用态查询应用下的 Agent Sandbox 列表及状态, 仅 AIDEV 可调用, 仅允许查询 AI Agent 应用。
+        """应用态查询应用下的 Agent Sandbox 列表及状态, 仅 AIDEV 可调用, 仅允许查询 AI Agent 应用.
 
-        筛选条件与用户态列表接口一致, 未指定 ``status`` 时默认排除已软删除的沙箱。
+        筛选条件与用户态列表接口一致, 未指定 `status` 时默认排除已软删除的沙箱.
         """
         application = self.get_managed_application_via_path()
         slz = SandboxListQuerySLZ(data=request.query_params)
@@ -102,3 +120,20 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
 
         sandboxes = list_sandboxes(application, **slz.validated_data)
         return Response(SandboxCreateOutputSLZ(sandboxes, many=True).data)
+
+    @swagger_auto_schema(
+        tags=["agent_sandbox"],
+        operation_id="sys_destroy_agent_sandbox",
+        responses={status.HTTP_204_NO_CONTENT: ""},
+    )
+    @record_sandbox_request(SandboxOperation.DESTROY)
+    def destroy(self, request, sandbox_id):
+        """应用态停止并销毁一个 Agent Sandbox, 仅 AIDEV 可调用"""
+        sandbox = get_object_or_404(Sandbox, uuid=sandbox_id, deleted_at__isnull=True)
+
+        try:
+            delete_sandbox(sandbox, delete_source=SandboxDeleteSource.AIDEV)
+        except SandboxError:
+            logger.exception("Failed to delete agent sandbox %s via sys api", sandbox.uuid)
+            raise error_codes.AGENT_SANDBOX_DELETE_FAILED
+        return Response(status=status.HTTP_204_NO_CONTENT)

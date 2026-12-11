@@ -3863,6 +3863,32 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn: List the Agent sandboxes and their status of an AI Agent application with system API credentials
+  /system/agent_sandbox/sandboxes/{sandbox_id}:
+    delete:
+      operationId: sys_destroy_agent_sandbox
+      description: 应用态删除 Agent 沙箱（仅供 AIDEV 使用）
+      tags:
+      - Agent沙箱相关接口
+      responses:
+        '200':
+          description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: delete
+          path: /backend/sys/api/agent_sandbox/sandboxes/{sandbox_id}
+          matchSubpath: false
+          timeout: 30
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Destroy an Agent sandbox of any application with system API credentials
   /agent_sandbox/applications/{app_code}/volumes/:
     post:
       operationId: create_agent_sandbox_volume

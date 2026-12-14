@@ -47,7 +47,7 @@ class SandboxDeleteSource(StrStructuredEnum):
 
     USER = EnumField("user", label="用户主动删除")
     EXPIRED = EnumField("expired", label="过期被清理")
-    AIDEV = EnumField("aidev", label="AIDEV 主动删除")
+    SYSTEM = EnumField("system", label="系统主动删除")
 
 
 class SandboxCreateFailureReason(StrStructuredEnum):

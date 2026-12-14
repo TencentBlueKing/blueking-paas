@@ -162,13 +162,13 @@ class TestSysDestroyAgentSandbox:
         return resp, mock_delete
 
     def test_destroy_success(self, sys_aidev_api_client, ai_agent_app: Application):
-        """AIDEV 可以删除未删除的沙箱, delete_source 记为 AIDEV"""
+        """AIDEV 可以删除未删除的沙箱, delete_source 记为 SYSTEM"""
         sandbox = _new_sandbox(ai_agent_app, "to-destroy", SandboxStatus.RUNNING.value)
 
         resp, mock_delete = self._destroy(sys_aidev_api_client, sandbox)
 
         assert resp.status_code == status.HTTP_204_NO_CONTENT
-        mock_delete.assert_called_once_with(sandbox, delete_source=SandboxDeleteSource.AIDEV)
+        mock_delete.assert_called_once_with(sandbox, delete_source=SandboxDeleteSource.SYSTEM)
 
     def test_destroy_sandbox_of_any_app(self, sys_aidev_api_client, bk_app: Application):
         """应用态接口可删除任意应用下的沙箱"""
@@ -178,7 +178,7 @@ class TestSysDestroyAgentSandbox:
         resp, mock_delete = self._destroy(sys_aidev_api_client, sandbox)
 
         assert resp.status_code == status.HTTP_204_NO_CONTENT
-        mock_delete.assert_called_once_with(sandbox, delete_source=SandboxDeleteSource.AIDEV)
+        mock_delete.assert_called_once_with(sandbox, delete_source=SandboxDeleteSource.SYSTEM)
 
     def test_destroy_already_deleted_or_not_found(self, sys_aidev_api_client, ai_agent_app: Application):
         """已软删除的沙箱与不存在的 UUID 都返回 404"""

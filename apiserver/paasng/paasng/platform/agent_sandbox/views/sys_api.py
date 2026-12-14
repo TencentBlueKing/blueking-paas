@@ -129,7 +129,7 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
         sandbox = get_object_or_404(Sandbox, uuid=sandbox_id, deleted_at__isnull=True)
 
         try:
-            delete_sandbox(sandbox, delete_source=SandboxDeleteSource.AIDEV)
+            delete_sandbox(sandbox, delete_source=SandboxDeleteSource.SYSTEM)
         except SandboxError:
             logger.exception("Failed to delete agent sandbox %s via sys api", sandbox.uuid)
             raise error_codes.AGENT_SANDBOX_DELETE_FAILED

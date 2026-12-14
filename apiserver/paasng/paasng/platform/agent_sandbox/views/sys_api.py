@@ -90,10 +90,7 @@ class SysAgentSandboxAPIPermissionViewSet(viewsets.ViewSet):
 
 
 class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
-    """应用态 Agent Sandbox 接口, 仅 AIDEV 可调用
-
-    list 只允许查询 AI Agent 应用; destroy 凭 sandbox_id 删除任意应用下的沙箱
-    """
+    """应用态 Agent Sandbox 接口, 仅 AIDEV 可调用"""
 
     permission_classes = [sysapi_client_perm_class(ClientAction.MANAGE_AI_AGENT_SANDBOX)]
 
@@ -104,7 +101,7 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
         responses={status.HTTP_200_OK: SandboxCreateOutputSLZ(many=True)},
     )
     def list(self, request, code):
-        """应用态查询应用下的 Agent Sandbox 列表及状态, 仅 AIDEV 可调用, 仅允许查询 AI Agent 应用.
+        """应用态查询应用下的 Agent Sandbox 列表及状态, 仅 AIDEV 可调用.
 
         筛选条件与用户态列表接口一致, 未指定 `status` 时默认排除已软删除的沙箱.
         """

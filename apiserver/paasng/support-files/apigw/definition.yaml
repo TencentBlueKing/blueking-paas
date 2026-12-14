@@ -12,9 +12,9 @@ apigateway:
 
 # 更新了 resource.yaml 后必须修改 title
 release:
-  version: 1.4.22
-  title: "Add sys_get_agent_sandbox for AIDEV."
-  comment: "Add a system API for AIDEV to retrieve a single Agent sandbox of an AI Agent application by UUID."
+  version: 1.4.23
+  title: "Add sys_destroy_agent_sandbox for AIDEV."
+  comment: "Add a system API for AIDEV to destroy an Agent sandbox of any application (delete failed sandboxes, e.g. err_creating / err_deleting)."
 
 stages:
   - name: "prod"
@@ -164,6 +164,8 @@ grant_permissions:
       - "get_sandbox_image_by_build_id"
       - "grant_agent_sandbox_api_permissions"
       - "sys_get_agent_sandbox"
+      - "sys_list_agent_sandboxes"
+      - "sys_destroy_agent_sandbox"
   - bk_app_code: bk-app-spark
     grant_dimension: "resource"
     resource_names:

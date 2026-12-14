@@ -136,11 +136,11 @@ urlpatterns += [
         SysAgentSandboxViewSet.as_view({"get": "list"}),
         name="sys.api.agent_sandbox.sandboxes",
     ),
-    # 按 UUID 查询单个沙箱详情
+    # 按 UUID 查询/删除 单个沙箱
     path(
         "sys/api/agent_sandbox/sandboxes/<str:sandbox_id>",
-        SysAgentSandboxViewSet.as_view({"get": "retrieve"}),
-        name="sys.api.agent_sandbox.sandboxes.retrieve",
+        SysAgentSandboxViewSet.as_view({"get": "retrieve", "delete": "destroy"}),
+        name="sys.api.agent_sandbox.sandboxes.manage",
     ),
     # 镜像构建 API
     path("sys/api/agent_sandbox/image_build/", include("paasng.platform.agent_sandbox.image_build.urls")),

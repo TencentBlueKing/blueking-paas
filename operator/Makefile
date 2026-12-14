@@ -17,6 +17,8 @@
 IMG ?= controller:latest
 # envtest 二进制指定的需要下载的 kubebuilder 版本
 ENVTEST_K8S_VERSION = 1.24.1
+# 构建单测镜像时预置 envtest 二进制的目标架构，默认 amd64
+TARGETARCH ?= amd64
 # 在部署时会关联到 controller Deployment 的 imagePullSecrets
 DOCKER_CONFIG_JSON ?= ""
 # 待自动更新的 helm chart 目标目录
@@ -89,7 +91,8 @@ tidy: ## 执行 go mod tidy
 
 .PHONY: test
 test: manifests generate fmt vet envtest ginkgo ## 执行 go test ./... 并输出覆盖率报告
-	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" \
+	# -i 只使用已安装的二进制。这版 setup-envtest 仍去 GCS 拉包，现在会 401。
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) -i -p path)" \
 	$(GINKGO) --cover --coverprofile cover.out ./...
 
 .PHONY: lint
@@ -133,8 +136,11 @@ docker-push: ## 推送 Manager 镜像，需指定 IMG 参数
 	docker push ${IMG}
 
 .PHONY: docker-dev
-docker-dev: ## 构建用于执行开发调试 / 单元测试的 docker 镜像
-	docker build -f ./Dockerfile-Dev -t bkpaas-app-operator-dev:$(VERSION) --no-cache .
+docker-dev: ## 构建用于执行开发调试 / 单元测试的 docker 镜像，可指定 TARGETARCH 参数
+	docker build -f ./Dockerfile-Dev \
+		--build-arg K8S_VERSION=$(ENVTEST_K8S_VERSION) \
+		--build-arg TARGETARCH=$(TARGETARCH) \
+		-t bkpaas-app-operator-dev:$(VERSION) --no-cache .
 
 ##@ 部署命令
 
@@ -182,7 +188,8 @@ HELMIFY ?= $(LOCALBIN)/helmify
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.5.0
-CONTROLLER_TOOLS_VERSION ?= v0.14.0
+# v0.14.0 拉到的 golang.org/x/tools 在 Go 1.25 上编不过，开发镜像会装失败。
+CONTROLLER_TOOLS_VERSION ?= v0.20.0
 GOCILINT_VERSION ?= v1.64.8
 
 KUSTOMIZE_INSTALL_SCRIPT ?= "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh"

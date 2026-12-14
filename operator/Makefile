@@ -170,7 +170,8 @@ HELMIFY ?= $(LOCALBIN)/helmify
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.5.0
-CONTROLLER_TOOLS_VERSION ?= v0.14.0
+# v0.14.0 拉到的 golang.org/x/tools 在 Go 1.25 上编不过，开发镜像会装失败。
+CONTROLLER_TOOLS_VERSION ?= v0.20.0
 GOCILINT_VERSION ?= v1.53.3
 
 KUSTOMIZE_INSTALL_SCRIPT ?= "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh"

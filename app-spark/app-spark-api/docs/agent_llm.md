@@ -52,11 +52,12 @@ provider 在确定要新起 Runtime 的那一刻（持锁、确认没有活着�
 换票应用的 `USER_ACCESS_TOKEN_APP_CODE` / `USER_ACCESS_TOKEN_APP_SECRET` 向 `TOKEN_AUTH_ENDPOINT` 换一张用户态 access_token。
 已在跑的 Runtime 继续对话时不会再换票。
 
-只有这个 Runtime 拿到下面三项，拿不到 `app_secret`，也拿不到直连用的固定 key：
+只有这个 Runtime 拿到下列配置，拿不到 `app_secret`，也拿不到直连用的固定 key：
 
 | 环境变量 | 值 |
 | --- | --- |
 | `APP_SPARK_AGENT_BK_AIDEV_ACCESS_TOKEN` | 换来的 access_token |
+| `APP_SPARK_AGENT_BK_AIDEV_TENANT_ID` | 已认证用户的租户，出站写入 `X-Bk-Tenant-Id` |
 | `APP_SPARK_AGENT_MODEL_BASE_URL` | LLM 基址 |
 | `APP_SPARK_AGENT_MODEL_ID` | 模型列表的默认模型 |
 
@@ -93,7 +94,7 @@ provider 在确定要新起 Runtime 的那一刻（持锁、确认没有活着�
 
 每轮校验和新起 Runtime 的默认模型都用这份列表，三者不会不一致。
 
-网关的列表只跟换票应用有关，按换票应用在进程内缓存 5 分钟、所有用户共用，命中时不换票也不调网关；网关新开通
+网关列表按网关地址、换票应用和用户租户在进程内缓存 5 分钟，命中时不换票也不调网关；网关新开通
 或下线的模型最迟 5 分钟后可见。网关拿不到列表时返回 502 `MODEL_CATALOG_UNAVAILABLE`，不返回空列表，
 失败也不缓存。
 

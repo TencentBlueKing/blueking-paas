@@ -28,6 +28,7 @@ class AppStack(StrEnum):
     """Supported application framework stacks."""
 
     DJANGO = "django"
+    # Legacy stack. New workspaces are Django; detection still has to recognize old FastAPI ones.
     FASTAPI = "fastapi"
 
 
@@ -43,8 +44,39 @@ class StackSpec:
 
     stack: AppStack
     import_path: str
+    server_module: str
+    server_options: tuple[str, ...]
     pre_start_args: tuple[str, ...] | None
     instructions: str
+
+    def build_server_args(self, *, host: str, port: int) -> tuple[str, ...]:
+        """Return the interpreter arguments that start this stack's server."""
+
+        # gunicorn takes --bind. uvicorn takes --host and --port. Any other module has no
+        # agreed flags, so fail here instead of emitting a uvicorn command line.
+        if self.server_module == "gunicorn":
+            return (
+                "-m",
+                "gunicorn",
+                self.import_path,
+                "--bind",
+                f"{host}:{port}",
+                *self.server_options,
+            )
+
+        if self.server_module == "uvicorn":
+            return (
+                "-m",
+                "uvicorn",
+                self.import_path,
+                "--host",
+                host,
+                "--port",
+                str(port),
+                *self.server_options,
+            )
+
+        raise ValueError(f"unsupported server module {self.server_module!r}")
 
 
 DJANGO_INSTRUCTIONS = """
@@ -67,12 +99,14 @@ DJANGO_INSTRUCTIONS = """
   `wsgi.py`). Keep `config/settings.py`'s platform defaults (`ALLOWED_HOSTS`, WhiteNoise static
   settings, proxy SSL header, and omitted `XFrameOptionsMiddleware`) intact so sandbox preview
   and PaaS deployment continue to work;
+- Read further settings from the process environment through the `env` object in
+  `config/settings.py` (`env.str`, `env.bool`, `env.list`). Do not replace it with `os.environ`;
 - Put domain models, views, forms, and URLs into one or more Django apps (created with
   `uv run python manage.py startapp <app_name>` or hand-written) and register them in
   `INSTALLED_APPS` and `config/urls.py`;
 - After adding or modifying models, ALWAYS create migrations with
-  `uv run python manage.py makemigrations` and apply them with
-  `uv run python manage.py migrate`. Commit the migration files in `migrations/`; the launcher
+  `uv run python manage.py makemigrations --noinput` and apply them with
+  `uv run python manage.py migrate --noinput`. Commit the migration files in `migrations/`; the launcher
   also runs `manage.py migrate --noinput` before starting so cold-restored sandboxes have tables;
 - Access the database through Django ORM and migrations, NEVER import `sqlite3` directly, open
   `db.sqlite3` as a file, or rely on SQLite-only SQL syntax, so the app stays compatible when
@@ -104,14 +138,14 @@ DJANGO_INSTRUCTIONS = """
 - NEVER write `pyproject.toml` or `uv.lock` from scratch and NEVER run `uv init`: only
   `init_project` creates them with the locked versions the launcher installs offline, together
   with the starter Django layout (`manage.py` and `config/`);
-- A new project starts with exactly: django, gunicorn, httpx2, whitenoise;
+- A new project starts with exactly: django, django-environ, gunicorn, httpx2, whitenoise;
 - Prefer the standard library and the packages above. Add a package with `uv add <package>` when
   the user asks for it or the task genuinely needs it, and remove one with `uv remove`;
 - NEVER use pip or add a `requirements.txt`, NEVER edit `uv.lock` by hand, and NEVER touch
   `.venv`;
 - NEVER remove gunicorn or change its pinned version. The launcher starts the application with it;
 - Run Python and Django commands through `uv run`, for example
-  `uv run python manage.py check` or `uv run python manage.py makemigrations`, so that they use
+  `uv run python manage.py check` or `uv run python manage.py makemigrations --noinput`, so that they use
   the project's environment rather than yours.
 """.strip()
 
@@ -164,12 +198,20 @@ _STACK_SPECS: dict[AppStack, StackSpec] = {
     AppStack.DJANGO: StackSpec(
         stack=AppStack.DJANGO,
         import_path="config.wsgi:application",
+        server_module="gunicorn",
+        # FIXME(mysql): one SQLite file cannot take concurrent writers, so pin --workers 1 and
+        # override the WEB_CONCURRENCY injected by bk-buildpack-python. Do not pass --threads:
+        # gunicorn would switch to its gthread worker and write db.sqlite3 from several threads.
+        # Raise the worker count after the app moves to MySQL.
+        server_options=("--workers", "1", "--access-logfile", "-", "--error-logfile", "-"),
         pre_start_args=("manage.py", "migrate", "--noinput"),
         instructions=DJANGO_INSTRUCTIONS,
     ),
     AppStack.FASTAPI: StackSpec(
         stack=AppStack.FASTAPI,
         import_path="main:app",
+        server_module="uvicorn",
+        server_options=(),
         pre_start_args=None,
         instructions=FASTAPI_INSTRUCTIONS,
     ),
@@ -181,95 +223,109 @@ def get_stack_spec(stack: AppStack) -> StackSpec:
     return _STACK_SPECS[stack]
 
 
+class WorkspaceStackDetector:
+    """Decide which application stack one workspace uses."""
+
+    def __init__(self, workspace: Path) -> None:
+        self._workspace = workspace
+
+    def resolve(self) -> AppStack:
+        """Determine which application stack this workspace belongs to."""
+
+        data = self._load_pyproject()
+
+        # Explicit [tool.app-spark] marker written by init_project always wins.
+        declared = self._read_declared_template(data)
+        if declared is not None:
+            return declared
+
+        # Legacy workspaces predate [tool.app-spark]; infer from dependencies first.
+        deps = self._read_dependency_names(data)
+        has_django = "django" in deps
+        has_fastapi = "fastapi" in deps
+
+        # If both frameworks appear without an explicit marker, use manage.py as the tie-breaker so
+        # adding django to a legacy FastAPI project without a Django skeleton does not flip its stack.
+        if has_django and has_fastapi:
+            return AppStack.DJANGO if (self._workspace / "manage.py").is_file() else AppStack.FASTAPI
+
+        if has_django:
+            return AppStack.DJANGO
+
+        if has_fastapi:
+            return AppStack.FASTAPI
+
+        # Fallback when pyproject.toml is absent, malformed, or names neither framework.
+        if (self._workspace / "manage.py").is_file():
+            return AppStack.DJANGO
+
+        if (self._workspace / "main.py").is_file():
+            return AppStack.FASTAPI
+
+        return DEFAULT_APP_STACK
+
+    def _load_pyproject(self) -> dict[str, Any]:
+        """Read this workspace's pyproject.toml, or an empty mapping when it is absent or invalid."""
+
+        pyproject_path = self._workspace / "pyproject.toml"
+        if not pyproject_path.is_file():
+            return {}
+
+        # Malformed TOML must not crash stack detection; callers fall back to file markers or let
+        # uv sync surface the exact syntax error to the model.
+        try:
+            return tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
+            return {}
+
+    def _read_declared_template(self, data: dict[str, Any]) -> AppStack | None:
+        """Read the explicit [tool.app-spark].template marker when present and valid."""
+
+        tool = self._as_str_dict(data.get("tool"))
+        if tool is None:
+            return None
+
+        app_spark = self._as_str_dict(tool.get("app-spark"))
+        if app_spark is None:
+            return None
+
+        raw_template = app_spark.get("template")
+        if not isinstance(raw_template, str):
+            return None
+
+        try:
+            return AppStack(raw_template.strip().lower())
+        except ValueError:
+            return None
+
+    def _read_dependency_names(self, data: dict[str, Any]) -> set[str]:
+        """Extract normalized lowercase package names from project.dependencies."""
+
+        project = self._as_str_dict(data.get("project"))
+        if project is None:
+            return set()
+
+        dependencies = project.get("dependencies")
+        if not isinstance(dependencies, list):
+            return set()
+
+        return {
+            _DEP_NAME_SPLIT.split(dep.strip(), maxsplit=1)[0].lower()
+            for dep in cast(list[Any], dependencies)
+            if isinstance(dep, str) and dep.strip()
+        }
+
+    @staticmethod
+    def _as_str_dict(value: Any) -> dict[str, Any] | None:
+        """Narrow a parsed TOML table to dict[str, Any] for strict type checking."""
+
+        if not isinstance(value, dict):
+            return None
+
+        return cast(dict[str, Any], value)
+
+
 def resolve_workspace_stack(workspace: Path) -> AppStack:
     """Determine which application stack workspace belongs to."""
 
-    data = _load_pyproject(workspace / "pyproject.toml")
-
-    # Explicit [tool.app-spark] marker written by init_project always wins.
-    declared = _read_declared_template(data)
-    if declared is not None:
-        return declared
-
-    # Legacy workspaces predate [tool.app-spark]; infer from dependencies first.
-    deps = _read_dependency_names(data)
-    has_django = "django" in deps
-    has_fastapi = "fastapi" in deps
-
-    # If both frameworks appear without an explicit marker, use manage.py as the tie-breaker so
-    # adding django to a legacy FastAPI project without a Django skeleton does not flip its stack.
-    if has_django and has_fastapi:
-        return AppStack.DJANGO if (workspace / "manage.py").is_file() else AppStack.FASTAPI
-
-    if has_django:
-        return AppStack.DJANGO
-
-    if has_fastapi:
-        return AppStack.FASTAPI
-
-    # Fallback when pyproject.toml is absent, malformed, or names neither framework.
-    if (workspace / "manage.py").is_file():
-        return AppStack.DJANGO
-
-    if (workspace / "main.py").is_file():
-        return AppStack.FASTAPI
-
-    return DEFAULT_APP_STACK
-
-
-def _load_pyproject(pyproject_path: Path) -> dict[str, Any]:
-    """Read and parse pyproject.toml, returning an empty mapping when absent or invalid."""
-    if not pyproject_path.is_file():
-        return {}
-
-    # Malformed TOML must not crash stack detection; callers fall back to file markers or let
-    # uv sync surface the exact syntax error to the model.
-    try:
-        return tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-    except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
-        return {}
-
-
-def _read_declared_template(data: dict[str, Any]) -> AppStack | None:
-    """Read the explicit [tool.app-spark].template marker when present and valid."""
-    tool = _as_str_dict(data.get("tool"))
-    if tool is None:
-        return None
-
-    app_spark = _as_str_dict(tool.get("app-spark"))
-    if app_spark is None:
-        return None
-
-    raw_template = app_spark.get("template")
-    if not isinstance(raw_template, str):
-        return None
-
-    try:
-        return AppStack(raw_template.strip().lower())
-    except ValueError:
-        return None
-
-
-def _read_dependency_names(data: dict[str, Any]) -> set[str]:
-    """Extract normalized lowercase package names from project.dependencies."""
-    project = _as_str_dict(data.get("project"))
-    if project is None:
-        return set()
-
-    dependencies = project.get("dependencies")
-    if not isinstance(dependencies, list):
-        return set()
-
-    return {
-        _DEP_NAME_SPLIT.split(dep.strip(), maxsplit=1)[0].lower()
-        for dep in cast(list[Any], dependencies)
-        if isinstance(dep, str) and dep.strip()
-    }
-
-
-def _as_str_dict(value: Any) -> dict[str, Any] | None:
-    """Narrow a parsed TOML table to dict[str, Any] for strict type checking."""
-    if not isinstance(value, dict):
-        return None
-
-    return cast(dict[str, Any], value)
+    return WorkspaceStackDetector(workspace).resolve()

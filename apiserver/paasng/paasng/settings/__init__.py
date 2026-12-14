@@ -1214,6 +1214,17 @@ SERVICE_REMOTE_ENDPOINTS: List[Dict] = get_service_remote_endpoints(settings)
 if hasattr(SERVICE_REMOTE_ENDPOINTS, "to_list"):
     SERVICE_REMOTE_ENDPOINTS = SERVICE_REMOTE_ENDPOINTS.to_list()
 
+# 独立增强服务实例（不归属于开发者中心应用，由第三方系统直接申请）使用的远程增强服务方案，
+# 按服务名配置该服务下的方案列表，未配置的服务不可申请。
+# 格式：{"<service_name>": [{"name": "<方案名>", "plan_id": "<plan uuid>", "owners": ["<owner>"], "params": {...}}]}
+# - owners 为可使用该方案的归属方，归属方由系统 API 调用方的角色决定
+# - name 为方案名，调用方申请时必须传入；一个归属方可使用同一服务下的多个方案，但其可用方案的 name 不能重复
+# - params 可选，为额外的申请参数模板，可用的变量：owner、key（申请时的幂等键）、tenant_id、operator
+# - 这些方案不参与常规的方案选择，每个方案应配置独立的实例池，并放通其 owners 的访问来源 IP
+# - 注意：这些方案与普通方案同属一个远程增强服务，在方案列表中会一起出现，代码不做隔离，
+#   由运维保证不将其配置到应用的绑定策略中暴露给普通用户
+STANDALONE_SERVICE_PLANS: Dict[str, List[Dict]] = settings.get("STANDALONE_SERVICE_PLANS", {})
+
 # ---------------
 # 应用市场相关配置
 # ---------------
@@ -1374,6 +1385,8 @@ SMART_BUILDER_IMAGE = settings.get("SMART_BUILDER_IMAGE", "")
 
 # S-Mart 包构建进程超时, 单位为 秒
 SMART_BUILD_PROCESS_TIMEOUT = int(settings.get("SMART_BUILD_PROCESS_TIMEOUT", 60 * 15))
+# S-Mart 构建锁从提交请求开始计时，默认跟随构建超时，长构建可单独配置完整流程的时长。
+SMART_BUILD_LOCK_TIMEOUT = int(settings.get("SMART_BUILD_LOCK_TIMEOUT", SMART_BUILD_PROCESS_TIMEOUT))
 
 
 # ------------------
@@ -1410,6 +1423,12 @@ for image_conf in SMART_CNB_IMAGE_CONF.values():
 
 # slugbuilder build 的超时时间, 单位秒
 BUILD_PROCESS_TIMEOUT = int(settings.get("BUILD_PROCESS_TIMEOUT", 60 * 15))
+
+# 部署协调器锁超时时间，单位秒
+DEPLOY_LOCK_TIMEOUT = int(settings.get("DEPLOY_LOCK_TIMEOUT", 60 * 15))
+
+# 部署后进程就绪等待上限，单位秒
+DEPLOYMENT_READY_TIMEOUT = int(settings.get("DEPLOYMENT_READY_TIMEOUT", 60 * 15))
 
 # 构建 token 的签名密钥：Ed25519 私钥（PKCS#8 PEM）列表，轮换期间可同时配置多把。
 # 使用 `python manage.py generate_build_token_signing_key` 生成，

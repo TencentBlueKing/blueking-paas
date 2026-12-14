@@ -68,6 +68,7 @@ def build_model() -> Model:
             settings.resolved_model_id(),
             settings.MODEL_BASE_URL.strip(),
             token,
+            tenant_id=settings.BK_AIDEV_TENANT_ID,
             profile=settings.openai_capability_profile(),
         )
 
@@ -84,6 +85,7 @@ def _build_gateway_model(
     base_url: str,
     access_token: str,
     *,
+    tenant_id: str | None = None,
     profile: ModelProfile,
     transport: httpx2.AsyncBaseTransport | None = None,
 ) -> OpenAIChatModel:
@@ -96,7 +98,7 @@ def _build_gateway_model(
     client = AsyncOpenAI(
         base_url=base_url,
         api_key=OPENAI_API_KEY_PLACEHOLDER,
-        default_headers=authorization_headers(access_token),
+        default_headers=authorization_headers(access_token, tenant_id=tenant_id),
         http_client=DefaultAsyncHttpxClient(transport=WithoutAuthorization(transport)),
     )
     return OpenAIChatModel(

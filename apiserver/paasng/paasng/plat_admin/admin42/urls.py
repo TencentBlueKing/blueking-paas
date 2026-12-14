@@ -19,7 +19,6 @@ from paasng.utils.basic import re_path
 
 from . import views
 from .views import (
-    accountmgr,
     applications,
     bk_plugins,
     dashboard_templates,
@@ -227,11 +226,6 @@ urlpatterns = [
     ## 应用统计
     ### 应用部署统计
     re_path(
-        r"^deployments/$",
-        deployments.DeploymentListView.as_view(),
-        name="admin.deployments.list",
-    ),
-    re_path(
         r"^operation/statistics/deploy/apps/$",
         deploy.AppDeployStatisticsView.as_view({"get": "get", "post": "export"}),
         name="admin.operation.statistics.deploy.apps",
@@ -251,18 +245,6 @@ urlpatterns = [
         r"^operation/statistics/deploy/developers/export/$",
         deploy.DevelopersDeployStatisticsView.as_view({"get": "export"}),
         name="admin.operation.statistics.deploy.developers.export",
-    ),
-    # 用户管理
-    ## 用户列表
-    re_path(
-        r"^accountmgr/userprofiles/$",
-        accountmgr.UserProfilesManageView.as_view(),
-        name="admin.accountmgr.userprofiles.index",
-    ),
-    re_path(
-        r"^api/accountmgr/userprofiles/$",
-        accountmgr.UserProfilesManageViewSet.as_view({"post": "bulk_create", "put": "update", "delete": "destroy"}),
-        name="admin.accountmgr.userprofile.api",
     ),
     # 添加 admin42 404 页面路由
     re_path(r"^.*$", views.Admin404View.as_view(), name="admin.404"),

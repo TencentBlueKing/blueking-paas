@@ -11,18 +11,38 @@
     <div
       ref="scrollerRef"
       class="interaction-panel__body"
-      @scroll="handleScroll"
+      :aria-busy="loadingEarlier"
+      @scroll.passive="handleScroll"
+      @wheel.passive="handleWheel"
     >
-      <div v-if="hasEarlierHistory" class="interaction-panel__earlier">
-        <bk-button
-          text
-          theme="primary"
-          size="small"
-          :loading="loadingEarlier"
-          @click="handleLoadEarlier"
+      <div
+        v-if="hasEarlierHistory || loadingEarlier"
+        class="interaction-panel__earlier"
+      >
+        <span
+          v-if="loadingEarlier"
+          class="interaction-panel__earlier-loading"
+          role="status"
         >
-          加载更多
-        </bk-button>
+          <span class="interaction-panel__earlier-spinner" aria-hidden="true" />
+          <span>加载更早记录…</span>
+        </span>
+        <button
+          v-else-if="loadEarlierFailed"
+          type="button"
+          class="interaction-panel__earlier-retry"
+          @click="handleRetryLoadEarlier"
+        >
+          加载失败，点击重试
+        </button>
+        <button
+          v-else
+          type="button"
+          class="interaction-panel__earlier-trigger"
+          @click="handleManualLoadEarlier"
+        >
+          加载更早记录
+        </button>
       </div>
       <ChatMessageList
         :messages="messages"
@@ -67,7 +87,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import Message from '@/common/message';
 import AppIcon from '@/components/AppIcon.vue';
@@ -93,6 +113,7 @@ const {
   hasPendingQuestions,
   loadingEarlier,
   hasEarlierHistory,
+  entering,
   viewingArchive,
   canReturnToLive,
   canStop,
@@ -100,6 +121,24 @@ const {
 } = storeToRefs(projectStore);
 const scrollerRef = ref<HTMLElement>();
 const pinnedToBottom = ref(true);
+const loadEarlierFailed = ref(false);
+/** 距顶部小于该阈值且正在向上滚动时预加载更早历史，减少撞顶停顿。 */
+const LOAD_TOP_THRESHOLD_PX = 160;
+/** 正在把新接上的历史钉回原视口位置，期间禁止自动贴底与重复触发加载。 */
+let restoringScroll = false;
+/** 上一次观测到的 scrollTop，用于区分向上翻与向下滚 / 初始贴底。 */
+let lastScrollTop = 0;
+/** 每次切换项目或会话递增，过滤过期历史请求的失败回调与滚动补偿。 */
+let loadEarlierToken = 0;
+/** 本次会话中尚未解码完的历史附件图片监听清理函数，切换会话或卸载时统一释放。 */
+const pendingImageCleanups = new Set<() => void>();
+
+const clearPendingImageCleanups = () => {
+  for (const cleanup of pendingImageCleanups) cleanup();
+  pendingImageCleanups.clear();
+};
+
+onBeforeUnmount(clearPendingImageCleanups);
 const pendingAskUserIds = computed(() => pendingQuestions.value.map(item => item.tool_call_id));
 const askUserContextKey = computed(() => `${projectId.value}:${conversationNumber.value ?? ''}`);
 
@@ -121,11 +160,45 @@ const composerHint = computed(() => {
   return 'Shift + Enter 换行';
 });
 
+const distanceFromBottom = (el: HTMLElement) => (
+  el.scrollHeight - el.scrollTop - el.clientHeight
+);
+
 const handleScroll = () => {
   const el = scrollerRef.value;
   if (!el) return;
-  pinnedToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+  const currentTop = el.scrollTop;
+  const scrollingUp = currentTop < lastScrollTop;
+  lastScrollTop = currentTop;
+
+  if (restoringScroll) return;
+  pinnedToBottom.value = distanceFromBottom(el) < 48;
+
+  if (
+    scrollingUp
+    && currentTop <= LOAD_TOP_THRESHOLD_PX
+    && !loadEarlierFailed.value
+  ) {
+    void maybeLoadEarlier();
+  }
 };
+
+/** 列表不足一屏（无法产生 scroll 事件）或已贴顶时，往上滑手势触发加载更早历史。 */
+const handleWheel = (event: WheelEvent) => {
+  if (event.deltaY >= 0 || restoringScroll || loadEarlierFailed.value) return;
+  const el = scrollerRef.value;
+  if (!el || el.scrollTop > 0) return;
+  void maybeLoadEarlier();
+};
+
+watch([projectId, conversationNumber], () => {
+  loadEarlierToken += 1;
+  clearPendingImageCleanups();
+  pinnedToBottom.value = true;
+  loadEarlierFailed.value = false;
+  restoringScroll = false;
+  lastScrollTop = 0;
+});
 
 // 自己刚发的消息总要看得到：哪怕之前翻到了上面，发送也把视口拉回底部，之后照常跟着新内容走。
 const handleSend: typeof projectStore.sendMessage = (...args) => {
@@ -143,9 +216,12 @@ const handleStop = () => {
 };
 
 watch(messages, async () => {
+  if (restoringScroll) return;
   await nextTick();
+  if (restoringScroll) return;
   if (pinnedToBottom.value && scrollerRef.value) {
     scrollerRef.value.scrollTop = scrollerRef.value.scrollHeight;
+    lastScrollTop = scrollerRef.value.scrollTop;
   }
 }, { deep: true });
 
@@ -161,25 +237,159 @@ const handleReturn = async () => {
   }
 };
 
-/**
- * 往前接一页历史，并把视口钉在用户原本在看的那一段上。
- *
- * 新内容接在列表头部，`scrollTop` 不会跟着动，于是原来那一段会整体往下跑掉，看起来像是页面自己
- * 跳了。按「高度长了多少」把 `scrollTop` 补回去，手里这一段就还在原地。
- */
-const handleLoadEarlier = async () => {
-  const el = scrollerRef.value;
-  const before = el?.scrollHeight ?? 0;
-  try {
-    await projectStore.loadEarlierHistory();
-  } catch (error) {
-    // 失败的提示由 http 层的全局拦截器给（见 `http/fetch/error-interceptor`），这里只要保证在什么
-    // 都没接上的时候别去动滚动位置——那会把用户手里这一段莫名挪走。
-    console.error('[project] 历史加载失败', error);
-    return;
+/** 找到当前视口里第一条可见的消息及其相对滚动容器顶部的位置，用作 prepend 前后的视觉锚点。 */
+const findVisibleAnchor = (el: HTMLElement): { node: HTMLElement; top: number } | null => {
+  const scrollerTop = el.getBoundingClientRect().top;
+  const items = el.querySelectorAll<HTMLElement>('.chat-message');
+  for (let i = 0; i < items.length; i++) {
+    const rect = items[i].getBoundingClientRect();
+    if (rect.bottom > scrollerTop) {
+      return { node: items[i], top: rect.top - scrollerTop };
+    }
   }
-  await nextTick();
-  if (el) el.scrollTop += el.scrollHeight - before;
+  return null;
+};
+
+/**
+ * 为本次新接上的尚未解码历史图片挂载一次性补偿：图片在 `nextTick` 之后才加载完成且位于当前
+ * 视口上方时，按其高度增量补齐 `scrollTop`，避免把用户正在阅读的位置往下推走。
+ */
+const trackPrependedImages = (
+  el: HTMLElement,
+  existingImages: Set<HTMLImageElement>,
+  token: number,
+) => {
+  const images = el.querySelectorAll<HTMLImageElement>('.chat-message__thumb');
+  for (let i = 0; i < images.length; i++) {
+    const img = images[i];
+    if (existingImages.has(img) || img.complete) continue;
+
+    const beforeHeight = img.getBoundingClientRect().height;
+    const cleanup = () => {
+      img.removeEventListener('load', handleLoad);
+      img.removeEventListener('error', handleError);
+      pendingImageCleanups.delete(cleanup);
+    };
+    const handleLoad = () => {
+      cleanup();
+      if (
+        token !== loadEarlierToken
+        || !el.isConnected
+        || !img.isConnected
+        || restoringScroll
+        || pinnedToBottom.value
+      ) {
+        return;
+      }
+      const imgRect = img.getBoundingClientRect();
+      const delta = imgRect.height - beforeHeight;
+      if (delta >= 0.5 && imgRect.top < el.getBoundingClientRect().top) {
+        el.scrollTop += delta;
+        lastScrollTop = el.scrollTop;
+      }
+    };
+    const handleError = () => {
+      cleanup();
+    };
+
+    img.addEventListener('load', handleLoad);
+    img.addEventListener('error', handleError);
+    pendingImageCleanups.add(cleanup);
+  }
+};
+
+/**
+ * 往前接一页历史，并把视口钉在用户此刻正在看的那一条上。
+ *
+ * 关键点：
+ * 1. 容器关闭浏览器原生 `overflow-anchor`，避免浏览器与手动补偿叠加造成二次跳动；
+ * 2. 锚点在网络请求完成后、`messages.unshift` 执行前的同一微任务里采集，确保请求耗时期间
+ *    用户的惯性滚动不会被回拉；
+ * 3. `await nextTick()` 在 DOM patch 完成后、浏览器绘制本帧之前同步补齐 `scrollTop`，
+ *    新旧内容与滚动位置在同一帧合批提交，视觉上无闪烁、无跳动；
+ * 4. 通过 `loadEarlierToken` 绑定当前项目/会话，切换会话后过期请求的失败或完成不会污染新会话。
+ */
+const maybeLoadEarlier = async () => {
+  if (!hasEarlierHistory.value || loadingEarlier.value || entering.value || restoringScroll) return;
+  const el = scrollerRef.value;
+  if (!el) return;
+
+  const token = loadEarlierToken;
+  loadEarlierFailed.value = false;
+  const snapshot: {
+    anchor: { node: HTMLElement; top: number } | null;
+    scrollHeight: number;
+    scrollTop: number;
+    wasPinnedToBottom: boolean;
+    existingImages: Set<HTMLImageElement>;
+  } = {
+    anchor: null,
+    scrollHeight: 0,
+    scrollTop: 0,
+    wasPinnedToBottom: false,
+    existingImages: new Set(),
+  };
+
+  try {
+    await projectStore.loadEarlierHistory(() => {
+      if (token !== loadEarlierToken) return;
+      restoringScroll = true;
+      snapshot.wasPinnedToBottom = pinnedToBottom.value;
+      pinnedToBottom.value = false;
+      snapshot.anchor = findVisibleAnchor(el);
+      snapshot.scrollHeight = el.scrollHeight;
+      snapshot.scrollTop = el.scrollTop;
+      snapshot.existingImages = new Set(
+        el.querySelectorAll<HTMLImageElement>('.chat-message__thumb'),
+      );
+    });
+
+    if (token !== loadEarlierToken || !restoringScroll) return;
+
+    await nextTick();
+    if (token !== loadEarlierToken) return;
+
+    if (el.isConnected) {
+      if (snapshot.anchor?.node.isConnected) {
+        const newTop = (
+          snapshot.anchor.node.getBoundingClientRect().top
+          - el.getBoundingClientRect().top
+        );
+        const delta = newTop - snapshot.anchor.top;
+        if (Math.abs(delta) >= 0.5) {
+          el.scrollTop += delta;
+        }
+      } else {
+        const heightDelta = el.scrollHeight - snapshot.scrollHeight;
+        if (Math.abs(heightDelta) >= 0.5) {
+          el.scrollTop = snapshot.scrollTop + heightDelta;
+        }
+      }
+      lastScrollTop = el.scrollTop;
+      pinnedToBottom.value = snapshot.wasPinnedToBottom && distanceFromBottom(el) < 48;
+      trackPrependedImages(el, snapshot.existingImages, token);
+    }
+  } catch (error) {
+    // 失败的提示由 http 层的全局拦截器给（见 `http/fetch/error-interceptor`），这里只在请求仍属于
+    // 当前会话时记录失败态，防止切会话后旧失败锁住新会话，也不挪动用户当前的滚动位置。
+    if (token === loadEarlierToken) {
+      loadEarlierFailed.value = true;
+    }
+    console.error('[project] 历史加载失败', error);
+  } finally {
+    if (token === loadEarlierToken) {
+      restoringScroll = false;
+    }
+  }
+};
+
+const handleRetryLoadEarlier = () => {
+  loadEarlierFailed.value = false;
+  void maybeLoadEarlier();
+};
+
+const handleManualLoadEarlier = () => {
+  void maybeLoadEarlier();
 };
 </script>
 
@@ -225,6 +435,8 @@ const handleLoadEarlier = async () => {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  overflow-anchor: none;
+  overscroll-behavior-y: contain;
 }
 
 .interaction-panel__body::-webkit-scrollbar {
@@ -251,8 +463,88 @@ const handleLoadEarlier = async () => {
 
 .interaction-panel__earlier {
   display: flex;
+  align-items: center;
   justify-content: center;
-  padding: 10px 16px 0;
+  height: 36px;
+}
+
+.interaction-panel__earlier-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #8b93a0;
+  font-size: 12px;
+  animation: earlier-fade-in 0.15s ease 0.12s both;
+}
+
+.interaction-panel__earlier-spinner {
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid #c4cad4;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: earlier-spin 0.8s linear infinite;
+}
+
+.interaction-panel__earlier-retry,
+.interaction-panel__earlier-trigger {
+  padding: 2px 8px;
+  font-size: 12px;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.interaction-panel__earlier-retry {
+  color: var(--accent, #3d6dff);
+}
+
+.interaction-panel__earlier-retry:hover {
+  background: rgba(61, 109, 255, 0.08);
+}
+
+.interaction-panel__earlier-trigger {
+  color: #8b93a0;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.interaction-panel__earlier-trigger:hover {
+  color: var(--accent, #3d6dff);
+  background: rgba(61, 109, 255, 0.08);
+}
+
+.interaction-panel__earlier-retry:focus-visible,
+.interaction-panel__earlier-trigger:focus-visible {
+  outline: 2px solid var(--accent-focus, #8ea2ff);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .interaction-panel__earlier-loading {
+    animation: none;
+  }
+
+  .interaction-panel__earlier-spinner {
+    animation: none;
+    border-right-color: #c4cad4;
+  }
+}
+
+@keyframes earlier-fade-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes earlier-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .interaction-panel__archived {

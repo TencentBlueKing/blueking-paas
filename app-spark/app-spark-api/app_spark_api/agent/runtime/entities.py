@@ -389,17 +389,19 @@ class DirectModelConfig:
 class BkAidevModelAccess:
     """What a Runtime is told so it can call bkaidev on the user's behalf.
 
-    Carries the access_token alone, no app credentials, so nothing in the sandbox can mint a
+    Carries the user's access_token and tenant, no app credentials, so nothing in the sandbox can mint a
     token of its own.
 
     :param base_url: The gateway's OpenAI-compatible v1 root.
     :param access_token: The user's access_token for the configured app.
+    :param tenant_id: The authenticated user's tenant, sent with the token to the gateway.
     :param model_id: The model the Runtime asks the gateway for.
     """
 
     base_url: str = attrs.field(validator=validate_non_empty_string)
     access_token: str = attrs.field(repr=False, validator=validate_non_empty_string)
     model_id: str = attrs.field(validator=validate_non_empty_string)
+    tenant_id: str = attrs.field(validator=validate_non_empty_string)
 
 
 # Exactly one of the two, so a provider never has to guess what a missing value was meant to be.

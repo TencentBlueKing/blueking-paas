@@ -91,6 +91,7 @@ class TestListClusters:
         # api_key 只写不读
         assert clusters[init_default_cluster.name]["e2b_config"] == {
             "control_plane_url": "http://e2b-gateway.bcs-system:8080",
+            "via_cluster_api_proxy": False,
             "data_plane_address": "e2b.example.com",
             "namespace": "default",
             "enabled": False,

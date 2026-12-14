@@ -29,8 +29,13 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    # Only for unit tests that spawn a real Django WSGI process through the test interpreter.
+    # Launch tests serve a real Django view through gunicorn on the test interpreter.
+    # The range matches app-template, so the test process runs the same Django generation.
+    "django>=6.0.8,<6.1",
     "gunicorn==27.0.1",
+    # tests/app_arch/test_python.py imports app-template/config/settings.py, which reads env vars
+    # through django-environ.
+    "django-environ>=0.14.0,<1",
     "mypy>=2.3.0,<3.0.0",
     "pyright>=1.1.411",
     "pytest>=9.1.1",

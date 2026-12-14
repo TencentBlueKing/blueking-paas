@@ -84,37 +84,8 @@ def sync_python_version(workspace: Path) -> FileSyncResult:
 
 def build_server_args(port: int, *, stack: AppStack = DEFAULT_APP_STACK) -> tuple[str, ...]:
     """Return the WSGI/ASGI server arguments shared by preview and deployment for stack."""
-    spec = get_stack_spec(stack)
 
-    if stack is AppStack.DJANGO:
-        # FIXME(mysql): 过渡期使用 SQLite 时显式锁死 --workers 1，覆盖 bk-buildpack-python 自动注入的
-        # WEB_CONCURRENCY，避免多进程并发写同一个 db.sqlite3 触发 database is locked；同时配合
-        # --threads 4 防止单线程同步 worker 在慢请求下阻塞整站。切到 MySQL 增强服务后放开 --workers。
-        return (
-            "-m",
-            "gunicorn",
-            spec.import_path,
-            "--bind",
-            f"{APP_LISTEN_HOST}:{port}",
-            "--workers",
-            "1",
-            "--threads",
-            "4",
-            "--access-logfile",
-            "-",
-            "--error-logfile",
-            "-",
-        )
-
-    return (
-        "-m",
-        "uvicorn",
-        spec.import_path,
-        "--host",
-        APP_LISTEN_HOST,
-        "--port",
-        str(port),
-    )
+    return get_stack_spec(stack).build_server_args(host=APP_LISTEN_HOST, port=port)
 
 
 def build_proc_command(port: int, *, stack: AppStack = DEFAULT_APP_STACK) -> str:

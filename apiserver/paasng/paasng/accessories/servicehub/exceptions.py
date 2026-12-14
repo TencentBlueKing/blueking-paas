@@ -78,6 +78,15 @@ class ServiceDisallowedError(BindServicePlanError):
     """raised when the binding policy disallows the module from using the service"""
 
 
+class StandaloneServicePlanNotConfigured(BaseServicesException):
+    """The plan of the service is not configured for the owner of standalone instances, or the service/plan is
+    not available"""
+
+
+class StandaloneServiceKeyConflict(BaseServicesException):
+    """The key of the standalone instance has been used with another plan of the service"""
+
+
 # Plan Selector Errors start
 
 

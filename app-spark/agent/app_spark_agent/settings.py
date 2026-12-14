@@ -127,6 +127,10 @@ MODEL_API_KEY = env.str("MODEL_API_KEY", "") or None
 # bk_app_secret。本组件不调创建空间 / 智能体的 API。
 BK_AIDEV_ACCESS_TOKEN = env.str("BK_AIDEV_ACCESS_TOKEN", "") or None
 
+# 调用 bkaidev LLM 网关时写入 X-Bk-Tenant-Id 的用户租户 ID，与 BK_AIDEV_ACCESS_TOKEN 成对使用。
+# 不参与网关三项就绪判定；留空时不发送该请求头，也不会回退到只用于日志和指标的 TENANT_ID。
+BK_AIDEV_TENANT_ID = env.str("BK_AIDEV_TENANT_ID", "").strip() or None
+
 # 沙箱默认模型，不带 vendor 前缀（如 deepseek-v4-flash）。没指定模型的一轮和上下文压缩都用它；
 # 每轮可以用 forwardedProps.modelId 换成别的模型，能不能调由网关按用户 token 裁决。
 MODEL_ID = env.str("MODEL_ID", "")

@@ -130,11 +130,12 @@ def build_model_env(model_access: ModelAccess) -> dict[str, str]:
                 env["MODEL_API_KEY"] = api_key
             return env
 
-        # bkaidev：只有用户态 access_token。不给 MODEL_API_KEY，agent 缺 token 时会回落到它，
+        # bkaidev：带用户态 access_token 和对应租户。不给 MODEL_API_KEY，agent 缺 token 时会回落到它，
         # 那就成了用共享密钥冒充用户。
-        case BkAidevModelAccess(base_url=base_url, model_id=model_id, access_token=access_token):
+        case BkAidevModelAccess(base_url=base_url, model_id=model_id, access_token=access_token, tenant_id=tenant_id):
             return {
                 "BK_AIDEV_ACCESS_TOKEN": access_token,
+                "BK_AIDEV_TENANT_ID": tenant_id,
                 "MODEL_BASE_URL": base_url,
                 "MODEL_ID": model_id,
             }

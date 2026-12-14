@@ -99,6 +99,22 @@ const getTextBlock = (message: ChatMessage) => {
   return last?.type === 'text' ? last : appendBlock(message, { type: 'text', text: '' });
 };
 
+/**
+ * 这一轮正在往下写的那条助手消息：列表末尾、且不是欢迎语 / 历史失败占位。
+ *
+ * 一轮用户消息只对应一条助手气泡。模型工具返回后再开口会换新的 AG-UI `messageId`，不能据此再
+ * 开一张白卡片，否则一次回答会被切成许多小气泡。欢迎语和历史失败提示也是助手角色，但不能把真
+ * 正的回复写进去。
+ */
+const isReusableTurnAssistant = (message: ChatMessage | undefined): message is ChatMessage => (
+  Boolean(message)
+  && message.role === 'assistant'
+  && message.id !== 'welcome'
+  && message.id !== 'history-error'
+);
+
+const lastBlock = (message: ChatMessage) => message.blocks[message.blocks.length - 1];
+
 const upsertMessage = (
   ctx: AgUiApplyContext,
   messageId: string,
@@ -110,10 +126,14 @@ const upsertMessage = (
 
   if (role === 'assistant') {
     const last = ctx.messages[ctx.messages.length - 1];
-    const emptyAssistant = last?.role === 'assistant'
-      && !last.blocks.some(block => block.type === 'text' && block.text);
-    if (emptyAssistant && last) {
+    if (isReusableTurnAssistant(last)) {
       if (messageId) ctx.byId.set(messageId, last);
+      // 新的一段话不要续到上一段正文末尾，否则两段会黏成一段。上一块已是空文本（占位）就接着用；
+      // 上一块是工具 / 思考时等 CONTENT，由 getTextBlock 在后面另开文本块。
+      const tail = lastBlock(last);
+      if (tail?.type === 'text' && tail.text) {
+        appendBlock(last, { type: 'text', text: '' });
+      }
       return last;
     }
   }
@@ -131,14 +151,14 @@ const upsertMessage = (
 };
 
 /**
- * 工具调用挂到哪条消息上：末尾那条助手消息，没有就新起一条。
+ * 工具调用挂到哪条消息上：末尾那条这一轮的助手消息，没有就新起一条。
  *
  * 事件里的 `parentMessageId` 是可选的，而且指向的本来就是刚说完话的那条助手消息，也就是末尾
  * 这条，所以不必绕一圈去查——真按 id 挂反而会把一次调用插回更早的位置，读起来是乱的。
  */
 const currentAssistant = (ctx: AgUiApplyContext): ChatMessage => {
   const last = ctx.messages[ctx.messages.length - 1];
-  if (last?.role === 'assistant') return last;
+  if (isReusableTurnAssistant(last)) return last;
   ctx.messages.push({ id: createLocalId(), role: 'assistant', blocks: [] });
   return ctx.messages[ctx.messages.length - 1];
 };
@@ -474,17 +494,20 @@ export const hasConversationContent = (messages: ChatMessage[]) => (
 );
 
 /**
- * 这一轮的助手消息：最后一条用户消息之后的那条，没有就是 undefined。
+ * 这一轮的可复用助手消息：最后一条用户消息之后、且不是欢迎语 / 历史失败占位的那条，没有就是 undefined。
  *
  * 不能越过用户消息往前找：一轮在模型开口之前就失败了，历史里只有 RUN_STARTED / RUN_ERROR，
  * 没有任何助手文本事件，回放时这一轮根本没有自己的助手消息。往前找会找到上一轮的回复，把这一
  * 轮的报错接到它末尾。
+ *
+ * 同样要排除 `welcome` 与 `history-error` 占位，和 `upsertMessage` / `currentAssistant` 保持同一套
+ * 口径，避免历史失败后作答待确认问题时把续跑进度写到报错占位卡片上。
  */
 export const currentTurnAssistant = (messages: ChatMessage[]) => {
   for (let index = messages.length - 1; index >= 0; index--) {
     const item = messages[index];
     if (item.role === 'user') return undefined;
-    if (item.role === 'assistant') return item;
+    if (isReusableTurnAssistant(item)) return item;
   }
   return undefined;
 };

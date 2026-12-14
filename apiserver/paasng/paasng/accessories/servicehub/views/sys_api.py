@@ -26,6 +26,14 @@ from rest_framework import status, viewsets
 from rest_framework.response import Response
 
 from paasng.accessories.servicehub import serializers as slzs
+from paasng.accessories.servicehub.exceptions import (
+    BaseServicesException,
+    ProvisionInstanceError,
+    StandaloneServiceKeyConflict,
+    StandaloneServicePlanNotConfigured,
+    SvcInstanceDeleteError,
+    SvcInstanceNotAvailableError,
+)
 from paasng.accessories.servicehub.manager import mixed_service_mgr
 from paasng.accessories.servicehub.remote.manager import (
     RemoteServiceInstanceMgr,
@@ -33,10 +41,15 @@ from paasng.accessories.servicehub.remote.manager import (
     get_app_by_instance_name,
 )
 from paasng.accessories.servicehub.remote.store import get_remote_store
-from paasng.infras.sysapi_client.constants import ClientAction
+from paasng.accessories.servicehub.standalone_services import (
+    StandaloneServiceInstanceManager,
+    get_owner_by_client_role,
+)
+from paasng.infras.sysapi_client.constants import ClientAction, ClientRole
 from paasng.infras.sysapi_client.roles import sysapi_client_perm_class
 from paasng.platform.applications.mixins import SysManagedAppInPathMixin
 from paasng.platform.applications.serializers import ApplicationMembersInfoSLZ
+from paasng.utils.error_codes import error_codes
 
 from .api import get_module_service_instances
 
@@ -78,3 +91,86 @@ class SysRelatedApplicationsInfoViewSet(viewsets.ViewSet):
                 continue
             return Response(ApplicationMembersInfoSLZ(app).data)
         return Response(status=status.HTTP_200_OK)
+
+
+class SysStandaloneServiceInstanceViewSet(viewsets.ViewSet):
+    """独立增强服务实例接口，供第三方系统在没有开发者中心应用时直接使用增强服务。
+
+    实例不创建应用，也不产生应用的增强服务绑定关系，实例在归属方内部分配给谁由归属方自己记录。
+    归属方由调用方的系统角色决定，调用方只能操作自己的实例。
+    """
+
+    permission_classes = [sysapi_client_perm_class(ClientAction.MANAGE_STANDALONE_SERVICES)]
+
+    @swagger_auto_schema(
+        tags=["增强服务"],
+        operation_id="sys_ensure_standalone_service_instance",
+        request_body=slzs.StandaloneServiceInstanceEnsureInputSLZ,
+        responses={200: slzs.StandaloneServiceInstanceOutputSLZ},
+    )
+    def ensure(self, request, service_name):
+        """申请增强服务实例，相同幂等键已用同一方案申请过时直接返回该实例
+
+        注意：service_name 为增强服务在当前部署中的注册名，不同部署可能不一致（如 MySQL 可能注册为 mysql
+        或 gcs_mysql），目前也没有按服务类型查询的接口，调用方需按部署环境传入对应的服务名。
+        """
+        slz = slzs.StandaloneServiceInstanceEnsureInputSLZ(data=request.data)
+        slz.is_valid(raise_exception=True)
+        data = slz.validated_data
+
+        try:
+            info = self._get_manager().ensure(
+                service_name, data["plan"], data["key"], data["tenant_id"], data["operator"]
+            )
+        except _STANDALONE_SERVICE_ERRORS as e:
+            raise _to_api_error(e)
+        return Response(slzs.StandaloneServiceInstanceOutputSLZ(info).data)
+
+    @swagger_auto_schema(
+        tags=["增强服务"],
+        operation_id="sys_get_standalone_service_instance",
+        responses={200: slzs.StandaloneServiceInstanceOutputSLZ},
+    )
+    def retrieve(self, request, instance_id):
+        """查询增强服务实例的连接信息，实例不属于当前调用方时返回 404"""
+        try:
+            info = self._get_manager().get(instance_id)
+        except _STANDALONE_SERVICE_ERRORS as e:
+            raise _to_api_error(e)
+        if info is None:
+            raise error_codes.STANDALONE_SERVICE_INSTANCE_NOT_FOUND
+        return Response(slzs.StandaloneServiceInstanceOutputSLZ(info).data)
+
+    @swagger_auto_schema(
+        tags=["增强服务"],
+        operation_id="sys_release_standalone_service_instance",
+        responses={204: "没有返回数据"},
+    )
+    def release(self, request, instance_id):
+        """释放增强服务实例（回收资源并删除登记），实例不属于当前调用方或已释放时同样返回成功"""
+        try:
+            self._get_manager().release(instance_id)
+        except _STANDALONE_SERVICE_ERRORS as e:
+            raise _to_api_error(e)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    def _get_manager(self) -> StandaloneServiceInstanceManager:
+        owner = get_owner_by_client_role(ClientRole(self.request.sysapi_client.role))
+        if not owner:
+            raise error_codes.SYSAPI_CLIENT_PERM_DENIED
+        return StandaloneServiceInstanceManager(owner)
+
+
+_STANDALONE_SERVICE_ERROR_CODES = {
+    StandaloneServicePlanNotConfigured: error_codes.STANDALONE_SERVICE_NOT_CONFIGURED,
+    StandaloneServiceKeyConflict: error_codes.STANDALONE_SERVICE_KEY_CONFLICT,
+    ProvisionInstanceError: error_codes.CANNOT_PROVISION_INSTANCE,
+    SvcInstanceNotAvailableError: error_codes.CANNOT_READ_INSTANCE_INFO,
+    SvcInstanceDeleteError: error_codes.CANNOT_DESTROY_SERVICE,
+}
+_STANDALONE_SERVICE_ERRORS = tuple(_STANDALONE_SERVICE_ERROR_CODES)
+
+
+def _to_api_error(e: BaseServicesException):
+    """Convert the standalone service error to the API error."""
+    return _STANDALONE_SERVICE_ERROR_CODES[type(e)].f(str(e))

@@ -1,5 +1,11 @@
 package testing
 
+import (
+	"time"
+
+	"bk.tencent.com/paas-app-operator/pkg/config"
+)
+
 // Config for testing
 type Config struct{}
 
@@ -56,4 +62,9 @@ func (c Config) GetLegacyLogHostPath() string {
 // GetMulModuleLogHostPath for testing
 func (c Config) GetMulModuleLogHostPath() string {
 	return "/data/bkapp/v3logs"
+}
+
+// GetHookExecuteTimeout returns the default hook timeout for testing.
+func (c Config) GetHookExecuteTimeout() time.Duration {
+	return config.DefaultHookExecuteTimeout
 }

@@ -78,6 +78,8 @@ class ClientPermChecker:
             ClientAction.MANAGE_AI_AGENT_PROCESS: False,
             # 创建 AppSpark 应用只给 APP_SPARK，AIDEV 也不能调。
             ClientAction.CREATE_APP_SPARK_APP: False,
+            # 独立增强服务实例只给登记了归属方的角色（见 servicehub.standalone_services），目前只有 APP_SPARK。
+            ClientAction.MANAGE_STANDALONE_SERVICES: False,
             # 云 API 管理（查询网关 / MCP Server 与接口、申请权限）只给 AIDEV 和 APP_SPARK。
             ClientAction.MANAGE_CLOUD_API: False,
             # 校验应用 ID 和名称给会创建应用的角色：基础管理（含 AIDEV、LessCode）和 APP_SPARK。
@@ -120,6 +122,7 @@ class ClientPermChecker:
             ClientAction.UPLOAD_SOURCE_PACKAGE: True,
             ClientAction.DEPLOY_APPLICATIONS: True,
             ClientAction.CREATE_APP_SPARK_APP: True,
+            ClientAction.MANAGE_STANDALONE_SERVICES: True,
             # AppSpark 打包应用时需要知道可调用的网关接口，并为其申请权限。
             ClientAction.MANAGE_CLOUD_API: True,
             ClientAction.VALIDATE_APP_BASIC_INFO: True,

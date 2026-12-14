@@ -37,13 +37,8 @@ import (
 	"bk.tencent.com/paas-app-operator/pkg/kubeutil"
 )
 
-const (
-	// HookExecuteTimeoutThreshold Hook执行超时时间阈值
-	HookExecuteTimeoutThreshold = time.Minute * 15
-
-	// HookExecuteFailedTimeoutThreshold 失败 Hook 的超时时间阈值
-	HookExecuteFailedTimeoutThreshold = time.Minute * 2
-)
+// HookExecuteFailedTimeoutThreshold 失败 Hook 的超时时间阈值
+const HookExecuteFailedTimeoutThreshold = time.Minute * 2
 
 var (
 	// ErrHookPodExists 用于指定 Hook 的 Pod 已经存在

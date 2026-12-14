@@ -49,21 +49,6 @@ class ProcessSpecPlanManageViewSet(PaginationMixin, ListModelMixin, GenericViewS
     filter_backends = [SearchFilter]
     queryset = ProcessSpecPlan.objects.all()
 
-    def _list_data(self):
-        queryset = self.filter_queryset(self.get_queryset())
-        page = self.paginate_queryset(queryset)
-        serializer = self.get_serializer(page or queryset, many=True)
-        return serializer.data
-
-    def get_context_data(self, request):
-        self.paginator.default_limit = 10
-        return Response(
-            data={
-                "process_spec_plan_list": self._list_data(),
-                "pagination": self.get_pagination_context(self.request),
-            }
-        )
-
     def create(self, request, **kwargs):
         """创建 ProcessSpecPlan"""
         slz = ProcessSpecPlanSLZ(data=request.data)

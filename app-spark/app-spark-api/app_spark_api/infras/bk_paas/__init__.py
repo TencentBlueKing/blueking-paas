@@ -16,7 +16,8 @@
 
 """蓝鲸开发者中心：应用态系统 API 客户端和前端页面链接。"""
 
-from app_spark_api.infras.bk_paas.client import BKAPI_AUTHORIZATION_HEADER, BkPaaSClient, build_gateway_base_url
+from app_spark_api.infras.bk_apigw import BK_TENANT_ID_HEADER, BKAPI_AUTHORIZATION_HEADER
+from app_spark_api.infras.bk_paas.client import BkPaaSClient, build_gateway_base_url
 from app_spark_api.infras.bk_paas.console import ConsoleLinks, build_console_links, build_deployment_detail_url
 from app_spark_api.infras.bk_paas.entities import (
     ARCHIVE_ALREADY_IN_PROGRESS_CODE,
@@ -43,6 +44,7 @@ __all__ = [
     "ARCHIVE_ALREADY_IN_PROGRESS_CODE",
     "ARCHIVE_ENV_NOT_DEPLOYED_CODE",
     "BKAPI_AUTHORIZATION_HEADER",
+    "BK_TENANT_ID_HEADER",
     "UNIQUE_APP_FIELD_CODE",
     "AppBasicInfoValidation",
     "AppFieldError",

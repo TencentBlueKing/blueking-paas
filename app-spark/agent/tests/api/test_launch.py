@@ -37,15 +37,61 @@ from app_spark_agent.tools import MAX_LAUNCHES_PER_RUN, LaunchToolResult
 from tests.api.support import ApiFactory, drain_channel, run_turn
 from tests.support.fake_models import named_tool_model
 
-MINIMAL_DJANGO_WSGI_APP = """
-import json
+MINIMAL_DJANGO_MANAGE = """
+import os
+import sys
+
+
+def main() -> None:
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+    from django.core.management import execute_from_command_line
+
+    execute_from_command_line(sys.argv)
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+MINIMAL_DJANGO_SETTINGS = """
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+SECRET_KEY = "test-only"
+DEBUG = True
+ALLOWED_HOSTS = ["*"]
+ROOT_URLCONF = "config.urls"
+WSGI_APPLICATION = "config.wsgi.application"
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": BASE_DIR / "db.sqlite3",
+    }
+}
+"""
+
+MINIMAL_DJANGO_URLS = """
 import os
 
+from django.http import JsonResponse
+from django.urls import path
 
-def application(environ, start_response):
-    body = json.dumps({"port": os.environ["APP_SPARK_AGENT_APP_PORT"]}).encode()
-    start_response("200 OK", [("Content-Type", "application/json"), ("Content-Length", str(len(body)))])
-    return [body]
+
+def root(request):
+    return JsonResponse({"port": os.environ["APP_SPARK_AGENT_APP_PORT"]})
+
+
+urlpatterns = [path("", root)]
+"""
+
+MINIMAL_DJANGO_WSGI = """
+import os
+
+from django.core.wsgi import get_wsgi_application
+
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+
+application = get_wsgi_application()
 """
 
 MINIMAL_FASTAPI_APP = """
@@ -77,11 +123,15 @@ def workspace_of(client: TestClient) -> Path:
 
 
 def write_minimal_app(workspace: Path) -> None:
-    (workspace / "manage.py").write_text("# stub migrate entrypoint for unit tests\n")
+    """Write a one-view Django project the launcher can migrate and serve."""
+
     config = workspace / "config"
     config.mkdir(exist_ok=True)
+    (workspace / "manage.py").write_text(MINIMAL_DJANGO_MANAGE)
     (config / "__init__.py").write_text("")
-    (config / "wsgi.py").write_text(MINIMAL_DJANGO_WSGI_APP)
+    (config / "settings.py").write_text(MINIMAL_DJANGO_SETTINGS)
+    (config / "urls.py").write_text(MINIMAL_DJANGO_URLS)
+    (config / "wsgi.py").write_text(MINIMAL_DJANGO_WSGI)
 
 
 def launched_records(client: TestClient) -> list[dict[str, Any]]:
@@ -126,8 +176,9 @@ def project_environment_without_uv(monkeypatch: pytest.MonkeyPatch) -> None:
     """Stand in for the project check and uv sync before each launch, keeping the real spawn.
 
     A real sync needs the package index or a warm uv cache, neither of which a unit test can
-    count on. The test interpreter already has fastapi and uvicorn, so the project's interpreter
-    hands over to it. The real uv path is covered by tests/test_project_env.py and the images.
+    count on. The test interpreter already has django, gunicorn, fastapi, and uvicorn, so the
+    project's interpreter hands over to it. The real uv path is covered by tests/test_project_env.py
+    and the images.
     """
 
     async def use_test_interpreter(workspace: Path, _log_path: Path) -> None:

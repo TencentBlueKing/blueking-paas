@@ -464,7 +464,7 @@ export default {
           const item = JSON.parse(event.data);
           let content = '';
 
-          if (item.name === this.$t('检测部署结果') && item.status === 'pending') {
+          if (item.name === '检测部署结果' && item.status === 'pending') {
             this.appearDeployState.push('release');
             // 更新日志输出流到 releaseLogs
             this.isDeployReady = false;
@@ -485,7 +485,7 @@ export default {
             content = this.computedDeployTime(item.start_time, item.complete_time);
           }
 
-          if (item.status === 'successful' && item.name === this.$t('检测部署结果')) {
+          if (item.status === 'successful' && item.name === '检测部署结果') {
             this.serverProcessEvent && this.serverProcessEvent.close(); // 关闭进程的watch事件流
           }
           this.$nextTick(() => {

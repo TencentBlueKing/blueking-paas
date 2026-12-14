@@ -27,6 +27,7 @@ from typing import Any, Self
 import httpx2
 from django.conf import settings
 
+from app_spark_api.infras.bk_apigw import BKAPI_AUTHORIZATION_HEADER
 from app_spark_api.infras.bk_paas.entities import (
     AppBasicInfoValidation,
     ArchiveOperation,
@@ -42,8 +43,6 @@ from app_spark_api.infras.bk_paas.exceptions import (
     BkPaaSUnavailableError,
 )
 
-# 蓝鲸网关公共鉴权头，值是 JSON 字符串。
-BKAPI_AUTHORIZATION_HEADER = "X-Bkapi-Authorization"
 # 单次请求的超时秒数。最慢的是上传源码包：开发者中心要先把包下载下来，它对 20MB 以内的包承诺 30 秒内返回。
 DEFAULT_TIMEOUT_SECONDS = 60.0
 

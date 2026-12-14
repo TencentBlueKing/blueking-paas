@@ -142,4 +142,11 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
         except SandboxError:
             logger.exception("Failed to delete agent sandbox %s via sys api", sandbox.uuid)
             raise error_codes.AGENT_SANDBOX_DELETE_FAILED
+        # 本接口可删除任意应用的沙箱, 成功时记录删除对象与调用方
+        logger.info(
+            "Agent sandbox %s of app %s deleted via sys api, caller: %s",
+            sandbox.uuid,
+            sandbox.application.code,
+            getattr(request, "sysapi_client", None) and request.sysapi_client.name,
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)

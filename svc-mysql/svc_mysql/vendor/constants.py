@@ -23,7 +23,7 @@ class MySQLAuthTypeEnum(IntEnum):
     REVOKE = 2
 
 
-CREATE_USER_FMT = "create user `{db_user}`@`{auth_ip}` identified by '{db_password}';"
+CREATE_USER_FMT = "create user %s@%s identified by %s;"
 
 GRANT_SQL_FMT = "grant {privileges} on `{db_name}`.* to `{db_user}`@`{auth_ip}`;"
 

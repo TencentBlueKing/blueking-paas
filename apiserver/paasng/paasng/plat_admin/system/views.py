@@ -40,7 +40,6 @@ from paasng.plat_admin.system.applications import (
     query_uni_apps_by_username,
 )
 from paasng.plat_admin.system.serializers import (
-    AddonCredentialsSLZ,
     AddonSpecsSLZ,
     ClusterNamespaceSLZ,
     ContactInfoSLZ,
@@ -160,23 +159,6 @@ class SysUniApplicationViewSet(viewsets.ViewSet):
 
 class SysAddonsAPIViewSet(viewsets.ViewSet):
     """System api for managing Application Addons"""
-
-    @swagger_auto_schema(tags=["SYSTEMAPI"])
-    @site_perm_required(SiteAction.SYSAPI_READ_SERVICES)
-    def query_credentials(self, request, code, module_name, environment, service_name):
-        """查询增强服务的 credentials 信息"""
-        application = get_object_or_404(Application, code=code)
-        engine_app = application.get_engine_app(environment, module_name=module_name)
-        try:
-            svc = mixed_service_mgr.find_by_name(name=service_name, region=application.region)
-        except ServiceObjNotFound:
-            logger.info("service named '%s' not found", service_name)
-            raise Http404(f"service named '{service_name}' not found")
-
-        credentials = mixed_service_mgr.get_env_vars(engine_app=engine_app, service=svc)
-        if not credentials:
-            raise error_codes.CANNOT_READ_INSTANCE_INFO.f(_("无法获取到有效的配置信息."))
-        return Response(data=AddonCredentialsSLZ({"credentials": credentials}).data)
 
     # 下一个大版本移除该接口
     @swagger_auto_schema(tags=["SYSTEMAPI"], request_body=AddonSpecsSLZ, deprecated=True)

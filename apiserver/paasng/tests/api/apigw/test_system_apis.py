@@ -27,7 +27,6 @@ from django_dynamic_fixture import G
 
 from paas_wl.infras.cluster.models import Cluster
 from paasng.accessories.servicehub.constants import Category
-from paasng.accessories.servicehub.manager import ServiceObjNotFound
 from paasng.accessories.servicehub.models import ServiceEngineAppAttachment
 from paasng.accessories.services.models import Plan, Service, ServiceCategory
 from paasng.plat_admin.system.applications import (
@@ -249,21 +248,6 @@ class TestSysAddonsAPIViewSet:
             config=json.dumps({"specifications": {"instance_type": "ha"}}),
         )
         return svc
-
-    def test_query_credentials(self, bk_app, bk_module, service_name, mixed_service_mgr, sys_api_client):
-        url = f"/sys/api/bkapps/applications/{bk_app.code}/modules/{bk_module.name}/envs/stag/addons/{service_name}/"
-        mixed_service_mgr.get_env_vars.return_value = {"FOO": "BAR"}
-        response = sys_api_client.get(url)
-
-        assert response.status_code == 200
-        assert response.json() == {"credentials": {"FOO": "BAR"}}
-
-    def test_query_credentials_404(self, bk_app, bk_module, service_name, mixed_service_mgr, sys_api_client):
-        url = f"/sys/api/bkapps/applications/{bk_app.code}/modules/{bk_module.name}/envs/stag/addons/{service_name}/"
-        mixed_service_mgr.find_by_name.side_effect = ServiceObjNotFound
-
-        response = sys_api_client.get(url)
-        assert response.status_code == 404
 
     @pytest.mark.parametrize(
         ("specs", "expected_code"),

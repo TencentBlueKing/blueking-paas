@@ -60,7 +60,7 @@ urlpatterns = [
     ),
     re_path(
         make_app_pattern(suffix=r"/addons/(?P<service_name>[^/]+)/$", prefix="sys/api/bkapps/applications/"),
-        SysAddonsAPIViewSet.as_view({"get": "query_credentials", "post": "provision_service"}),
+        SysAddonsAPIViewSet.as_view({"post": "provision_service"}),
         name="sys.api.applications.addons",
     ),
     re_path(

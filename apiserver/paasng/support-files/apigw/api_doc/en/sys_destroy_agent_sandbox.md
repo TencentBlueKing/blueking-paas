@@ -19,7 +19,7 @@ None.
 ### Request Example
 
 ```
-curl -X DELETE -H 'x-bkapi-authorization: {"bk_app_code": "bkaidev", "bk_app_secret": "***"}' --insecure https://bkapi.example.com/api/bkpaas3/stag/system/agent_sandbox/sandboxes/1a2b3c4d5e6f4a1b8c9d0e1f2a3b4c5d/
+curl -X DELETE -H 'x-bkapi-authorization: {"bk_app_code": "bkaidev", "bk_app_secret": "***"}' --insecure https://bkapi.example.com/api/bkpaas3/stag/system/agent_sandbox/sandboxes/1a2b3c4d5e6f4a1b8c9d0e1f2a3b4c5d
 ```
 
 ### Response Example

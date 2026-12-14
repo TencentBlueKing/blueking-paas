@@ -18,11 +18,13 @@
 """开发者中心页面以登录态调用的 Agent Sandbox 端点。"""
 
 import uuid
+from datetime import timedelta
 from typing import Iterator
 from unittest import mock
 
 import pytest
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -90,16 +92,28 @@ class TestWebConsole:
         running_sandbox: Sandbox,
         mock_open_webconsole: mock.MagicMock,
     ):
-        resp = api_client.get(_webconsole_url(bk_app, running_sandbox.uuid))
+        last_active_at = timezone.now() - timedelta(hours=1)
+        running_sandbox.last_active_at = last_active_at
+        running_sandbox.save(update_fields=["last_active_at"])
+
+        resp = api_client.post(_webconsole_url(bk_app, running_sandbox.uuid))
 
         assert resp.status_code == status.HTTP_200_OK
         assert resp.json() == {"session_id": "s-1", "web_console_url": "https://bcs.example.com/s-1"}
         assert mock_open_webconsole.call_args.kwargs["operator"] == bk_user.username
         running_sandbox.refresh_from_db()
-        assert running_sandbox.last_active_at is not None
+        assert running_sandbox.last_active_at == last_active_at
+
+    def test_get_not_allowed(
+        self, api_client: APIClient, bk_app: Application, running_sandbox: Sandbox, mock_open_webconsole
+    ):
+        resp = api_client.get(_webconsole_url(bk_app, running_sandbox.uuid))
+
+        assert resp.status_code == status.HTTP_405_METHOD_NOT_ALLOWED
+        mock_open_webconsole.assert_not_called()
 
     def test_not_running(self, api_client: APIClient, bk_app: Application, sandbox_obj: Sandbox):
-        resp = api_client.get(_webconsole_url(bk_app, sandbox_obj.uuid))
+        resp = api_client.post(_webconsole_url(bk_app, sandbox_obj.uuid))
 
         assert resp.status_code == status.HTTP_409_CONFLICT
         assert resp.json()["code"] == "AGENT_SANDBOX_NOT_RUNNING"
@@ -113,7 +127,7 @@ class TestWebConsole:
     ):
         mock_open_webconsole.side_effect = SandboxWebConsoleError("internal info", detail="no permission")
 
-        resp = api_client.get(_webconsole_url(bk_app, running_sandbox.uuid))
+        resp = api_client.post(_webconsole_url(bk_app, running_sandbox.uuid))
 
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
         body = resp.json()
@@ -122,7 +136,7 @@ class TestWebConsole:
         assert "internal info" not in body["detail"]
 
     def test_sandbox_of_other_app(self, api_client: APIClient, bk_app: Application, mock_open_webconsole):
-        resp = api_client.get(_webconsole_url(bk_app, uuid.uuid4()))
+        resp = api_client.post(_webconsole_url(bk_app, uuid.uuid4()))
 
         assert resp.status_code == status.HTTP_404_NOT_FOUND
         mock_open_webconsole.assert_not_called()
@@ -130,7 +144,7 @@ class TestWebConsole:
     def test_outsider_forbidden(
         self, outsider_client: APIClient, bk_app: Application, running_sandbox: Sandbox, mock_open_webconsole
     ):
-        resp = outsider_client.get(_webconsole_url(bk_app, running_sandbox.uuid))
+        resp = outsider_client.post(_webconsole_url(bk_app, running_sandbox.uuid))
 
         assert resp.status_code == status.HTTP_403_FORBIDDEN
         mock_open_webconsole.assert_not_called()

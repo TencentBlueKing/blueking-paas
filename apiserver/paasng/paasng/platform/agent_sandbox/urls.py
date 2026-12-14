@@ -132,7 +132,7 @@ urlpatterns += [
     ),
     path(
         "api/bkapps/applications/<slug:code>/agent_sandbox/sandboxes/<uuid:sandbox_id>/webconsole/",
-        AgentSandboxConsoleViewSet.as_view({"get": "webconsole"}),
+        AgentSandboxConsoleViewSet.as_view({"post": "webconsole"}),
         name="agent_sandbox.console.sandboxes.webconsole",
     ),
 ]

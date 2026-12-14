@@ -478,15 +478,9 @@ class AgentSandboxConsoleViewSet(AgentSandboxViewSet):
 
     @swagger_auto_schema(tags=["agent_sandbox"], responses={status.HTTP_200_OK: SandboxWebConsoleOutputSLZ()})
     def webconsole(self, request, code, sandbox_id):
-        """获取进入沙箱的 WebConsole 链接，仅运行中的沙箱可用。"""
+        """创建进入沙箱的 WebConsole 会话并返回链接，仅运行中的沙箱可用。"""
         application = self.get_application()
         sandbox = get_object_or_404(Sandbox, uuid=sandbox_id, application=application, deleted_at__isnull=True)
-        # WebConsole 内的操作不经过 apiserver, 打开时记一次活跃, 避免刚进入就被闲置回收
-        try:
-            sandbox.touch_active()
-        except Exception:  # noqa: BLE001
-            logger.warning("failed to touch sandbox %s last_active_at", sandbox.uuid, exc_info=True)
-
         try:
             session = open_sandbox_webconsole(sandbox, operator=request.user.username)
         except SandboxNotRunning:

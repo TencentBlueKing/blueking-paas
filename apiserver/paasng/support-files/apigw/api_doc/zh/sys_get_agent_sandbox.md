@@ -38,9 +38,9 @@ Status: OK
     "memory": "2.00",
     "workload_type": "default",
     "status": "running",
-    "created": "2026-12-14 12:00:00 +0800",
-    "expired_at": "2026-12-14 12:30:00 +0800",
-    "last_active_at": "2026-12-14 12:10:00 +0800",
+    "created": "2026-12-14 12:00:00",
+    "expired_at": "2026-12-14 12:30:00",
+    "last_active_at": "2026-12-14 12:10:00",
     "idle_timeout_seconds": null
 }
 ```

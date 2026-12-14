@@ -15,22 +15,27 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
+from unittest import mock
+
 import pytest
 from django.utils import timezone
 from rest_framework import status
 
-from paasng.platform.agent_sandbox.constants import SandboxStatus
+from paasng.platform.agent_sandbox.constants import SandboxDeleteSource, SandboxStatus
+from paasng.platform.agent_sandbox.exceptions import SandboxError
 from paasng.platform.agent_sandbox.models import Sandbox
 from paasng.platform.applications.models import Application
 
 pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
+
+NON_AIDEV_CLIENTS = ["sys_api_client", "sys_lesscode_api_client"]
 
 
 def _list_url(app_code: str) -> str:
     return f"/sys/api/agent_sandbox/applications/{app_code}/sandboxes/"
 
 
-def _retrieve_url(sandbox_id: str) -> str:
+def _base_url(sandbox_id: str) -> str:
     return f"/sys/api/agent_sandbox/sandboxes/{sandbox_id}"
 
 
@@ -88,7 +93,7 @@ class TestSysRetrieveAgentSandbox:
         """AIDEV 可以查询 AI Agent 应用下未删除的沙箱详情"""
         sandbox = _new_sandbox(ai_agent_app, "retrieve-running", SandboxStatus.RUNNING.value)
 
-        resp = sys_aidev_api_client.get(_retrieve_url(sandbox.uuid.hex))
+        resp = sys_aidev_api_client.get(_base_url(sandbox.uuid.hex))
 
         assert resp.status_code == status.HTTP_200_OK, resp.json()
         data = resp.json()
@@ -101,14 +106,14 @@ class TestSysRetrieveAgentSandbox:
         sandbox = _new_sandbox(ai_agent_app, "retrieve-deleted", SandboxStatus.DELETED.value)
         assert sandbox.deleted_at is not None
 
-        resp = sys_aidev_api_client.get(_retrieve_url(sandbox.uuid.hex))
+        resp = sys_aidev_api_client.get(_base_url(sandbox.uuid.hex))
 
         assert resp.status_code == status.HTTP_200_OK, resp.json()
         assert resp.json()["status"] == SandboxStatus.DELETED.value
 
     def test_retrieve_not_found(self, sys_aidev_api_client, ai_agent_app: Application):
         """不存在的沙箱 UUID 返回 404"""
-        resp = sys_aidev_api_client.get(_retrieve_url("00000000000000000000000000000000"))
+        resp = sys_aidev_api_client.get(_base_url("00000000000000000000000000000000"))
 
         assert resp.status_code == status.HTTP_404_NOT_FOUND
 
@@ -119,7 +124,7 @@ class TestSysRetrieveAgentSandbox:
         expired_before = sandbox.expired_at
         assert last_active_before is not None
 
-        resp = sys_aidev_api_client.get(_retrieve_url(sandbox.uuid.hex))
+        resp = sys_aidev_api_client.get(_base_url(sandbox.uuid.hex))
 
         assert resp.status_code == status.HTTP_200_OK, resp.json()
 
@@ -132,7 +137,7 @@ class TestSysRetrieveAgentSandbox:
         assert bk_app.is_ai_agent_app is False
         sandbox = _new_sandbox(bk_app, "retrieve-denied", SandboxStatus.RUNNING.value)
 
-        resp = sys_aidev_api_client.get(_retrieve_url(sandbox.uuid.hex))
+        resp = sys_aidev_api_client.get(_base_url(sandbox.uuid.hex))
 
         assert resp.status_code == status.HTTP_403_FORBIDDEN
         assert resp.json()["code"] == "AI_AGENT_APP_REQUIRED"
@@ -141,7 +146,72 @@ class TestSysRetrieveAgentSandbox:
         """BASIC_MAINTAINER 不能调用仅 AIDEV 可用的接口"""
         sandbox = _new_sandbox(ai_agent_app, "retrieve-perm", SandboxStatus.RUNNING.value)
 
-        resp = sys_api_client.get(_retrieve_url(sandbox.uuid.hex))
+        resp = sys_api_client.get(_base_url(sandbox.uuid.hex))
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"
+
+
+class TestSysDestroyAgentSandbox:
+    """应用态删除沙箱接口测试"""
+
+    def _destroy(self, client, sandbox: Sandbox):
+        """请求删除接口并 mock 底层删除, 返回响应与 delete_sandbox 的 mock"""
+        with mock.patch("paasng.platform.agent_sandbox.views.sys_api.delete_sandbox") as mock_delete:
+            resp = client.delete(_base_url(sandbox.uuid.hex))
+        return resp, mock_delete
+
+    def test_destroy_success(self, sys_aidev_api_client, ai_agent_app: Application):
+        """AIDEV 可以删除未删除的沙箱, delete_source 记为 AIDEV"""
+        sandbox = _new_sandbox(ai_agent_app, "to-destroy", SandboxStatus.RUNNING.value)
+
+        resp, mock_delete = self._destroy(sys_aidev_api_client, sandbox)
+
+        assert resp.status_code == status.HTTP_204_NO_CONTENT
+        mock_delete.assert_called_once_with(sandbox, delete_source=SandboxDeleteSource.AIDEV)
+
+    def test_destroy_sandbox_of_any_app(self, sys_aidev_api_client, bk_app: Application):
+        """应用态接口可删除任意应用下的沙箱"""
+        assert bk_app.is_ai_agent_app is False
+        sandbox = _new_sandbox(bk_app, "any-app-sbx", SandboxStatus.RUNNING.value)
+
+        resp, mock_delete = self._destroy(sys_aidev_api_client, sandbox)
+
+        assert resp.status_code == status.HTTP_204_NO_CONTENT
+        mock_delete.assert_called_once_with(sandbox, delete_source=SandboxDeleteSource.AIDEV)
+
+    def test_destroy_already_deleted_or_not_found(self, sys_aidev_api_client, ai_agent_app: Application):
+        """已软删除的沙箱与不存在的 UUID 都返回 404"""
+        sandbox = _new_sandbox(ai_agent_app, "already-deleted", SandboxStatus.DELETED.value)
+
+        resp = sys_aidev_api_client.delete(_base_url(sandbox.uuid.hex))
+        assert resp.status_code == status.HTTP_404_NOT_FOUND
+
+        resp = sys_aidev_api_client.delete(_base_url("00000000000000000000000000000000"))
+        assert resp.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_destroy_failed(self, sys_aidev_api_client, ai_agent_app: Application):
+        """底层删除失败时返回统一的删除失败错误码"""
+        sandbox = _new_sandbox(ai_agent_app, "destroy-fail", SandboxStatus.RUNNING.value)
+
+        with mock.patch(
+            "paasng.platform.agent_sandbox.views.sys_api.delete_sandbox",
+            side_effect=SandboxError("failed to delete sandbox"),
+        ):
+            resp = sys_aidev_api_client.delete(_base_url(sandbox.uuid.hex))
+
+        assert resp.status_code == status.HTTP_400_BAD_REQUEST
+        assert resp.json()["code"] == "AGENT_SANDBOX_DELETE_FAILED"
+
+    @pytest.mark.parametrize("client_fixture", NON_AIDEV_CLIENTS)
+    def test_non_aidev_client_denied(
+        self, client_fixture: str, request: pytest.FixtureRequest, ai_agent_app: Application
+    ):
+        """非 AIDEV 调用方 (含 BASIC_MAINTAINER / LESSCODE) 返回 403"""
+        client = request.getfixturevalue(client_fixture)
+        sandbox = _new_sandbox(ai_agent_app, "perm-denied", SandboxStatus.RUNNING.value)
+
+        resp = client.delete(_base_url(sandbox.uuid.hex))
 
         assert resp.status_code == status.HTTP_403_FORBIDDEN
         assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"

@@ -136,16 +136,10 @@ urlpatterns += [
         SysAgentSandboxViewSet.as_view({"get": "list"}),
         name="sys.api.agent_sandbox.sandboxes",
     ),
-    # 按 UUID 查询单个沙箱详情
+    # 按 UUID 查询/删除 单个沙箱详情
     path(
         "sys/api/agent_sandbox/sandboxes/<str:sandbox_id>",
-        SysAgentSandboxViewSet.as_view({"get": "retrieve"}),
-        name="sys.api.agent_sandbox.sandboxes.retrieve",
-    ),
-    # 删除任意应用下的沙箱
-    path(
-        "sys/api/agent_sandbox/sandboxes/<str:sandbox_id>",
-        SysAgentSandboxViewSet.as_view({"delete": "destroy"}),
+        SysAgentSandboxViewSet.as_view({"get": "retrieve", "delete": "destroy"}),
         name="sys.api.agent_sandbox.sandboxes.destroy",
     ),
     # 镜像构建 API

@@ -101,7 +101,7 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
         responses={status.HTTP_200_OK: SandboxCreateOutputSLZ(many=True)},
     )
     def list(self, request, code):
-        """应用态查询应用下的 Agent Sandbox 列表及状态, 仅 AIDEV 可调用.
+        """应用态查询应用下的 Agent Sandbox 列表及状态, 仅 AIDEV 可调用, 仅允许查询 AI Agent 应用.
 
         筛选条件与用户态列表接口一致, 未指定 `status` 时默认排除已软删除的沙箱.
         """

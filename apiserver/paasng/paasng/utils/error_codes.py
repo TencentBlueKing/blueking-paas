@@ -281,6 +281,8 @@ class ErrorCodes:
     AGENT_SANDBOX_RESOURCE_LIMIT_EXCEEDED = ErrorCode(
         _("申请的 Agent 沙箱资源超出应用上限（CPU {cpu} 核，内存 {memory} GB）"), status_code=400
     )
+    AGENT_SANDBOX_NOT_RUNNING = ErrorCode(_("Agent 沙箱未在运行中"), status_code=409)
+    AGENT_SANDBOX_WEB_CONSOLE_FAILED = ErrorCode(_("创建 Agent 沙箱 WebConsole 会话失败"))
 
     # Agent sandbox volume file (persistence)
     AGENT_SANDBOX_FILE_NOT_FOUND = ErrorCode(_("Agent 沙箱文件不存在"), status_code=404)

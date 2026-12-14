@@ -25,6 +25,7 @@ from decimal import Decimal
 from django.conf import settings
 from django.db.models import QuerySet
 from django.utils import timezone
+from django.utils.translation import gettext as _
 from kubernetes.client.exceptions import ApiException
 from kubernetes.dynamic.exceptions import ResourceNotFoundError
 
@@ -33,6 +34,7 @@ from paas_wl.bk_app.agent_sandbox.constants import (
     DAEMON_BIND_PORT,
     PRE_START_TIMEOUT_SECONDS,
     ROUTE_READY_MARGIN_SECONDS,
+    SANDBOX_MAIN_CONTAINER_NAME,
     WORKLOAD_START_MARGIN_SECONDS,
 )
 from paas_wl.bk_app.agent_sandbox.exceptions import KresAgentSandboxError
@@ -44,7 +46,9 @@ from paas_wl.bk_app.agent_sandbox.kres_entities import (
     agent_sandbox_svc_kmodel,
 )
 from paas_wl.bk_app.deploy.app_res.controllers import NamespacesHandler
+from paas_wl.infras.cluster.models import Cluster
 from paas_wl.infras.resources.base import kres
+from paas_wl.infras.resources.base.bcs.client import bcs_client_cls
 from paas_wl.infras.resources.kube_res.exceptions import AppEntityNotFound
 from paasng.misc.metrics import (
     AGENT_SANDBOX_CREATE_DURATION_HISTOGRAM,
@@ -64,7 +68,7 @@ from paasng.platform.agent_sandbox.constants import (
     SandboxWorkloadType,
 )
 from paasng.platform.agent_sandbox.daemon_client import SandboxDaemonClient
-from paasng.platform.agent_sandbox.entities import CodeRunResult, ExecResult
+from paasng.platform.agent_sandbox.entities import CodeRunResult, ExecResult, WebConsoleSession
 from paasng.platform.agent_sandbox.exceptions import (
     SandboxActiveCountLimitExceeded,
     SandboxAlreadyExists,
@@ -77,7 +81,9 @@ from paasng.platform.agent_sandbox.exceptions import (
     SandboxImageValidateError,
     SandboxK8sResourceError,
     SandboxNoClusterError,
+    SandboxNotRunning,
     SandboxResourceLimitExceeded,
+    SandboxWebConsoleError,
     VolumeNotFound,
     VolumeNotMountable,
 )
@@ -409,6 +415,19 @@ def get_sandbox_client(sandbox_obj: Sandbox) -> "KubernetesSandbox":
     """
     mgr = AgentSandboxResManager(sandbox_obj.application, sandbox_obj.target)
     return mgr.get_from_db_record(sandbox_obj)
+
+
+def open_sandbox_webconsole(sandbox_obj: Sandbox, operator: str) -> WebConsoleSession:
+    """Create a web console session for a running sandbox.
+
+    :param sandbox_obj: The sandbox record.
+    :param operator: The username of who opens the console, recorded by BCS for auditing.
+    :raises SandboxNotRunning: The sandbox is not running.
+    :raises SandboxWebConsoleError: The cluster is not registered in BCS, or BCS fails to create the session.
+    """
+    if sandbox_obj.status != SandboxStatus.RUNNING.value:
+        raise SandboxNotRunning(f"sandbox {sandbox_obj.uuid} is not running, status: {sandbox_obj.status}")
+    return get_sandbox_client(sandbox_obj).create_webconsole(operator)
 
 
 class AgentSandboxResManager:
@@ -758,6 +777,64 @@ class KubernetesSandbox(SandboxProcess, SandboxFS):
             return resp.data.decode("utf-8", errors="replace")
         except ApiException as exc:
             raise SandboxError("failed to get sandbox logs") from KresAgentSandboxError(str(exc), exc)
+
+    def create_webconsole(self, operator: str, command: str = "sh") -> WebConsoleSession:
+        """Create a BCS web console session attached to the sandbox's main container.
+
+        :param operator: The username of who opens the console.
+        :param command: The command to run in the console. Defaults to ``sh`` because
+            custom snapshot images may not ship bash.
+        :raises SandboxWebConsoleError: The cluster is not registered in BCS, or BCS fails to create the session.
+        """
+        cluster_name = self.kres_app.target
+        try:
+            cluster = Cluster.objects.get(name=cluster_name)
+        except Cluster.DoesNotExist as exc:
+            raise SandboxWebConsoleError(f"cluster {cluster_name!r} not found") from exc
+        if not (settings.ENABLE_BCS and cluster.bcs_cluster_id and cluster.bcs_project_id):
+            raise SandboxWebConsoleError(
+                f"cluster {cluster_name!r} is not registered in BCS",
+                detail=_("沙箱所在集群未接入 BCS，暂不支持 WebConsole"),
+            )
+
+        try:
+            with self.kres_app.get_kube_api_client() as client:
+                pod_name = self._resolve_pod_name(client)
+        except ApiException as exc:
+            raise SandboxWebConsoleError("failed to resolve sandbox pod name") from KresAgentSandboxError(
+                str(exc), exc
+            )
+
+        try:
+            result = bcs_client_cls(self.kres_app.tenant_id).create_web_console_sessions(
+                json={
+                    "namespace": self.namespace,
+                    "pod_name": pod_name,
+                    "container_name": SANDBOX_MAIN_CONTAINER_NAME,
+                    "command": command,
+                    "operator": operator,
+                },
+                path_params={
+                    "cluster_id": cluster.bcs_cluster_id,
+                    "project_id_or_code": cluster.bcs_project_id,
+                    "version": "v4",
+                },
+            )
+        except Exception as exc:
+            raise SandboxWebConsoleError(f"failed to request BCS for Pod<{self.namespace}/{pod_name}>") from exc
+
+        if result.get("code") != 0:
+            raise SandboxWebConsoleError(
+                f"BCS returned code={result.get('code')} for Pod<{self.namespace}/{pod_name}>, "
+                f"message={result.get('message')}, request_id={result.get('request_id')}",
+                detail=result.get("message"),
+            )
+
+        data = result.get("data") or {}
+        session_id, web_console_url = data.get("session_id"), data.get("web_console_url")
+        if not session_id or not web_console_url:
+            raise SandboxWebConsoleError(f"BCS response missing session fields for Pod<{self.namespace}/{pod_name}>")
+        return WebConsoleSession(session_id=session_id, web_console_url=web_console_url)
 
     def _resolve_pod_name(self, client) -> str:
         """Resolve the Pod name backing this sandbox, within an open client context."""

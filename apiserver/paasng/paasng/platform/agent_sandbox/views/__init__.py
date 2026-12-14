@@ -22,6 +22,7 @@
 """
 
 from .api import (
+    AgentSandboxConsoleViewSet,
     AgentSandboxFSViewSet,
     AgentSandboxProcessViewSet,
     AgentSandboxViewSet,
@@ -31,6 +32,7 @@ from .api import (
 from .sys_api import SysAgentSandboxAPIPermissionViewSet, SysAgentSandboxViewSet
 
 __all__ = [
+    "AgentSandboxConsoleViewSet",
     "AgentSandboxFSViewSet",
     "AgentSandboxProcessViewSet",
     "AgentSandboxViewSet",

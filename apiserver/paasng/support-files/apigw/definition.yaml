@@ -12,9 +12,9 @@ apigateway:
 
 # 更新了 resource.yaml 后必须修改 title
 release:
-  version: 1.4.21
-  title: "Remove the unused get_addon_instance_info API."
-  comment: "Delete get_addon_instance_info. The API is no longer used."
+  version: 1.4.22
+  title: "Add sys_get_agent_sandbox for AIDEV."
+  comment: "Add a system API for AIDEV to retrieve a single Agent sandbox of an AI Agent application by UUID."
 
 stages:
   - name: "prod"
@@ -163,6 +163,7 @@ grant_permissions:
       - "build_sandbox_image"
       - "get_sandbox_image_by_build_id"
       - "grant_agent_sandbox_api_permissions"
+      - "sys_get_agent_sandbox"
   - bk_app_code: bk-app-spark
     grant_dimension: "resource"
     resource_names:

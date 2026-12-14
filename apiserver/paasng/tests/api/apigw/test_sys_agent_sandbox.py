@@ -30,6 +30,10 @@ def _list_url(app_code: str) -> str:
     return f"/sys/api/agent_sandbox/applications/{app_code}/sandboxes/"
 
 
+def _retrieve_url(sandbox_id: str) -> str:
+    return f"/sys/api/agent_sandbox/sandboxes/{sandbox_id}"
+
+
 def _new_sandbox(app: Application, name: str, status_val: str) -> Sandbox:
     sandbox = Sandbox.objects.new(application=app, name=name, snapshot="python:3.11-alpine", creator="test-user")
     sandbox.status = status_val
@@ -75,3 +79,69 @@ class TestSysListAgentSandboxes:
 
         assert resp.status_code == status.HTTP_403_FORBIDDEN
         assert resp.json()["code"] == "AI_AGENT_APP_REQUIRED"
+
+
+class TestSysRetrieveAgentSandbox:
+    """应用态查询单个沙箱接口测试"""
+
+    def test_retrieve_running_sandbox(self, sys_aidev_api_client, ai_agent_app: Application):
+        """AIDEV 可以查询 AI Agent 应用下未删除的沙箱详情"""
+        sandbox = _new_sandbox(ai_agent_app, "retrieve-running", SandboxStatus.RUNNING.value)
+
+        resp = sys_aidev_api_client.get(_retrieve_url(sandbox.uuid.hex))
+
+        assert resp.status_code == status.HTTP_200_OK, resp.json()
+        data = resp.json()
+        assert data["uuid"] == str(sandbox.uuid)
+        assert data["name"] == sandbox.name
+        assert data["status"] == SandboxStatus.RUNNING.value
+
+    def test_retrieve_soft_deleted_sandbox(self, sys_aidev_api_client, ai_agent_app: Application):
+        """已软删除的沙箱仍返回 200, status 为 deleted"""
+        sandbox = _new_sandbox(ai_agent_app, "retrieve-deleted", SandboxStatus.DELETED.value)
+        assert sandbox.deleted_at is not None
+
+        resp = sys_aidev_api_client.get(_retrieve_url(sandbox.uuid.hex))
+
+        assert resp.status_code == status.HTTP_200_OK, resp.json()
+        assert resp.json()["status"] == SandboxStatus.DELETED.value
+
+    def test_retrieve_not_found(self, sys_aidev_api_client, ai_agent_app: Application):
+        """不存在的沙箱 UUID 返回 404"""
+        resp = sys_aidev_api_client.get(_retrieve_url("00000000000000000000000000000000"))
+
+        assert resp.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_retrieve_does_not_touch_active(self, sys_aidev_api_client, ai_agent_app: Application):
+        """查询不刷新 last_active_at, 不延长闲置回收期限"""
+        sandbox = _new_sandbox(ai_agent_app, "retrieve-no-touch", SandboxStatus.RUNNING.value)
+        last_active_before = sandbox.last_active_at
+        expired_before = sandbox.expired_at
+        assert last_active_before is not None
+
+        resp = sys_aidev_api_client.get(_retrieve_url(sandbox.uuid.hex))
+
+        assert resp.status_code == status.HTTP_200_OK, resp.json()
+
+        sandbox.refresh_from_db()
+        assert sandbox.last_active_at == last_active_before
+        assert sandbox.expired_at == expired_before
+
+    def test_non_ai_agent_app_denied(self, sys_aidev_api_client, bk_app: Application):
+        """对非 AI Agent 应用的沙箱调用时返回 403"""
+        assert bk_app.is_ai_agent_app is False
+        sandbox = _new_sandbox(bk_app, "retrieve-denied", SandboxStatus.RUNNING.value)
+
+        resp = sys_aidev_api_client.get(_retrieve_url(sandbox.uuid.hex))
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.json()["code"] == "AI_AGENT_APP_REQUIRED"
+
+    def test_basic_maintainer_denied(self, sys_api_client, ai_agent_app: Application):
+        """BASIC_MAINTAINER 不能调用仅 AIDEV 可用的接口"""
+        sandbox = _new_sandbox(ai_agent_app, "retrieve-perm", SandboxStatus.RUNNING.value)
+
+        resp = sys_api_client.get(_retrieve_url(sandbox.uuid.hex))
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"

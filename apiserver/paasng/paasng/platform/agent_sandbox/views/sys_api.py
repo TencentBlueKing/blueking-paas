@@ -95,13 +95,7 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
     list 只允许查询 AI Agent 应用; destroy 凭 sandbox_id 删除任意应用下的沙箱
     """
 
-    permission_classes = [sysapi_client_perm_class(ClientAction.READ_AI_AGENT_APP)]
-
-    def get_permissions(self):
-        # 删除是破坏性动作, 单独用管理权限; 查询等其余动作沿用类级读权限
-        if self.action == "destroy":
-            return [sysapi_client_perm_class(ClientAction.MANAGE_AI_AGENT_SANDBOX)()]
-        return super().get_permissions()
+    permission_classes = [sysapi_client_perm_class(ClientAction.MANAGE_AI_AGENT_SANDBOX)]
 
     @swagger_auto_schema(
         tags=["agent_sandbox"],

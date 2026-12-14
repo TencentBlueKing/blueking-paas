@@ -1321,6 +1321,7 @@ export default {
       lessCodeFlag: true,
       serverEventErrorTimer: 0,
       serverEventEOFTimer: 0,
+      serverLogRetryTimer: 0,
     };
   },
   computed: {
@@ -1480,6 +1481,7 @@ export default {
     },
   },
   created() {
+    this.isDisposed = false;
     // dayjs日期中英文显示
     // 部署处于准备阶段的判断标识，用于获取准备阶段的日志
     this.isDeployReady = true;
@@ -1496,25 +1498,18 @@ export default {
     // eslint-disable-next-line
     this.ansiUp = new AU.default();
 
-    window.addEventListener('scroll', () => {
-      this.isScrollFixed = (this.isWatchDeploying
-          || this.isWatchOfflineing
-          || this.isDeploySuccess
-          || this.isDeployFail
-          || this.isDeployInterrupted
-          || this.isDeployInterrupting)
-        && window.pageYOffset >= 260;
-    });
-
-    window.addEventListener('resize', () => {
-      this.computedBoxFixed();
-    });
+    window.addEventListener('scroll', this.handleScroll);
+    window.addEventListener('resize', this.computedBoxFixed);
   },
   beforeDestroy() {
+    this.isDisposed = true;
+    window.removeEventListener('scroll', this.handleScroll);
+    window.removeEventListener('resize', this.computedBoxFixed);
+    clearTimeout(this.serverLogRetryTimer);
+    this.serverLogRetryTimer = 0;
     // 关闭连接，防止TCP过多(chrome一个域名最多6个)，导致后续请求pending
     this.serverLogEvent && this.serverLogEvent.close();
-    this.serverProcessEvent && this.serverProcessEvent.close();
-    window.onscroll = null;
+    this.closeServerPush();
     this.clearPrevDeployData();
   },
   methods: {
@@ -1541,7 +1536,6 @@ export default {
       this.branchSelection = '';
       this.appMarketPublished = false;
       this.handleClearDeploy();
-      clearTimeout(this.timer);
       clearInterval(this.offlineTimer);
     },
 
@@ -1572,6 +1566,16 @@ export default {
           message: e.detail || e.message || this.$t('接口异常'),
         });
       }
+    },
+
+    handleScroll() {
+      this.isScrollFixed = (this.isWatchDeploying
+          || this.isWatchOfflineing
+          || this.isDeploySuccess
+          || this.isDeployFail
+          || this.isDeployInterrupted
+          || this.isDeployInterrupting)
+        && window.pageYOffset >= 260;
     },
 
     computedBoxFixed() {
@@ -1964,6 +1968,9 @@ export default {
      * 监听部署进度，打印日志
      */
     watchDeployStatus(deployId) {
+      if (this.isDisposed) return;
+      clearTimeout(this.serverLogRetryTimer);
+      this.serverLogRetryTimer = 0;
       this.serverLogEvent = null;
       this.timelineComKey = +new Date();
       this.streamLogs = [];
@@ -2072,9 +2079,8 @@ export default {
             }
 
             this.reConnectTimes += 1;
-            // cancel debounced before we start new one
-            // this.timeoutDebounced.cancel()
-            setTimeout(() => {
+            clearTimeout(this.serverLogRetryTimer);
+            this.serverLogRetryTimer = setTimeout(() => {
               this.watchDeployStatus(deployId);
             }, 3000);
           }
@@ -2655,7 +2661,9 @@ export default {
 
     // 获取进程列表
     async getProcessList(releaseId, isLoading = false) {
-      this.closeServerPush();
+      if (this.isDisposed) return;
+      // 请求失败时仍需保留已排队的重连，刷新成功后再清理。
+      this.serverProcessEvent && this.serverProcessEvent.close();
       this.processLoading = isLoading;
       try {
         const res = await this.$store.dispatch('processes/getLastVersionProcesses', {
@@ -2664,6 +2672,8 @@ export default {
           env: this.environment,
           releaseId,
         });
+        if (this.isDisposed) return;
+        this.closeServerPush();
         this.formatProcesses(res);
         // 发起服务监听
         this.watchServerPush();
@@ -2675,7 +2685,9 @@ export default {
         //     message: '查询进程状态失败，请稍后再试。'
         // })
       } finally {
-        this.processLoading = false;
+        if (!this.isDisposed) {
+          this.processLoading = false;
+        }
         // if (!this.fetchProcessTimer && isLoop) {
         //     this.fetchProcessTimer = setInterval(() => {
         //         this.getProcessList(releaseId, isLoop)
@@ -2685,6 +2697,12 @@ export default {
     },
 
     closeServerPush() {
+      clearTimeout(this.serverEventErrorTimer);
+      clearTimeout(this.serverEventEOFTimer);
+      clearTimeout(this.timer);
+      this.serverEventErrorTimer = 0;
+      this.serverEventEOFTimer = 0;
+      this.timer = 0;
       // 把当前服务监听关闭
       if (this.serverProcessEvent) {
         this.serverProcessEvent.close();
@@ -2885,6 +2903,7 @@ export default {
     },
 
     watchServerPush() {
+      if (this.isDisposed) return;
       const url = `${BACKEND_URL}/api/bkapps/applications/${this.appCode}/modules/${this.curModuleId}/envs/${this.environment}/processes/watch/?rv_proc=${this.prevProcessVersion}&rv_inst=${this.prevInstanceVersion}&timeout_seconds=${this.serverTimeout}`;
       this.serverProcessEvent = new EventSource(url, {
         withCredentials: true,

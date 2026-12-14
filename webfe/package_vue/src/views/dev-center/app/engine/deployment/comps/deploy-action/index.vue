@@ -2904,6 +2904,7 @@ export default {
 
     watchServerPush() {
       if (this.isDisposed) return;
+      this.closeServerPush();
       const url = `${BACKEND_URL}/api/bkapps/applications/${this.appCode}/modules/${this.curModuleId}/envs/${this.environment}/processes/watch/?rv_proc=${this.prevProcessVersion}&rv_inst=${this.prevInstanceVersion}&timeout_seconds=${this.serverTimeout}`;
       this.serverProcessEvent = new EventSource(url, {
         withCredentials: true,

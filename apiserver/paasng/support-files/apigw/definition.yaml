@@ -13,9 +13,9 @@ apigateway:
 
 # 更新了 resource.yaml 后必须修改 title
 release:
-  version: 1.4.2
-  title: "Set as the official gateway, and add the get_service_instance_by_module API."
-  comment: "Set as the official gateway, and add the get_service_instance_by_module API."
+  version: 1.4.3
+  title: "Remove the unused get_addon_instance_info API."
+  comment: "Delete get_addon_instance_info. The API is no longer used."
 
 
 stage:

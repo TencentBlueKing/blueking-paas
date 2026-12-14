@@ -23,6 +23,7 @@
 from django.conf import settings
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status, viewsets
+from rest_framework.generics import get_object_or_404
 from rest_framework.response import Response
 
 from paasng.accessories.cloudapi_v2.apigateway.clients import ApiGatewayClient
@@ -30,13 +31,14 @@ from paasng.accessories.cloudapi_v2.apigateway.exceptions import ApiGatewayServi
 from paasng.infras.accounts.utils import ForceAllowAuthedApp
 from paasng.infras.sysapi_client.constants import ClientAction
 from paasng.infras.sysapi_client.roles import sysapi_client_perm_class
+from paasng.platform.agent_sandbox.models import Sandbox
 from paasng.platform.agent_sandbox.sandbox import list_sandboxes
 from paasng.platform.agent_sandbox.serializers import (
     GrantAgentSandboxPermissionSLZ,
     SandboxCreateOutputSLZ,
     SandboxListQuerySLZ,
 )
-from paasng.platform.applications.mixins import SysManagedAppInPathMixin
+from paasng.platform.applications.mixins import SysManagedAppInPathMixin, ensure_app_managed_by_client
 from paasng.platform.applications.tenant import get_tenant_id_for_app
 from paasng.utils.error_codes import error_codes
 
@@ -102,3 +104,14 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
 
         sandboxes = list_sandboxes(application, **slz.validated_data)
         return Response(SandboxCreateOutputSLZ(sandboxes, many=True).data)
+
+    @swagger_auto_schema(
+        tags=["agent_sandbox"],
+        operation_id="sys_get_agent_sandbox",
+        responses={status.HTTP_200_OK: SandboxCreateOutputSLZ()},
+    )
+    def retrieve(self, request, sandbox_id):
+        """应用态按 UUID 查询单个 Agent Sandbox 的状态, 仅 AIDEV 可调用"""
+        sandbox = get_object_or_404(Sandbox, uuid=sandbox_id)
+        ensure_app_managed_by_client(sandbox.application, self._get_client_role())
+        return Response(SandboxCreateOutputSLZ(sandbox).data)

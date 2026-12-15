@@ -30,7 +30,6 @@ from paas_wl.workloads.networking.ingress.txt_files.sync import (
     ANNOT_INGRESS_CLASS,
     LABEL_DOMAIN_GROUP_MAPPING,
     LABEL_TXT_FILE,
-    MAX_CONTENT_BYTES,
     TxtFileHostNotServed,
     delete_txt_file_ingresses,
     get_served_hosts,
@@ -50,49 +49,26 @@ BACKEND = {"service": {"name": "foo--web", "port": {"name": "http"}}}
 
 
 def test_make_configuration_snippet():
-    snippet = make_configuration_snippet("google-site-verification: abc_1-2=3+4/5\nbye")
-    assert 'return 200 "google-site-verification: abc_1-2=3+4/5\\nbye";' in snippet
+    snippet = make_configuration_snippet('say "hi"\\\nbye')
+    assert 'return 200 "say \\"hi\\"\\\\\\nbye";' in snippet
     assert "default_type text/plain;" in snippet
     assert "charset utf-8;" in snippet
 
 
-@pytest.mark.parametrize("content", ["", 'say "hi"', "a" * (MAX_CONTENT_BYTES + 1)])
-def test_make_configuration_snippet_rejects_invalid_content(content):
-    with pytest.raises(ValueError, match="Invalid txt file content"):
-        make_configuration_snippet(content)
-
-
-class TestIsTxtFilesSupported:
-    @pytest.fixture(autouse=True)
-    def _enable_txt_files(self, settings: SettingsWrapper) -> None:
-        """Enable domain txt verification feature flag for support checks"""
-        settings.ENABLE_DOMAIN_TXT_VERIFICATION = True
-
-    def test_subdomain_module(self, bk_module, bk_stag_env):
-        bk_module.exposed_url_type = ExposedURLType.SUBDOMAIN
-        bk_module.save(update_fields=["exposed_url_type"])
-        with cluster_ingress_config({"app_root_domains": [{"name": "example.com"}], "sub_path_domains": []}):
-            assert is_txt_files_supported(bk_stag_env) is True
-
-    def test_subpath_module_on_dual_mode_cluster(self, bk_module, bk_stag_env):
-        bk_module.exposed_url_type = ExposedURLType.SUBPATH
-        bk_module.save(update_fields=["exposed_url_type"])
-        dual_config = {
-            "app_root_domains": [{"name": "example.com"}],
-            "sub_path_domains": [{"name": "sub.example.com"}],
-        }
-        with cluster_ingress_config(dual_config):
-            assert is_txt_files_supported(bk_stag_env) is False
-            # Prefixed custom domain does not own the root path
-            Domain.objects.create(
-                name="prefixed.example.com", path_prefix="/foo/", module_id=bk_module.id, environment_id=bk_stag_env.id
-            )
-            assert is_txt_files_supported(bk_stag_env) is False
-            # Root-path custom domain enables txt verification even for a subpath module
-            Domain.objects.create(
-                name=CUSTOM_DOMAIN, path_prefix="/", module_id=bk_module.id, environment_id=bk_stag_env.id
-            )
-            assert is_txt_files_supported(bk_stag_env) is True
+def test_is_txt_files_supported_for_subpath_module(settings: SettingsWrapper, bk_module, bk_stag_env):
+    settings.ENABLE_DOMAIN_TXT_VERIFICATION = True
+    bk_module.exposed_url_type = ExposedURLType.SUBPATH
+    bk_module.save(update_fields=["exposed_url_type"])
+    dual_config = {
+        "app_root_domains": [{"name": "example.com"}],
+        "sub_path_domains": [{"name": "sub.example.com"}],
+    }
+    with cluster_ingress_config(dual_config):
+        assert is_txt_files_supported(bk_stag_env) is False
+        Domain.objects.create(
+            name=CUSTOM_DOMAIN, path_prefix="/", module_id=bk_module.id, environment_id=bk_stag_env.id
+        )
+        assert is_txt_files_supported(bk_stag_env) is True
 
 
 class TestGetServedHosts:

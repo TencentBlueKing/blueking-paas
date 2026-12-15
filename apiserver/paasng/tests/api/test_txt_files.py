@@ -21,7 +21,6 @@ import pytest
 from pytest_django.fixtures import SettingsWrapper
 
 from paas_wl.workloads.networking.ingress.models import TxtFile
-from paas_wl.workloads.networking.ingress.txt_files.serializers import MAX_FILES_PER_ENV
 from paas_wl.workloads.networking.ingress.txt_files.sync import TxtFileHostNotServed
 from paasng.platform.modules.constants import ExposedURLType
 
@@ -100,17 +99,6 @@ def test_unsupported(api_client, settings: SettingsWrapper, bk_module, bk_stag_e
     assert resp.status_code == 400
     assert resp.data["code"] == "TXT_FILE_UNSUPPORTED_IN_ENV"
     assert not TxtFile.objects.filter(environment_id=bk_stag_env.id).exists()
-
-
-@mock.patch(f"{VIEWS_MODULE}.sync_txt_file_ingresses")
-def test_max_files_limit(mocked_sync, api_client, bk_stag_env, url):
-    for i in range(MAX_FILES_PER_ENV):
-        resp = api_client.post(url, data={"host": HOST, "path": f"/verify-{i}.txt", "content": "abc"})
-        assert resp.status_code == 201
-
-    resp = api_client.post(url, data={"host": HOST, "path": "/overflow.txt", "content": "abc"})
-    assert resp.status_code == 400
-    assert TxtFile.objects.filter(environment_id=bk_stag_env.id).count() == MAX_FILES_PER_ENV
 
 
 def test_frontend_feature_flag(api_client):

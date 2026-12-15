@@ -23,16 +23,15 @@ from rest_framework.exceptions import ValidationError
 from paas_wl.infras.cluster.constants import ClusterAllocationPolicyType
 from paas_wl.infras.cluster.entities import IngressConfig
 from paas_wl.infras.cluster.models import Cluster
-from paasng.plat_admin.initialization.tenant_infras.initializer import instance_identity
 from paasng.plat_mgt.infras.clusters.serializers import ClusterUpdateInputSLZ
 from paasng.plat_mgt.infras.clusters.serializers.policies import AllocationPolicySLZ, AllocationPrecedencePolicySLZ
 from paasng.plat_mgt.infras.services.serializers.pre_created_instances import PreCreatedInstanceUpsertSLZ
 
 
 class TenantClusterSLZ(ClusterUpdateInputSLZ):
-    """集群配置，字段与平台管理端的集群表单保持一致
+    """集群配置，字段与平台管理端集群表单一致
 
-    context 需要提供 cur_tenant_id（集群所属租户）与 cur_cluster（未入库的同名集群对象）
+    context 需要提供 cur_tenant_id 与 cur_cluster（未入库的同名集群对象）。
     """
 
     container_log_dir = serializers.CharField(help_text="容器日志目录", default="/var/lib/docker/containers")
@@ -44,35 +43,8 @@ class TenantClusterSLZ(ClusterUpdateInputSLZ):
         return super().to_internal_value(data)
 
 
-def validate_clusters(tenant_id: str, clusters: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """逐个校验集群配置（每个集群的校验上下文不同，无法使用嵌套序列化器）"""
-    names = [c.get("name") for c in clusters]
-    if len(names) != len(set(names)):
-        raise ValidationError({"clusters": "集群名称不能重复"})
-
-    results = []
-    for idx, raw in enumerate(clusters):
-        name = raw.get("name", "")
-        cur_cluster = Cluster.objects.filter(name=name).first()
-        if cur_cluster and cur_cluster.tenant_id != tenant_id:
-            raise ValidationError(
-                {"clusters": f"集群 {name} 已属于租户 {cur_cluster.tenant_id}，如需共享请配置在 shared_clusters 中"}
-            )
-        # 已存在的集群初始化时会跳过，其当前状态可能已在管理端变更，不再按配置校验
-        if cur_cluster:
-            results.append({"name": name})
-            continue
-
-        cur_cluster = Cluster(name=name, tenant_id=tenant_id, ingress_config=IngressConfig())
-        slz = TenantClusterSLZ(data=raw, context={"cur_tenant_id": tenant_id, "cur_cluster": cur_cluster})
-        if not slz.is_valid():
-            raise ValidationError({"clusters": {idx: slz.errors}})
-        results.append(slz.validated_data)
-    return results
-
-
 class ClusterAllocationPolicySLZ(serializers.Serializer):
-    """集群分配策略，集群是否存在由初始化流程统一校验（可能引用本次新建的集群）"""
+    """集群分配策略（引用集群的可用性在 preflight 阶段校验，因为可能引用本次新建的集群）"""
 
     type = serializers.ChoiceField(help_text="分配策略类型", choices=ClusterAllocationPolicyType.get_choices())
     allocation_policy = AllocationPolicySLZ(help_text="统一分配配置", required=False)
@@ -109,17 +81,6 @@ class PlanSLZ(serializers.Serializer):
     config = serializers.DictField(help_text="方案配置", required=False)
     properties = serializers.DictField(help_text="方案属性", required=False)
     pre_created_instances = PreCreatedInstanceSLZ(help_text="资源池实例，仅资源池类服务可用", many=True, default=list)
-
-    def validate_pre_created_instances(self, instances: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        # 同一实例出现多次时合并为一条，数量累加
-        merged: dict[str, dict[str, Any]] = {}
-        for ins in instances:
-            identity = instance_identity(ins["credentials"])
-            if identity in merged:
-                merged[identity]["count"] += ins["count"]
-            else:
-                merged[identity] = ins
-        return list(merged.values())
 
 
 class EnvPlansSLZ(serializers.Serializer):
@@ -161,10 +122,9 @@ class TenantLogConfigSLZ(serializers.Serializer):
     )
 
 
-class TenantInfrasSLZ(serializers.Serializer):
-    """租户基础设施初始化配置"""
+class TenantConfigSLZ(serializers.Serializer):
+    """租户配置 YAML 校验，context 需提供 tenant_id"""
 
-    tenant_id = serializers.CharField(help_text="租户 ID")
     clusters = serializers.ListField(help_text="新建的集群", child=serializers.DictField(), default=list)
     shared_clusters = serializers.ListField(
         help_text="已存在的集群，将本租户追加到其可用租户列表", child=serializers.CharField(), default=list
@@ -174,9 +134,37 @@ class TenantInfrasSLZ(serializers.Serializer):
     log_config = TenantLogConfigSLZ(help_text="租户日志配置", required=False)
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        attrs["clusters"] = validate_clusters(attrs["tenant_id"], attrs["clusters"])
+        tenant_id: str = self.context["tenant_id"]
+        attrs["clusters"] = self._validate_clusters(tenant_id, attrs["clusters"])
 
         declared = {c["name"] for c in attrs["clusters"]}
         if overlapped := declared & set(attrs["shared_clusters"]):
             raise ValidationError({"shared_clusters": f"集群 {', '.join(overlapped)} 不能同时出现在 clusters 中"})
         return attrs
+
+    @staticmethod
+    def _validate_clusters(tenant_id: str, clusters: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """逐个校验集群配置（每个集群的校验上下文不同，无法使用嵌套序列化器）"""
+        names = [c.get("name") for c in clusters]
+        if len(names) != len(set(names)):
+            raise ValidationError({"clusters": "集群名称不能重复"})
+
+        results = []
+        for idx, raw in enumerate(clusters):
+            name = raw.get("name", "")
+            existing = Cluster.objects.filter(name=name).first()
+            if existing and existing.tenant_id != tenant_id:
+                raise ValidationError(
+                    {"clusters": f"集群 {name} 已属于租户 {existing.tenant_id}，如需共享请配置在 shared_clusters 中"}
+                )
+            # 已存在的集群写入时会跳过，其状态可能已在管理端变更，不再按 YAML 校验
+            if existing:
+                results.append({"name": name})
+                continue
+
+            cur_cluster = Cluster(name=name, tenant_id=tenant_id, ingress_config=IngressConfig())
+            slz = TenantClusterSLZ(data=raw, context={"cur_tenant_id": tenant_id, "cur_cluster": cur_cluster})
+            if not slz.is_valid():
+                raise ValidationError({"clusters": {idx: slz.errors}})
+            results.append(slz.validated_data)
+        return results

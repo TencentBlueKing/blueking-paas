@@ -1,8 +1,7 @@
-# 租户初始化配置示例：python manage.py init_tenant_infras -f example.yaml [--dry-run=false]
-# 只新建缺失的数据，已存在的一律跳过，修改请到平台管理端操作
-tenant_id: example
+# 租户配置示例：python manage.py apply_tenant_yaml --tenant-id example -f example.yaml [--dry-run=false]
+# 只新建缺失的数据，已存在的一律跳过，修改或删除请到平台管理端操作
 
-# 新建的集群（集群归属于 tenant_id），字段与平台管理端「添加集群」表单一致
+# 新建的集群（归属于 --tenant-id 指定的租户），字段与平台管理端「添加集群」表单一致
 clusters:
   - name: example-main
     description: example 应用集群
@@ -44,7 +43,7 @@ clusters:
     # node_selector: {}
     # tolerations: []
 
-# 已存在的集群，将 tenant_id 追加到其可用租户列表中
+# 已存在的集群，将当前租户追加到其可用租户列表中
 # shared_clusters: []
 
 # 集群分配策略，结构与平台管理端一致

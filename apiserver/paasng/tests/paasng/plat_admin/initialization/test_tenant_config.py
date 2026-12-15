@@ -17,8 +17,9 @@
 
 import copy
 import json
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 from unittest import mock
 
 import pytest
@@ -38,19 +39,19 @@ from paasng.accessories.log.models import TenantLogConfig
 from paasng.accessories.servicehub.binding_policy.manager import SvcBindingPolicyManager
 from paasng.accessories.servicehub.manager import mixed_plan_mgr, mixed_service_mgr
 from paasng.accessories.services.models import Plan, PreCreatedInstance, Service, ServiceCategory
-from paasng.plat_admin.initialization.tenant_infras import initializer as initializer_module
-from paasng.plat_admin.initialization.tenant_infras.initializer import (
+from paasng.plat_admin.initialization.tenant_config import applier as applier_module
+from paasng.plat_admin.initialization.tenant_config.applier import (
     Action,
-    InitializationError,
+    ApplyError,
     Record,
-    TenantInfrasInitializer,
+    TenantConfigApplier,
 )
-from paasng.plat_admin.initialization.tenant_infras.serializers import TenantInfrasSLZ
+from paasng.plat_admin.initialization.tenant_config.serializers import TenantConfigSLZ
 from tests.utils.helpers import generate_random_string
 
 pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
 
-INITIALIZER_MODULE = "paasng.plat_admin.initialization.tenant_infras.initializer"
+APPLIER_MODULE = "paasng.plat_admin.initialization.tenant_config.applier"
 
 
 @pytest.fixture()
@@ -78,15 +79,14 @@ def normal_service() -> Service:
 
 @pytest.fixture(autouse=True)
 def mock_k8s_accessible() -> Iterator[mock.MagicMock]:
-    with mock.patch(f"{INITIALIZER_MODULE}.check_k8s_accessible", return_value=True) as mocked:
+    with mock.patch(f"{APPLIER_MODULE}.check_k8s_accessible", return_value=True) as mocked:
         yield mocked
 
 
 @pytest.fixture()
-def raw_config(tenant_id, pool_service, normal_service) -> dict[str, Any]:
+def raw_config(pool_service: Service, normal_service: Service) -> dict[str, Any]:
     cluster_name = f"c-{generate_random_string(8)}"
     return {
-        "tenant_id": tenant_id,
         "clusters": [
             {
                 "name": cluster_name,
@@ -141,19 +141,19 @@ def raw_config(tenant_id, pool_service, normal_service) -> dict[str, Any]:
     }
 
 
-def run_init(raw: dict[str, Any], dry_run: bool = False) -> list[Record]:
-    slz = TenantInfrasSLZ(data=copy.deepcopy(raw))
+def apply_config(tenant_id: str, raw: dict[str, Any], dry_run: bool = False) -> list[Record]:
+    slz = TenantConfigSLZ(data=copy.deepcopy(raw), context={"tenant_id": tenant_id})
     slz.is_valid(raise_exception=True)
-    return TenantInfrasInitializer(slz.validated_data, dry_run=dry_run).run()
+    return TenantConfigApplier(tenant_id, slz.validated_data).run(dry_run=dry_run)
 
 
-def actions(records: list[Record]) -> dict[str, str]:
+def actions(records: list[Record]) -> dict[str, Action]:
     return {f"{r.kind}:{r.target}": r.action for r in records}
 
 
-class TestInitialize:
+class TestApply:
     def test_dry_run(self, raw_config, tenant_id):
-        records = run_init(raw_config, dry_run=True)
+        records = apply_config(tenant_id, raw_config, dry_run=True)
 
         assert records
         assert all(r.action == Action.CREATE for r in records)
@@ -163,7 +163,7 @@ class TestInitialize:
         assert not TenantLogConfig.objects.filter(tenant_id=tenant_id).exists()
 
     def test_apply(self, raw_config, tenant_id, pool_service, normal_service):
-        records = run_init(raw_config)
+        records = apply_config(tenant_id, raw_config)
         assert all(r.action == Action.CREATE for r in records)
 
         cluster = Cluster.objects.get(name=raw_config["clusters"][0]["name"])
@@ -199,10 +199,10 @@ class TestInitialize:
         assert TenantLogConfig.objects.get(tenant_id=tenant_id).storage_cluster_id == 3
 
     def test_rerun_skips_existing(self, raw_config, tenant_id, normal_service):
-        run_init(raw_config)
+        apply_config(tenant_id, raw_config)
         raw_config["clusters"][0]["description"] = "updated"
         raw_config["services"][normal_service.name]["plans"][0]["description"] = "updated plan"
-        records = run_init(raw_config)
+        records = apply_config(tenant_id, raw_config)
 
         assert all(r.action == Action.SKIP for r in records)
         assert Cluster.objects.get(name=raw_config["clusters"][0]["name"]).description == "tenant cluster"
@@ -210,11 +210,11 @@ class TestInitialize:
         assert PreCreatedInstance.objects.filter(tenant_id=tenant_id).count() == 2
 
     def test_rerun_appends_new_instance(self, raw_config, tenant_id, pool_service):
-        run_init(raw_config)
+        apply_config(tenant_id, raw_config)
         raw_config["services"][pool_service.name]["plans"][0]["pre_created_instances"].append(
             {"config": {}, "credentials": {"host": "redis-2", "port": 6379, "password": "p2"}}
         )
-        records = run_init(raw_config)
+        records = apply_config(tenant_id, raw_config)
 
         assert actions(records)[f"pre_created_instance:{pool_service.name}/0shared/redis-2:6379"] == Action.CREATE
         assert PreCreatedInstance.objects.filter(tenant_id=tenant_id).count() == 3
@@ -222,26 +222,34 @@ class TestInitialize:
     def test_instance_count(self, raw_config, tenant_id, pool_service):
         instances = raw_config["services"][pool_service.name]["plans"][0]["pre_created_instances"]
         instances[0]["count"] = 3
-        run_init(raw_config)
+        apply_config(tenant_id, raw_config)
         assert PreCreatedInstance.objects.filter(tenant_id=tenant_id).count() == 4
 
         target = f"pre_created_instance:{pool_service.name}/0shared/redis-0:6379"
         instances[0]["count"] = 5
-        records = run_init(raw_config)
+        records = apply_config(tenant_id, raw_config)
         assert actions(records)[target] == Action.CREATE
         assert PreCreatedInstance.objects.filter(tenant_id=tenant_id).count() == 6
 
         # 数量减少时不删除已有实例
         instances[0]["count"] = 2
-        records = run_init(raw_config)
+        records = apply_config(tenant_id, raw_config)
         assert actions(records)[target] == Action.SKIP
         assert PreCreatedInstance.objects.filter(tenant_id=tenant_id).count() == 6
+
+    def test_duplicated_instances_merged(self, raw_config, tenant_id, pool_service):
+        instances = raw_config["services"][pool_service.name]["plans"][0]["pre_created_instances"]
+        instances.append(copy.deepcopy(instances[0]))
+
+        apply_config(tenant_id, raw_config)
+        creds = [json.loads(i.credentials) for i in PreCreatedInstance.objects.filter(tenant_id=tenant_id)]
+        assert sorted(c["host"] for c in creds) == ["redis-0", "redis-0", "redis-1"]
 
     def test_cluster_inaccessible(self, raw_config, tenant_id, mock_k8s_accessible):
         mock_k8s_accessible.return_value = False
 
-        with pytest.raises(InitializationError, match="not accessible"):
-            run_init(raw_config)
+        with pytest.raises(ApplyError, match="not accessible"):
+            apply_config(tenant_id, raw_config)
         assert not Cluster.objects.filter(name=raw_config["clusters"][0]["name"]).exists()
         assert not Plan.objects.filter(tenant_id=tenant_id).exists()
 
@@ -253,10 +261,10 @@ class TestInitialize:
                 raise RuntimeError("remote service unavailable")
             return origin_create(service, plan_data=plan_data)
 
-        with mock.patch(f"{INITIALIZER_MODULE}.mixed_plan_mgr.create", side_effect=_create):
-            initializer_records = run_init(raw_config)
+        with mock.patch(f"{APPLIER_MODULE}.mixed_plan_mgr.create", side_effect=_create):
+            records = apply_config(tenant_id, raw_config)
 
-        failed = [r for r in initializer_records if r.action == Action.FAILED]
+        failed = [r for r in records if r.action == Action.FAILED]
         assert [(r.target, r.detail) for r in failed] == [(normal_service.name, "remote service unavailable")]
         assert Plan.objects.filter(service=pool_service, tenant_id=tenant_id).count() == 2
         assert TenantLogConfig.objects.filter(tenant_id=tenant_id).exists()
@@ -266,7 +274,7 @@ class TestInitialize:
         raw_config["shared_clusters"] = [shared.name]
         raw_config["cluster_allocation_policy"]["allocation_policy"]["clusters"] = [shared.name]
 
-        run_init(raw_config)
+        apply_config(tenant_id, raw_config)
 
         shared.refresh_from_db()
         assert shared.available_tenant_ids == ["other", tenant_id]
@@ -275,53 +283,50 @@ class TestInitialize:
 
 class TestValidation:
     def test_example_config(self):
-        example = Path(initializer_module.__file__).parent / "example.yaml"
-        slz = TenantInfrasSLZ(data=yaml.safe_load(example.read_text()))
+        example = Path(applier_module.__file__).parent / "example.yaml"
+        slz = TenantConfigSLZ(data=yaml.safe_load(example.read_text()), context={"tenant_id": "example"})
         assert slz.is_valid(), slz.errors
 
-    def test_cluster_owned_by_other_tenant(self, raw_config):
+    def test_cluster_owned_by_other_tenant(self, raw_config, tenant_id):
         G(Cluster, name=raw_config["clusters"][0]["name"], tenant_id="other")
 
-        slz = TenantInfrasSLZ(data=raw_config)
+        slz = TenantConfigSLZ(data=raw_config, context={"tenant_id": tenant_id})
         assert not slz.is_valid()
         assert "shared_clusters" in str(slz.errors["clusters"])
 
-    def test_instances_on_non_pool_service(self, raw_config, normal_service):
+    def test_instances_on_non_pool_service(self, raw_config, tenant_id, normal_service):
         raw_config["services"][normal_service.name]["plans"][0]["pre_created_instances"] = [
             {"config": {}, "credentials": {"host": "x"}}
         ]
-        with pytest.raises(InitializationError, match="not a resource pool service"):
-            run_init(raw_config, dry_run=True)
+        with pytest.raises(ApplyError, match="not a resource pool service"):
+            apply_config(tenant_id, raw_config, dry_run=True)
 
-    def test_duplicated_instances_merged(self, raw_config, tenant_id, pool_service):
-        instances = raw_config["services"][pool_service.name]["plans"][0]["pre_created_instances"]
-        instances.append(copy.deepcopy(instances[0]))
-
-        run_init(raw_config)
-        creds = [json.loads(i.credentials) for i in PreCreatedInstance.objects.filter(tenant_id=tenant_id)]
-        assert sorted(c["host"] for c in creds) == ["redis-0", "redis-0", "redis-1"]
-
-    def test_existing_cluster_not_validated(self, raw_config):
-        run_init(raw_config)
+    def test_existing_cluster_not_validated(self, raw_config, tenant_id):
+        apply_config(tenant_id, raw_config)
         raw_config["clusters"][0].pop("token")
 
-        slz = TenantInfrasSLZ(data=raw_config)
+        slz = TenantConfigSLZ(data=raw_config, context={"tenant_id": tenant_id})
         assert slz.is_valid(), slz.errors
 
-    def test_unknown_binding_plan(self, raw_config, normal_service):
+    def test_unknown_or_inactive_binding_plan(self, raw_config, tenant_id, normal_service):
         raw_config["services"][normal_service.name]["binding_policy"] = {"plans": ["not-exists"]}
-        with pytest.raises(InitializationError, match="not-exists"):
-            run_init(raw_config, dry_run=True)
+        with pytest.raises(ApplyError, match="not-exists"):
+            apply_config(tenant_id, raw_config, dry_run=True)
 
-    def test_unknown_allocation_cluster(self, raw_config):
+        raw_config["services"][normal_service.name]["plans"][0]["is_active"] = False
+        raw_config["services"][normal_service.name]["binding_policy"] = {"plans": ["default"]}
+        with pytest.raises(ApplyError, match="default"):
+            apply_config(tenant_id, raw_config, dry_run=True)
+
+    def test_unknown_allocation_cluster(self, raw_config, tenant_id):
         raw_config["cluster_allocation_policy"]["allocation_policy"]["clusters"] = ["not-exists-cluster"]
-        with pytest.raises(InitializationError, match="not-exists-cluster"):
-            run_init(raw_config, dry_run=True)
+        with pytest.raises(ApplyError, match="not-exists-cluster"):
+            apply_config(tenant_id, raw_config, dry_run=True)
 
-    def test_unknown_service(self, raw_config):
+    def test_unknown_service(self, raw_config, tenant_id):
         raw_config["services"]["not-exists-svc"] = {"plans": []}
-        with pytest.raises(InitializationError, match="not-exists-svc"):
-            run_init(raw_config, dry_run=True)
+        with pytest.raises(ApplyError, match="not-exists-svc"):
+            apply_config(tenant_id, raw_config, dry_run=True)
 
 
 class TestCommand:
@@ -329,18 +334,18 @@ class TestCommand:
         path = tmp_path / "tenant.yaml"
         path.write_text(yaml.safe_dump(raw_config))
 
-        call_command("init_tenant_infras", "-f", str(path))
+        call_command("apply_tenant_yaml", "--tenant-id", tenant_id, "-f", str(path))
         out = capsys.readouterr().out
         assert "DRY-RUN" in out
-        assert "initialized" not in out
+        assert "applied" not in out
         assert not Plan.objects.filter(tenant_id=tenant_id).exists()
 
-        call_command("init_tenant_infras", "-f", str(path), "--dry-run=false")
+        call_command("apply_tenant_yaml", "--tenant-id", tenant_id, "-f", str(path), "--dry-run=false")
         assert Cluster.objects.get(name=raw_config["clusters"][0]["name"]).token_value == "secret-token"
 
-    def test_invalid_config(self, tmp_path):
+    def test_invalid_config(self, tenant_id, tmp_path):
         path = tmp_path / "tenant.yaml"
-        path.write_text(yaml.safe_dump({"services": {}}))
+        path.write_text(yaml.safe_dump({"log_config": {}}))
 
-        with pytest.raises(CommandError, match="tenant_id"):
-            call_command("init_tenant_infras", "-f", str(path))
+        with pytest.raises(CommandError, match="storage_cluster_id"):
+            call_command("apply_tenant_yaml", "--tenant-id", tenant_id, "-f", str(path))

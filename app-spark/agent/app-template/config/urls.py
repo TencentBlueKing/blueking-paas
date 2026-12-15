@@ -7,12 +7,12 @@ from django.urls import path
 
 
 @login_not_required
-def healthz(_request: HttpRequest) -> HttpResponse:
-    """Anonymous readiness/liveness endpoint."""
-    return HttpResponse("ok", content_type="text/plain")
+def ping(_request: HttpRequest) -> HttpResponse:
+    """Anonymous liveness endpoint."""
+    return HttpResponse("pong", content_type="text/plain")
 
 
 urlpatterns = [
-    path("healthz", healthz, name="healthz"),
+    path("ping", ping, name="ping"),
     path("admin/", admin.site.urls),
 ]

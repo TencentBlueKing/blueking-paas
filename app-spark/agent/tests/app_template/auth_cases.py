@@ -56,7 +56,9 @@ class PreviewModeTests(unittest.TestCase):
 class PaasModeTests(unittest.TestCase):
     def test_auth_backbone(self) -> None:
         client = Client()
-        assert client.get("/healthz").status_code == HTTPStatus.OK
+        ping = client.get("/ping")
+        assert ping.status_code == HTTPStatus.OK
+        assert ping.content == b"pong"
 
         # 浏览器导航明确偏好 text/html，未登录时跳转蓝鲸登录页。
         page = client.get("/whoami", HTTP_ACCEPT=_BROWSER_ACCEPT)

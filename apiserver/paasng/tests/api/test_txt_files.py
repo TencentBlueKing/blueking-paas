@@ -21,7 +21,9 @@ import pytest
 from pytest_django.fixtures import SettingsWrapper
 
 from paas_wl.workloads.networking.ingress.models import TxtFile
+from paas_wl.workloads.networking.ingress.txt_files.serializers import MAX_FILES_PER_ENV
 from paas_wl.workloads.networking.ingress.txt_files.sync import TxtFileHostNotServed
+from paasng.platform.modules.constants import ExposedURLType
 
 pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
 
@@ -44,9 +46,11 @@ def _served_hosts():
 
 
 @pytest.fixture(autouse=True)
-def _enable_txt_files(settings: SettingsWrapper) -> None:
-    """Enable domain txt verification feature flag; the test cluster has sub-domains"""
+def _enable_txt_files(settings: SettingsWrapper, bk_module) -> None:
+    """Enable domain txt verification feature flag and configure module to use sub-domains"""
     settings.ENABLE_DOMAIN_TXT_VERIFICATION = True
+    bk_module.exposed_url_type = ExposedURLType.SUBDOMAIN
+    bk_module.save(update_fields=["exposed_url_type"])
 
 
 @mock.patch(f"{VIEWS_MODULE}.sync_txt_file_ingresses")
@@ -79,8 +83,14 @@ def test_rollback_when_sync_failed(api_client, bk_stag_env, url, sync_error, cod
     assert not TxtFile.objects.filter(environment_id=bk_stag_env.id).exists()
 
 
-def test_unsupported_when_feature_disabled(api_client, settings: SettingsWrapper, bk_stag_env, url):
-    settings.ENABLE_DOMAIN_TXT_VERIFICATION = False
+@pytest.mark.parametrize("reason", ["feature_disabled", "subpath_module"])
+def test_unsupported(api_client, settings: SettingsWrapper, bk_module, bk_stag_env, url, reason):
+    if reason == "feature_disabled":
+        settings.ENABLE_DOMAIN_TXT_VERIFICATION = False
+    else:
+        bk_module.exposed_url_type = ExposedURLType.SUBPATH
+        bk_module.save(update_fields=["exposed_url_type"])
+
     resp = api_client.get(url)
     assert resp.status_code == 200
     assert resp.data["supported"] is False
@@ -90,6 +100,17 @@ def test_unsupported_when_feature_disabled(api_client, settings: SettingsWrapper
     assert resp.status_code == 400
     assert resp.data["code"] == "TXT_FILE_UNSUPPORTED_IN_ENV"
     assert not TxtFile.objects.filter(environment_id=bk_stag_env.id).exists()
+
+
+@mock.patch(f"{VIEWS_MODULE}.sync_txt_file_ingresses")
+def test_max_files_limit(mocked_sync, api_client, bk_stag_env, url):
+    for i in range(MAX_FILES_PER_ENV):
+        resp = api_client.post(url, data={"host": HOST, "path": f"/verify-{i}.txt", "content": "abc"})
+        assert resp.status_code == 201
+
+    resp = api_client.post(url, data={"host": HOST, "path": "/overflow.txt", "content": "abc"})
+    assert resp.status_code == 400
+    assert TxtFile.objects.filter(environment_id=bk_stag_env.id).count() == MAX_FILES_PER_ENV
 
 
 def test_frontend_feature_flag(api_client):

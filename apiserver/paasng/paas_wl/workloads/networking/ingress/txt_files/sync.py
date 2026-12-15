@@ -44,8 +44,14 @@ from paas_wl.workloads.networking.ingress.constants import (
 from paas_wl.workloads.networking.ingress.models import AppDomain, TxtFile
 from paas_wl.workloads.networking.ingress.models import Domain as CustomDomain
 from paasng.platform.applications.models import ModuleEnvironment
+from paasng.platform.modules.constants import ExposedURLType
 
 logger = logging.getLogger(__name__)
+
+# Strict ASCII whitelist to prevent nginx snippet / HTML injection
+TXT_FILE_CONTENT_RE = re.compile(r"[A-Za-z0-9._:=+/ \n-]+", re.ASCII)
+# The content is written into the annotation and the nginx config, keep it small
+MAX_CONTENT_BYTES = 128
 
 LABEL_TXT_FILE = "bkapp.paas.bk.tencent.com/txt-file"
 # The label which the operator puts on the Ingresses generated from DomainGroupMapping
@@ -143,8 +149,10 @@ def is_txt_files_supported(env: ModuleEnvironment) -> bool:
     if not settings.ENABLE_DOMAIN_TXT_VERIFICATION:
         logger.info("txt files are unsupported for env %s: ENABLE_DOMAIN_TXT_VERIFICATION is disabled", env)
         return False
-    cluster = EnvClusterService(env).get_cluster()
-    if cluster.ingress_config.app_root_domains:
+    if (
+        env.module.exposed_url_type == ExposedURLType.SUBDOMAIN
+        and EnvClusterService(env).get_cluster().ingress_config.app_root_domains
+    ):
         return True
     if CustomDomain.objects.filter(environment_id=env.id, path_prefix="/").exists():
         return True
@@ -193,10 +201,12 @@ def build_txt_file_ingress(bkapp_name: str, txt_file: TxtFile, route: HostRoute)
 def make_configuration_snippet(content: str) -> str:
     """Make the nginx snippet which returns the verification file content directly.
 
-    The content must not contain "$", nginx expands variables in the text of "return" and there's
-    no way to escape it.
+    Re-validates against the strict ASCII whitelist and size limit as defense in depth before
+    interpolating into the nginx config.
     """
-    escaped = content.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    if not TXT_FILE_CONTENT_RE.fullmatch(content) or len(content.encode()) > MAX_CONTENT_BYTES:
+        raise ValueError("Invalid txt file content")
+    escaped = content.replace("\n", "\\n")
     # ".txt" and ".html" match nginx mime.types ("text/plain" / "text/html"), which takes precedence
     # over "default_type"; extensionless paths fall back to "default_type text/plain" instead of
     # nginx's global "application/octet-stream".

@@ -20,13 +20,12 @@ from rest_framework import serializers
 
 from paas_wl.utils.models import SimpleUserIDWrapper
 from paas_wl.workloads.networking.ingress.models import TxtFile
+from paas_wl.workloads.networking.ingress.txt_files.sync import MAX_CONTENT_BYTES, TXT_FILE_CONTENT_RE
 
 # Only the unreserved characters of URL (RFC 3986) are allowed.
 # Support root-level .txt / .html files (leading "." disallowed) and extensionless files (no "." allowed).
 TXT_FILE_PATH_REGEX = r"^/(?:[A-Za-z0-9_~-][A-Za-z0-9._~-]*\.(?:txt|html)|[A-Za-z0-9_~-]+)$"
-# The content is written into the annotation and the nginx config, keep it small
-MAX_CONTENT_BYTES = 1024
-MAX_FILES_PER_ENV = 20
+MAX_FILES_PER_ENV = 3
 
 
 class TxtFileSLZ(serializers.ModelSerializer):
@@ -62,10 +61,8 @@ class TxtFileSLZ(serializers.ModelSerializer):
 
     def validate_content(self, content: str) -> str:
         content = content.replace("\r\n", "\n")
-        if "$" in content:
-            raise serializers.ValidationError(_("内容不能包含 $ 字符"))
-        if not all(c.isprintable() or c in "\n\t" for c in content):
-            raise serializers.ValidationError(_("内容只能包含可打印字符"))
+        if not TXT_FILE_CONTENT_RE.fullmatch(content):
+            raise serializers.ValidationError(_("内容只能包含字母、数字、空格、换行及 . _ : = + / - 字符"))
         if len(content.encode()) > MAX_CONTENT_BYTES:
             raise serializers.ValidationError(_("内容不能超过 {} 字节").format(MAX_CONTENT_BYTES))
         return content

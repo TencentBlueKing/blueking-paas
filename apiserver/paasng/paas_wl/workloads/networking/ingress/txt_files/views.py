@@ -16,6 +16,7 @@
 # to the current version of the project delivered to anyone in the future.
 
 import logging
+from contextlib import contextmanager
 
 from django.db import transaction
 from django.shortcuts import get_object_or_404
@@ -25,6 +26,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 
+from paas_wl.bk_app.applications.models import WlApp
 from paas_wl.workloads.networking.ingress.models import TxtFile
 from paas_wl.workloads.networking.ingress.txt_files.serializers import TxtFileListSLZ, TxtFileSLZ
 from paas_wl.workloads.networking.ingress.txt_files.sync import (
@@ -68,10 +70,11 @@ class TxtFilesViewSet(GenericViewSet, ApplicationCodeInPathMixin):
         """新建 txt 校验文件，保存后立即生效"""
         env = self._get_env()
         self._ensure_supported(env)
-        slz = TxtFileSLZ(data=request.data, context={"env": env, "served_hosts": get_served_hosts(env)})
-        slz.is_valid(raise_exception=True)
+        served_hosts = get_served_hosts(env)
 
-        with transaction.atomic(using="workloads"):
+        with self._env_write_lock(env):
+            slz = TxtFileSLZ(data=request.data, context={"env": env, "served_hosts": served_hosts})
+            slz.is_valid(raise_exception=True)
             txt_file = slz.save(environment_id=env.id, tenant_id=env.application.tenant_id, operator=request.user.pk)
             self._sync_ingresses(env, txt_file)
 
@@ -84,12 +87,13 @@ class TxtFilesViewSet(GenericViewSet, ApplicationCodeInPathMixin):
         """修改 txt 校验文件"""
         env = self._get_env()
         self._ensure_supported(env)
-        txt_file = get_object_or_404(TxtFile, environment_id=env.id, pk=id)
-        data_before = TxtFileSLZ(txt_file).data
-        slz = TxtFileSLZ(txt_file, data=request.data, context={"env": env, "served_hosts": get_served_hosts(env)})
-        slz.is_valid(raise_exception=True)
+        served_hosts = get_served_hosts(env)
 
-        with transaction.atomic(using="workloads"):
+        with self._env_write_lock(env):
+            txt_file = get_object_or_404(TxtFile, environment_id=env.id, pk=id)
+            data_before = TxtFileSLZ(txt_file).data
+            slz = TxtFileSLZ(txt_file, data=request.data, context={"env": env, "served_hosts": served_hosts})
+            slz.is_valid(raise_exception=True)
             txt_file = slz.save(operator=request.user.pk)
             self._sync_ingresses(env, txt_file)
 
@@ -101,10 +105,10 @@ class TxtFilesViewSet(GenericViewSet, ApplicationCodeInPathMixin):
     def destroy(self, request, code, module_name, environment, id):
         """删除 txt 校验文件"""
         env = self._get_env()
-        txt_file = get_object_or_404(TxtFile, environment_id=env.id, pk=id)
-        data_before = TxtFileSLZ(txt_file).data
 
-        with transaction.atomic(using="workloads"):
+        with self._env_write_lock(env):
+            txt_file = get_object_or_404(TxtFile, environment_id=env.id, pk=id)
+            data_before = TxtFileSLZ(txt_file).data
             txt_file.delete()
             self._sync_ingresses(env)
 
@@ -120,6 +124,14 @@ class TxtFilesViewSet(GenericViewSet, ApplicationCodeInPathMixin):
     def _ensure_supported(env: ModuleEnvironment):
         if not is_txt_files_supported(env):
             raise error_codes.TXT_FILE_UNSUPPORTED_IN_ENV
+
+    @staticmethod
+    @contextmanager
+    def _env_write_lock(env: ModuleEnvironment):
+        """Serialize txt file writes and quota checks for the environment within a workloads transaction"""
+        with transaction.atomic(using="workloads"):
+            WlApp.objects.select_for_update().get(pk=env.wl_app.pk)
+            yield
 
     @staticmethod
     def _sync_ingresses(env: ModuleEnvironment, saved_file: TxtFile | None = None):

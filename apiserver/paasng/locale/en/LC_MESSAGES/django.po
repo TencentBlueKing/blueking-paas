@@ -5487,14 +5487,10 @@ msgid "该域名下已存在相同路径的文件"
 msgstr "A file with the same path already exists on this domain"
 
 #: paas_wl/workloads/networking/ingress/txt_files/serializers.py:64
-msgid "内容不能包含 $ 字符"
-msgstr "The content must not contain the $ character"
+msgid "内容只能包含字母、数字、空格、换行及 . _ : = + / - 字符"
+msgstr "The content may only contain letters, digits, spaces, newlines, and . _ : = + / - characters"
 
 #: paas_wl/workloads/networking/ingress/txt_files/serializers.py:66
-msgid "内容只能包含可打印字符"
-msgstr "The content must contain only printable characters"
-
-#: paas_wl/workloads/networking/ingress/txt_files/serializers.py:68
 msgid "内容不能超过 {} 字节"
 msgstr "The content must not exceed {} bytes"
 

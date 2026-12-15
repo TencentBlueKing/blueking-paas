@@ -9,7 +9,7 @@
 </template>
 <script>
 /* eslint-disable no-unused-expressions */
-import { computed, defineComponent, ref, toRefs, watch, onMounted, onBeforeMount } from 'vue';
+import { computed, defineComponent, ref, toRefs, watch, onMounted, onBeforeUnmount } from 'vue';
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.main.js';
 import yamljs from 'js-yaml';
 import PsEditorTheme from './theme.json';
@@ -122,7 +122,7 @@ export default defineComponent({
       initMonaco();
     });
 
-    onBeforeMount(() => {
+    onBeforeUnmount(() => {
       editor && editor.dispose();
       editor = null;
     });

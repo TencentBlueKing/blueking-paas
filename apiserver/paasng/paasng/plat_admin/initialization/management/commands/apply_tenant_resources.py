@@ -21,21 +21,26 @@ import json
 import yaml
 from django.core.management.base import BaseCommand, CommandError
 
-from paasng.plat_admin.initialization.tenant_config.applier import Action, ApplyError, Record, TenantConfigApplier
-from paasng.plat_admin.initialization.tenant_config.serializers import TenantConfigSLZ
+from paasng.plat_admin.initialization.tenant_resources.applier import (
+    Action,
+    ApplyError,
+    Record,
+    TenantResourcesApplier,
+)
+from paasng.plat_admin.initialization.tenant_resources.serializers import TenantResourcesSLZ
 from paasng.utils.validators import str2bool
 
 
 class Command(BaseCommand):
     help = (
         "按 YAML 文件为租户写入集群、增强服务方案 / 资源池、绑定策略与日志配置（只新建缺失数据，已存在则跳过），"
-        "配置格式参考 paasng/plat_admin/initialization/tenant_config/example.yaml"
+        "配置格式参考 paasng/plat_admin/initialization/tenant_resources/example.yaml"
     )
 
     def add_arguments(self, parser):
         parser.add_argument("--tenant-id", dest="tenant_id", required=True, help="目标租户 ID")
         parser.add_argument(
-            "-f", "--file", dest="file_", required=True, type=argparse.FileType(), help="租户配置 YAML 文件路径"
+            "-f", "--file", dest="file_", required=True, type=argparse.FileType(), help="租户资源 YAML 文件路径"
         )
         parser.add_argument(
             "--dry-run", dest="dry_run", default=True, type=str2bool, help="默认只预览变更，传 --dry-run=false 才写入"
@@ -45,14 +50,14 @@ class Command(BaseCommand):
         with file_ as fh:
             raw = yaml.safe_load(fh) or {}
 
-        slz = TenantConfigSLZ(data=raw, context={"tenant_id": tenant_id})
+        slz = TenantResourcesSLZ(data=raw, context={"tenant_id": tenant_id})
         if not slz.is_valid():
             raise CommandError(f"invalid config: {json.dumps(slz.errors, ensure_ascii=False)}")
 
         if dry_run:
             self.stdout.write(self.style.WARNING("DRY-RUN: no data will be written, use --dry-run=false to apply"))
 
-        applier = TenantConfigApplier(tenant_id, slz.validated_data)
+        applier = TenantResourcesApplier(tenant_id, slz.validated_data)
         try:
             records = applier.run(dry_run=dry_run, on_record=self._print_record)
         except ApplyError as e:
@@ -65,7 +70,7 @@ class Command(BaseCommand):
         if dry_run:
             self.stdout.write(self.style.WARNING("DRY-RUN finished, no data written"))
             return
-        self.stdout.write(self.style.SUCCESS(f"tenant {tenant_id} config applied"))
+        self.stdout.write(self.style.SUCCESS(f"tenant {tenant_id} resources applied"))
 
     def _print_record(self, record: Record) -> None:
         msg = f"[{record.kind}] {record.target}: {record.action}"

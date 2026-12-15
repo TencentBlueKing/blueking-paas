@@ -122,8 +122,8 @@ class TenantLogConfigSLZ(serializers.Serializer):
     )
 
 
-class TenantConfigSLZ(serializers.Serializer):
-    """租户配置 YAML 校验，context 需提供 tenant_id"""
+class TenantResourcesSLZ(serializers.Serializer):
+    """租户资源 YAML 校验，context 需提供 tenant_id"""
 
     clusters = serializers.ListField(help_text="新建的集群", child=serializers.DictField(), default=list)
     shared_clusters = serializers.ListField(

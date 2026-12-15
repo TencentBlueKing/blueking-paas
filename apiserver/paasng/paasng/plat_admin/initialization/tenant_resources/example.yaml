@@ -1,4 +1,4 @@
-# 租户配置示例：python manage.py apply_tenant_yaml --tenant-id example -f example.yaml [--dry-run=false]
+# 租户资源配置示例：python manage.py apply_tenant_resources --tenant-id example -f example.yaml [--dry-run=false]
 # 只新建缺失的数据，已存在的一律跳过，修改或删除请到平台管理端操作
 
 # 新建的集群（归属于 --tenant-id 指定的租户），字段与平台管理端「添加集群」表单一致

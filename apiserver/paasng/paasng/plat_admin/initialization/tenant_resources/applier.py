@@ -404,8 +404,8 @@ class LogConfigApplier(ResourceApplier):
             TenantLogConfig.objects.create(tenant_id=self.tenant_id, **self.log_config)
 
 
-class TenantConfigApplier:
-    """租户配置 YAML 应用器：统筹各资源 Applier 的预检与写入
+class TenantResourcesApplier:
+    """租户资源 YAML 应用器：统筹各资源 Applier 的预检与写入
 
     执行顺序：全部预检（任一失败则不写入） -> 集群 -> 共享集群 -> 集群分配策略 -> 增强服务 -> 日志配置。
     """

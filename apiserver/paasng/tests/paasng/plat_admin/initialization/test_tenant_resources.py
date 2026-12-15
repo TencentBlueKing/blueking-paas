@@ -39,19 +39,19 @@ from paasng.accessories.log.models import TenantLogConfig
 from paasng.accessories.servicehub.binding_policy.manager import SvcBindingPolicyManager
 from paasng.accessories.servicehub.manager import mixed_plan_mgr, mixed_service_mgr
 from paasng.accessories.services.models import Plan, PreCreatedInstance, Service, ServiceCategory
-from paasng.plat_admin.initialization.tenant_config import applier as applier_module
-from paasng.plat_admin.initialization.tenant_config.applier import (
+from paasng.plat_admin.initialization.tenant_resources import applier as applier_module
+from paasng.plat_admin.initialization.tenant_resources.applier import (
     Action,
     ApplyError,
     Record,
-    TenantConfigApplier,
+    TenantResourcesApplier,
 )
-from paasng.plat_admin.initialization.tenant_config.serializers import TenantConfigSLZ
+from paasng.plat_admin.initialization.tenant_resources.serializers import TenantResourcesSLZ
 from tests.utils.helpers import generate_random_string
 
 pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
 
-APPLIER_MODULE = "paasng.plat_admin.initialization.tenant_config.applier"
+APPLIER_MODULE = "paasng.plat_admin.initialization.tenant_resources.applier"
 
 
 @pytest.fixture()
@@ -142,9 +142,9 @@ def raw_config(pool_service: Service, normal_service: Service) -> dict[str, Any]
 
 
 def apply_config(tenant_id: str, raw: dict[str, Any], dry_run: bool = False) -> list[Record]:
-    slz = TenantConfigSLZ(data=copy.deepcopy(raw), context={"tenant_id": tenant_id})
+    slz = TenantResourcesSLZ(data=copy.deepcopy(raw), context={"tenant_id": tenant_id})
     slz.is_valid(raise_exception=True)
-    return TenantConfigApplier(tenant_id, slz.validated_data).run(dry_run=dry_run)
+    return TenantResourcesApplier(tenant_id, slz.validated_data).run(dry_run=dry_run)
 
 
 def actions(records: list[Record]) -> dict[str, Action]:
@@ -284,13 +284,13 @@ class TestApply:
 class TestValidation:
     def test_example_config(self):
         example = Path(applier_module.__file__).parent / "example.yaml"
-        slz = TenantConfigSLZ(data=yaml.safe_load(example.read_text()), context={"tenant_id": "example"})
+        slz = TenantResourcesSLZ(data=yaml.safe_load(example.read_text()), context={"tenant_id": "example"})
         assert slz.is_valid(), slz.errors
 
     def test_cluster_owned_by_other_tenant(self, raw_config, tenant_id):
         G(Cluster, name=raw_config["clusters"][0]["name"], tenant_id="other")
 
-        slz = TenantConfigSLZ(data=raw_config, context={"tenant_id": tenant_id})
+        slz = TenantResourcesSLZ(data=raw_config, context={"tenant_id": tenant_id})
         assert not slz.is_valid()
         assert "shared_clusters" in str(slz.errors["clusters"])
 
@@ -305,7 +305,7 @@ class TestValidation:
         apply_config(tenant_id, raw_config)
         raw_config["clusters"][0].pop("token")
 
-        slz = TenantConfigSLZ(data=raw_config, context={"tenant_id": tenant_id})
+        slz = TenantResourcesSLZ(data=raw_config, context={"tenant_id": tenant_id})
         assert slz.is_valid(), slz.errors
 
     def test_unknown_or_inactive_binding_plan(self, raw_config, tenant_id, normal_service):
@@ -334,13 +334,13 @@ class TestCommand:
         path = tmp_path / "tenant.yaml"
         path.write_text(yaml.safe_dump(raw_config))
 
-        call_command("apply_tenant_yaml", "--tenant-id", tenant_id, "-f", str(path))
+        call_command("apply_tenant_resources", "--tenant-id", tenant_id, "-f", str(path))
         out = capsys.readouterr().out
         assert "DRY-RUN" in out
         assert "applied" not in out
         assert not Plan.objects.filter(tenant_id=tenant_id).exists()
 
-        call_command("apply_tenant_yaml", "--tenant-id", tenant_id, "-f", str(path), "--dry-run=false")
+        call_command("apply_tenant_resources", "--tenant-id", tenant_id, "-f", str(path), "--dry-run=false")
         assert Cluster.objects.get(name=raw_config["clusters"][0]["name"]).token_value == "secret-token"
 
     def test_invalid_config(self, tenant_id, tmp_path):
@@ -348,4 +348,4 @@ class TestCommand:
         path.write_text(yaml.safe_dump({"log_config": {}}))
 
         with pytest.raises(CommandError, match="storage_cluster_id"):
-            call_command("apply_tenant_yaml", "--tenant-id", tenant_id, "-f", str(path))
+            call_command("apply_tenant_resources", "--tenant-id", tenant_id, "-f", str(path))

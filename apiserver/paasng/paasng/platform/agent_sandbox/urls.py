@@ -18,6 +18,7 @@
 from django.urls import include, path
 
 from .views import (
+    AgentSandboxConsoleViewSet,
     AgentSandboxFSViewSet,
     AgentSandboxProcessViewSet,
     AgentSandboxViewSet,
@@ -122,6 +123,20 @@ urlpatterns = [
     ),
 ]
 
+# 开发者中心页面使用的接口，以用户登录态调用
+urlpatterns += [
+    path(
+        "api/bkapps/applications/<slug:code>/agent_sandbox/sandboxes/",
+        AgentSandboxConsoleViewSet.as_view({"get": "list"}),
+        name="agent_sandbox.console.sandboxes",
+    ),
+    path(
+        "api/bkapps/applications/<slug:code>/agent_sandbox/sandboxes/<uuid:sandbox_id>/webconsole/",
+        AgentSandboxConsoleViewSet.as_view({"post": "webconsole"}),
+        name="agent_sandbox.console.sandboxes.webconsole",
+    ),
+]
+
 # System APIs: 给固定的系统调用
 urlpatterns += [
     # 授权 Agent Sandbox API 权限
@@ -135,6 +150,12 @@ urlpatterns += [
         "sys/api/agent_sandbox/applications/<slug:code>/sandboxes/",
         SysAgentSandboxViewSet.as_view({"get": "list"}),
         name="sys.api.agent_sandbox.sandboxes",
+    ),
+    # 按 UUID 查询/删除 单个沙箱
+    path(
+        "sys/api/agent_sandbox/sandboxes/<str:sandbox_id>",
+        SysAgentSandboxViewSet.as_view({"get": "retrieve", "delete": "destroy"}),
+        name="sys.api.agent_sandbox.sandboxes.manage",
     ),
     # 镜像构建 API
     path("sys/api/agent_sandbox/image_build/", include("paasng.platform.agent_sandbox.image_build.urls")),

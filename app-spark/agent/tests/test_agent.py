@@ -248,6 +248,7 @@ def test_the_settings_key_reaches_the_provider_when_it_is_not_in_the_environment
 def test_gateway_model_uses_access_token_header_not_bearer(monkeypatch: MonkeyPatch) -> None:
     """bkaidev 过网关靠 X-Bkapi-Authorization；OpenAI api_key 只填占位 empty。"""
     monkeypatch.setattr(settings, "BK_AIDEV_ACCESS_TOKEN", "user-access-token")
+    monkeypatch.setattr(settings, "BK_AIDEV_TENANT_ID", "tenant-alice")
     monkeypatch.setattr(settings, "MODEL_API_KEY", "must-not-become-bearer")
     monkeypatch.setattr(settings, "MODEL_BASE_URL", "https://bkaidev.test/prod/openapi/aidev/gateway/llm/v1")
     monkeypatch.setattr(settings, "MODEL_ID", "deepseek-v4-flash")
@@ -262,6 +263,7 @@ def test_gateway_model_uses_access_token_header_not_bearer(monkeypatch: MonkeyPa
     assert model.profile["supports_json_schema_output"] is True
     assert client.api_key == OPENAI_API_KEY_PLACEHOLDER
     assert headers[BKAPI_AUTHORIZATION_HEADER.lower()] == '{"access_token":"user-access-token"}'
+    assert headers["x-bk-tenant-id"] == "tenant-alice"
     assert "authorization" not in headers
     assert "must-not-become-bearer" not in headers[BKAPI_AUTHORIZATION_HEADER.lower()]
     assert "bk_app_code" not in headers[BKAPI_AUTHORIZATION_HEADER.lower()]
@@ -269,7 +271,7 @@ def test_gateway_model_uses_access_token_header_not_bearer(monkeypatch: MonkeyPa
 
 
 async def test_gateway_request_omits_bearer_authorization(monkeypatch: MonkeyPatch) -> None:
-    """OpenAI SDK 会自动加 Bearer；出站必须剥掉，只留 X-Bkapi-Authorization。"""
+    """OpenAI SDK 自动加的 Bearer 要剥掉，用户票据和租户头要保留。"""
     monkeypatch.setattr(settings, "BK_AIDEV_ACCESS_TOKEN", "user-access-token")
     monkeypatch.setattr(settings, "MODEL_API_KEY", "must-not-become-bearer")
     captured: dict[str, str] = {}
@@ -298,6 +300,7 @@ async def test_gateway_request_omits_bearer_authorization(monkeypatch: MonkeyPat
         "deepseek-v4-flash",
         "https://bkaidev.test/v1",
         "user-access-token",
+        tenant_id="tenant-alice",
         profile=settings.openai_capability_profile(),
         transport=httpx2.MockTransport(handler),
     )
@@ -308,6 +311,7 @@ async def test_gateway_request_omits_bearer_authorization(monkeypatch: MonkeyPat
 
     assert "authorization" not in captured
     assert captured[BKAPI_AUTHORIZATION_HEADER.lower()] == '{"access_token":"user-access-token"}'
+    assert captured["x-bk-tenant-id"] == "tenant-alice"
     assert "must-not-become-bearer" not in captured[BKAPI_AUTHORIZATION_HEADER.lower()]
 
 

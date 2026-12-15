@@ -37,6 +37,7 @@ from app_spark_agent.app_supervisor.process import (
     tcp_port_is_open,
 )
 from app_spark_agent.app_supervisor.project_env import (
+    project_python,
     require_project,
     run_pre_start_command,
     sync_project_environment,
@@ -330,7 +331,13 @@ class AppSupervisor:
         # 不先迁移直接拉起预览会立刻报 no such table。存量 FastAPI 项目无 pre_start_args，跳过。
         pre_start_args = get_stack_spec(stack).pre_start_args
         if pre_start_args is not None:
-            await run_pre_start_command(self.workspace, pre_start_args, log_path, env=spec.env)
+            # 命令本身不带解释器。沙箱预览用项目 venv 的 python；部署命令另写在 procCommand 里。
+            await run_pre_start_command(
+                self.workspace,
+                (str(project_python(self.workspace)), *pre_start_args),
+                log_path,
+                env=spec.env,
+            )
 
         return spec
 

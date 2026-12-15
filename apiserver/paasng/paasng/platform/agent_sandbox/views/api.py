@@ -30,6 +30,8 @@ from rest_framework import status, viewsets
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from paasng.infras.accounts.permissions.application import application_perm_class
+from paasng.infras.iam.permissions.resources.application import AppAction
 from paasng.platform.agent_sandbox.artifact import (
     archive_volume_file,
     build_download_url,
@@ -49,6 +51,7 @@ from paasng.platform.agent_sandbox.exceptions import (
     SandboxFileNotPreviewable,
     SandboxFileTooLarge,
     SandboxImageValidateError,
+    SandboxNotRunning,
     SandboxResourceLimitExceeded,
     SandboxServiceNotReady,
     VolumeGranteeNotFound,
@@ -58,7 +61,7 @@ from paasng.platform.agent_sandbox.exceptions import (
     VolumeShareLimitExceeded,
 )
 from paasng.platform.agent_sandbox.mixins import SandboxViewMixin, record_sandbox_request
-from paasng.platform.agent_sandbox.models import Volume
+from paasng.platform.agent_sandbox.models import Sandbox, Volume
 from paasng.platform.agent_sandbox.permissions import IsAPIGWVerifiedApp
 from paasng.platform.agent_sandbox.resident_daemon_client import get_resident_daemon_client
 from paasng.platform.agent_sandbox.sandbox import (
@@ -66,6 +69,7 @@ from paasng.platform.agent_sandbox.sandbox import (
     delete_sandbox,
     get_sandbox_client,
     list_sandboxes,
+    open_sandbox_webconsole,
 )
 from paasng.platform.agent_sandbox.serializers import (
     SandboxCodeRunInputSLZ,
@@ -80,6 +84,7 @@ from paasng.platform.agent_sandbox.serializers import (
     SandboxListQuerySLZ,
     SandboxProcessOutputSLZ,
     SandboxUploadFileInputSLZ,
+    SandboxWebConsoleOutputSLZ,
     VolumeCreateInputSLZ,
     VolumeFileDeleteInputSLZ,
     VolumeFileDownloadURLInputSLZ,
@@ -464,6 +469,26 @@ class AgentSandboxViewSet(viewsets.GenericViewSet, ApplicationCodeInPathMixin, S
             logger.exception("Failed to delete agent sandbox")
             raise error_codes.AGENT_SANDBOX_DELETE_FAILED
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AgentSandboxConsoleViewSet(AgentSandboxViewSet):
+    """开发者中心页面查看本应用的 Agent Sandbox，支持获取查看沙箱 webconsole 链接。"""
+
+    permission_classes = [IsAuthenticated, application_perm_class(AppAction.BASIC_DEVELOP)]
+
+    @swagger_auto_schema(tags=["agent_sandbox"], responses={status.HTTP_200_OK: SandboxWebConsoleOutputSLZ()})
+    def webconsole(self, request, code, sandbox_id):
+        """创建进入沙箱的 WebConsole 会话并返回链接，仅运行中的沙箱可用。"""
+        application = self.get_application()
+        sandbox = get_object_or_404(Sandbox, uuid=sandbox_id, application=application, deleted_at__isnull=True)
+        try:
+            session = open_sandbox_webconsole(sandbox, operator=request.user.username)
+        except SandboxNotRunning:
+            raise error_codes.AGENT_SANDBOX_NOT_RUNNING
+        except SandboxError as e:
+            logger.exception("Failed to create web console session for sandbox %s", sandbox.uuid)
+            raise error_codes.AGENT_SANDBOX_WEB_CONSOLE_FAILED.f(public_detail(e))
+        return Response(SandboxWebConsoleOutputSLZ(session).data)
 
 
 class AgentSandboxFSViewSet(SandboxViewMixin, viewsets.GenericViewSet):

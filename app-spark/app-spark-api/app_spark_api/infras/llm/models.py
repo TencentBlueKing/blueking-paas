@@ -201,7 +201,7 @@ async def _open_gateway_model(
     client = AsyncOpenAI(
         base_url=config.base_url,
         api_key=_GATEWAY_API_KEY_PLACEHOLDER,
-        default_headers=build_authorization_headers(config.access_token),
+        default_headers=build_authorization_headers(config.access_token, tenant_id=config.tenant_id),
         http_client=DefaultAsyncHttpxClient(transport=_WithoutAuthorization(transport)),
     )
     async with client:

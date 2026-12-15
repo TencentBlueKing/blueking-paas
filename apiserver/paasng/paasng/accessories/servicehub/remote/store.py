@@ -98,7 +98,7 @@ class MemoryStore(StoreMixin):
             legacy_svc = self._map_id_to_service.get(service["uuid"])
             if legacy_svc:
                 legacy_config = self._map_id_to_config[service["uuid"]]
-                if legacy_config["name"] != source_config.name:
+                if legacy_config.name != source_config.name:
                     raise ValueError(f"Service uuid={service['uuid']} with a different source name already exists")
 
             self._map_id_to_service[service["uuid"]] = service

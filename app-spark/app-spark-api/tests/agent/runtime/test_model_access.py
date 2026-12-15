@@ -33,7 +33,9 @@ APP_SECRET = "app-secret-value"
 TOKEN_APP_SECRET = "pub-secret-value"
 AUTH_API_URL = "http://apigw.example.com/auth_api/token/"
 SSM_URL = "https://bkssm.example.com/api/v1/auth/access-tokens"
-CREDENTIAL = UserCredential(type=UserCredentialType.BK_TICKET, value="login-cookie", username="alice")
+CREDENTIAL = UserCredential(
+    type=UserCredentialType.BK_TICKET, value="login-cookie", username="alice", tenant_id="default"
+)
 
 
 @pytest.fixture()
@@ -110,7 +112,9 @@ async def test_bk_token_site_exchanges_at_token_auth_endpoint(bkaidev_settings, 
     bkaidev_settings.TOKEN_AUTH_ENDPOINT = SSM_URL
     # SsmBackend 不发 env_name，把它配空不该拦下换票。
     bkaidev_settings.AUTH_ENV_NAME = ""
-    credential = UserCredential(type=UserCredentialType.BK_TOKEN, value="login-cookie", username="alice")
+    credential = UserCredential(
+        type=UserCredentialType.BK_TOKEN, value="login-cookie", username="alice", tenant_id="default"
+    )
 
     token = await fetch_bkaidev_access_token(credential, transport=token_transport)
 

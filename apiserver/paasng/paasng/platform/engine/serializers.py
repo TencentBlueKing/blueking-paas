@@ -33,6 +33,8 @@ from paasng.misc.monitoring.metrics.constants import MetricsResourceType, Metric
 from paasng.platform.applications.models import ModuleEnvironment
 from paasng.platform.bkapp_model.constants import ImagePullPolicy
 from paasng.platform.engine.constants import (
+    MAX_IMAGE_TAG_LENGTH,
+    SOURCE_VERSION_NAME_MAX_LENGTH,
     ConfigVarEnvName,
     DeployConditions,
     JobStatus,
@@ -66,7 +68,12 @@ class DeploymentAdvancedOptionsSLZ(serializers.Serializer):
     )
     build_only = serializers.BooleanField(help_text="是否仅构建, 不发布", default=False)
     special_tag = serializers.CharField(
-        help_text="指定构建的镜像 tag", required=False, allow_null=True, allow_blank=True
+        help_text="指定构建的镜像 tag",
+        required=False,
+        allow_null=True,
+        allow_blank=True,
+        max_length=MAX_IMAGE_TAG_LENGTH,
+        error_messages={"max_length": _("镜像 Tag 不能超过 {max_length} 个字符")},
     )
     build_id = serializers.CharField(
         help_text="构建产物ID, 提供该ID时将跳过构建", required=False, allow_null=True, allow_blank=True
@@ -85,7 +92,10 @@ class CreateDeploymentSLZ(serializers.Serializer):
         help_text="版本类型, 如 branch/tag/trunk",
     )
     version_name = serializers.CharField(
-        required=True, help_text="版本名称: 如 Tag Name/Branch Name/trunk/package_name"
+        required=True,
+        max_length=SOURCE_VERSION_NAME_MAX_LENGTH,
+        error_messages={"max_length": _("版本名称不能超过 {max_length} 个字符")},
+        help_text="版本名称: 如 Tag Name/Branch Name/trunk/package_name",
     )
     revision = serializers.CharField(
         required=False,

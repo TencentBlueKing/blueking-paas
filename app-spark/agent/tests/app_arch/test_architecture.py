@@ -16,7 +16,7 @@ from app_spark_agent.app_arch.python import (
     PYTHON_VERSION_FILENAME,
     build_proc_command,
 )
-from app_spark_agent.app_arch.stacks import AppStack, resolve_workspace_stack
+from app_spark_agent.app_arch.stacks import AppStack, StackSpec, resolve_workspace_stack
 from app_spark_agent.app_supervisor.app_spec import build_app_spec
 
 
@@ -28,7 +28,7 @@ def test_app_desc_contains_the_canonical_command_and_service_port(tmp_path: Path
         (
             "python manage.py migrate --noinput && "
             "exec python -m gunicorn config.wsgi:application --bind 0.0.0.0:5000 "
-            "--workers 1 --threads 4 --access-logfile - --error-logfile -"
+            "--workers 1 --access-logfile - --error-logfile -"
         ),
     ]
     assert (
@@ -70,36 +70,64 @@ module:
     )
 
 
-def test_resolve_workspace_stack_handles_new_explicit_and_legacy_workspaces(tmp_path: Path) -> None:
-    # Empty workspace defaults to Django.
-    assert resolve_workspace_stack(tmp_path) is AppStack.DJANGO
-
-    # Missing pyproject.toml still checks entry files before defaulting.
-    (tmp_path / "main.py").write_text("app = None\n")
-    assert resolve_workspace_stack(tmp_path) is AppStack.FASTAPI
-    (tmp_path / "main.py").unlink()
-
-    # Legacy FastAPI workspace without [tool.app-spark] stays FastAPI even if django is added
-    # without a manage.py skeleton.
-    (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname = "legacy"\ndependencies = ["fastapi>=0.143.0", "django>=6.0.8"]\n'
+def test_build_server_args_rejects_an_unknown_server_module() -> None:
+    spec = StackSpec(
+        stack=AppStack.FASTAPI,
+        import_path="main:app",
+        server_module="hypercorn",
+        server_options=(),
+        pre_start_args=None,
+        instructions="",
     )
-    assert resolve_workspace_stack(tmp_path) is AppStack.FASTAPI
 
-    # Explicit [tool.app-spark] marker wins even if both frameworks appear in dependencies.
-    (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname = "hybrid"\ndependencies = ["fastapi>=0.143.0", "django>=6.0.8"]\n'
-        '[tool.app-spark]\ntemplate = "django"\n'
-    )
-    assert resolve_workspace_stack(tmp_path) is AppStack.DJANGO
+    with pytest.raises(ValueError, match="hypercorn"):
+        spec.build_server_args(host="127.0.0.1", port=5000)
 
-    # Fallback to entry-file markers when pyproject.toml is malformed or names neither framework.
-    (tmp_path / "pyproject.toml").write_text("not valid toml = [\n")
-    (tmp_path / "main.py").write_text("app = None\n")
-    assert resolve_workspace_stack(tmp_path) is AppStack.FASTAPI
 
-    (tmp_path / "manage.py").write_text("# django\n")
-    assert resolve_workspace_stack(tmp_path) is AppStack.DJANGO
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        pytest.param({}, AppStack.DJANGO, id="empty-workspace"),
+        pytest.param({"main.py": "app = None\n"}, AppStack.FASTAPI, id="entry-file-without-pyproject"),
+        # Adding django to a legacy FastAPI project, without manage.py, must not flip the stack.
+        pytest.param(
+            {"pyproject.toml": '[project]\nname = "legacy"\ndependencies = ["fastapi>=0.143.0", "django>=6.0.8"]\n'},
+            AppStack.FASTAPI,
+            id="legacy-fastapi-with-django-dependency",
+        ),
+        pytest.param(
+            {
+                "pyproject.toml": (
+                    '[project]\nname = "hybrid"\ndependencies = ["fastapi>=0.143.0", "django>=6.0.8"]\n'
+                    '[tool.app-spark]\ntemplate = "django"\n'
+                )
+            },
+            AppStack.DJANGO,
+            id="explicit-template-wins",
+        ),
+        pytest.param(
+            {"pyproject.toml": "not valid toml = [\n", "main.py": "app = None\n"},
+            AppStack.FASTAPI,
+            id="malformed-pyproject-uses-main-py",
+        ),
+        pytest.param(
+            {
+                "pyproject.toml": "not valid toml = [\n",
+                "main.py": "app = None\n",
+                "manage.py": "# django\n",
+            },
+            AppStack.DJANGO,
+            id="malformed-pyproject-prefers-manage-py",
+        ),
+    ],
+)
+def test_resolve_workspace_stack(tmp_path: Path, files: dict[str, str], expected: AppStack) -> None:
+    """An explicit template wins; otherwise dependencies and entry files decide."""
+
+    for name, text in files.items():
+        (tmp_path / name).write_text(text)
+
+    assert resolve_workspace_stack(tmp_path) is expected
 
 
 def test_sync_creates_repairs_and_then_leaves_architecture_files_alone(tmp_path: Path) -> None:

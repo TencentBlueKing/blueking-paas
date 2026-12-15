@@ -12,9 +12,9 @@ apigateway:
 
 # 更新了 resource.yaml 后必须修改 title
 release:
-  version: 1.4.19
-  title: "Add patch_bk_plugin_profile for AIDEV."
-  comment: "Add a system API for AIDEV to partially update a bk_plugin's profile (introduction, contact, tag and distributors) with AIDEV-only permission."
+  version: 1.4.23
+  title: "Add sys_destroy_agent_sandbox for AIDEV."
+  comment: "Add a system API for AIDEV to destroy an Agent sandbox of any application (delete failed sandboxes, e.g. err_creating / err_deleting)."
 
 stages:
   - name: "prod"
@@ -148,6 +148,7 @@ grant_permissions:
       - "granted_ai_agent_distributors"
       - "delete_ai_agent_distributors"
       - "patch_bk_plugin_profile"
+      - "list_bk_plugin_tags"
       - "sys_module_offline"
       - "sys_get_offline_result"
       - "sys_get_repo_branches"
@@ -162,6 +163,9 @@ grant_permissions:
       - "build_sandbox_image"
       - "get_sandbox_image_by_build_id"
       - "grant_agent_sandbox_api_permissions"
+      - "sys_get_agent_sandbox"
+      - "sys_list_agent_sandboxes"
+      - "sys_destroy_agent_sandbox"
   - bk_app_code: bk-app-spark
     grant_dimension: "resource"
     resource_names:
@@ -173,6 +177,9 @@ grant_permissions:
       - "sys_interrupt_deployment"
       - "sys_module_offline"
       - "sys_get_offline_result"
+      - "sys_ensure_standalone_service_instance"
+      - "sys_get_standalone_service_instance"
+      - "sys_release_standalone_service_instance"
   - bk_app_code: bk_dbm
     grant_dimension: "resource"
     resource_names:

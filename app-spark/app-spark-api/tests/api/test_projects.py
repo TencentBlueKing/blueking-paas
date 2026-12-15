@@ -387,12 +387,12 @@ async def test_creating_from_a_prompt_enqueues_the_automatic_naming(aapi_client,
     monkeypatch.setattr(
         tasks.rename_project_from_prompt,
         "apply_async",
-        lambda *, args: enqueued.append(args),
+        lambda *, args, kwargs: enqueued.append((args, kwargs)),
     )
 
     body = (await create_from_prompt_via_api(aapi_client, "做一个番茄钟小工具")).json()
 
-    assert enqueued == [(body["project"]["id"], None)]
+    assert enqueued == [((body["project"]["id"], None), {"tenant_id": None})]
     record = await ProjIntRenaming.objects.aget(project_id=body["project"]["id"])
     assert record.status == constants.IntRenamingStatus.PENDING
 

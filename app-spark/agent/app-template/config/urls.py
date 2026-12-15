@@ -1,6 +1,5 @@
 """Root URL configuration for the workspace application."""
 
-from django.contrib import admin
 from django.contrib.auth.decorators import login_not_required
 from django.http import HttpRequest, HttpResponse
 from django.urls import path
@@ -14,5 +13,4 @@ def ping(_request: HttpRequest) -> HttpResponse:
 
 urlpatterns = [
     path("ping", ping, name="ping"),
-    path("admin/", admin.site.urls),
 ]

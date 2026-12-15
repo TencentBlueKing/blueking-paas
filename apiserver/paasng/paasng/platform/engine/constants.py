@@ -156,3 +156,9 @@ class KMSConfigVersionStatus(StrStructuredEnum):
     CREDENTIAL_CREATED = EnumField("credential_created", label=_("KMS 凭证已创建"))
     RESOURCES_APPLIED = EnumField("resources_applied", label=_("Kubernetes 资源已提交"))
     READY = EnumField("ready", label=_("Secret 已就绪"))
+
+
+# Docker 镜像 Tag 的长度上限, 由 docker 的 tag 规范决定 (reference 最大 128 字符)
+MAX_IMAGE_TAG_LENGTH = 128
+# 部署记录中源码版本名称的长度上限. 与 MAX_IMAGE_TAG_LENGTH 保持一致, 避免出现 "镜像能构建但部署记录存不下" 的情况
+SOURCE_VERSION_NAME_MAX_LENGTH = MAX_IMAGE_TAG_LENGTH

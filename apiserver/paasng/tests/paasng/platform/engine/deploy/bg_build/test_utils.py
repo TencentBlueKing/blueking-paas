@@ -17,6 +17,7 @@
 
 import base64
 import json
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Dict
 from unittest import mock
@@ -32,12 +33,14 @@ from paas_wl.utils.text import b64encode
 from paas_wl.workloads.images.kres_entities import ImageCredentials
 from paas_wl.workloads.images.models import AppImageCredential
 from paasng.platform.engine.deploy.bg_build.utils import (
+    generate_build_version_env_vars,
     generate_builder_env_vars,
     generate_slug_path,
     get_envs_from_pypi_url,
     prepare_slugbuilder_template,
     update_env_vars_with_metadata,
 )
+from paasng.platform.sourcectl.models import VersionInfo
 from tests.paasng.platform.engine.deploy.bg_build.conftest import (
     PLATFORM_PASSWORD,
     PROXY,
@@ -95,6 +98,58 @@ class TestEnvVars:
 
         assert metadata.extra_envs["a"] == env["a"]
         assert env["REQUIRED_BUILDPACKS"] == "git x https://github.com/x.git 1.1;tar x https://rgw.com/x.tar 1.2"
+
+
+class TestBuildVersionEnvVars:
+    """版本信息在编译期固化进二进制: 按 module 名拼出符号，交给 GO_LINKER_*"""
+
+    MODULE = "example.com/myapp"
+    CREATED = datetime(2026, 11, 24, 17, 50, 29, tzinfo=timezone(timedelta(hours=8)))
+
+    def _gen(self, module: str | None = MODULE, version_info: VersionInfo | None = None):
+        vi = version_info or VersionInfo(revision="baa6370f", version_name="old_version", version_type="branch")
+        return generate_build_version_env_vars(vi, self.CREATED, module)
+
+    def test_normal(self):
+        """符号路径 = <module>/pkg/version.<变量名>, AppVersion 由 GO_LINKER_SYMBOL 承载, 其余追加在 GO_LINKER_VALUE"""
+        env_vars = self._gen()
+
+        assert env_vars["GO_LINKER_SYMBOL"] == f"{self.MODULE}/pkg/version.AppVersion"
+        value = env_vars["GO_LINKER_VALUE"]
+        assert value.startswith("old_version")
+        assert f"-X {self.MODULE}/pkg/version.GitCommit=baa6370f" in value
+        assert "/pkg/version.BuildTime=" in value
+
+    @pytest.mark.parametrize(
+        ("module", "version_info", "expected_symbol_suffix", "missing"),
+        [
+            # 非 Go 应用: 完全不注入
+            (None, None, None, None),
+            # 值含空白: 该条跳过, -ldflags 按空白分词, 含空格会导致构建失败
+            (
+                MODULE,
+                VersionInfo(revision="baa 6370f", version_name="release 1.0", version_type="branch"),
+                "BuildTime",
+                ["AppVersion", "GitCommit"],
+            ),
+            # 值缺失: 只注入有值的那几条
+            (
+                MODULE,
+                VersionInfo(revision="baa6370f", version_name="", version_type="branch"),
+                "GitCommit",
+                ["AppVersion"],
+            ),
+        ],
+    )
+    def test_skipped(self, module, version_info, expected_symbol_suffix, missing):
+        remaining = self._gen(module=module, version_info=version_info)
+
+        if expected_symbol_suffix is None:
+            assert remaining == {}
+            return
+        assert remaining["GO_LINKER_SYMBOL"].endswith(expected_symbol_suffix)
+        for name in missing:
+            assert f"/pkg/version.{name}" not in remaining["GO_LINKER_VALUE"]
 
 
 @pytest.mark.usefixtures("_platform_registry", "user_credential", "signing_key")

@@ -37,8 +37,8 @@ SSM_URL = "https://bkssm.example.com/api/v1/auth/access-tokens"
 APP_SECRET = "app-secret-value"
 LOGIN_VALUE = "login-cookie-value"
 
-TICKET = UserCredential(type=UserCredentialType.BK_TICKET, value=LOGIN_VALUE, username="alice")
-BK_TOKEN = UserCredential(type=UserCredentialType.BK_TOKEN, value=LOGIN_VALUE, username="alice")
+TICKET = UserCredential(type=UserCredentialType.BK_TICKET, value=LOGIN_VALUE, username="alice", tenant_id="default")
+BK_TOKEN = UserCredential(type=UserCredentialType.BK_TOKEN, value=LOGIN_VALUE, username="alice", tenant_id="default")
 
 
 def make_backend(

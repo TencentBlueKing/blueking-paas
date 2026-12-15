@@ -17,7 +17,7 @@ Fields not present in the request body keep their current values; explicit null 
 | Parameter | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | introduction | string or null | No | Plugin introduction, max 512 chars; unchanged if absent, cleared on empty |
-| contact | string or null | No | Contacts separated by `;`, max 128 chars; unchanged if absent, cleared on empty |
+| contact | string or null | No | Contacts separated by `,`, max 128 chars; unchanged if absent, cleared on empty |
 | tag | int or null | No | Plugin tag ID, must be an existing tag; unchanged if absent, cleared on null |
 | distributors | string array | No | Distributor code_name list; unchanged if absent, replaced as a whole when given, cleared by an empty array |
 
@@ -27,8 +27,9 @@ At least one of the fields above is required.
 
 ```bash
 curl -X PATCH \
+  -H 'Content-Type: application/json' \
   -H 'X-Bkapi-Authorization: {"bk_app_code": "bk_aidev", "bk_app_secret": "***"}' \
-  -d '{"introduction": "agent plugin introduction", "tag": 1, "distributors": ["bkchat"]}' \
+  -d '{"introduction": "agent plugin introduction", "contact": "user1,user2", "tag": 1, "distributors": ["bkchat"]}' \
   --insecure \
   https://bkapi.example.com/prod/system/bk_plugins/ai-test/profile/
 ```
@@ -38,7 +39,7 @@ curl -X PATCH \
 ```json
 {
     "introduction": "agent plugin introduction",
-    "contact": "user1;user2",
+    "contact": "user1,user2",
     "tag": 1,
     "api_gw_name": "bp-ai-test",
     "api_gw_id": 1,
@@ -51,7 +52,7 @@ curl -X PATCH \
 | Field | Type | Required | Description |
 | --- | --- | --- | ---- |
 | introduction | null or string | No | Plugin introduction |
-| contact | null or string | No | Contacts separated by `;` |
+| contact | null or string | No | Contacts separated by `,` |
 | tag | null or int | No | Plugin tag ID |
 | api_gw_name | null or string | No | Bound API gateway name |
 | api_gw_id | null or int | No | Bound API gateway ID |

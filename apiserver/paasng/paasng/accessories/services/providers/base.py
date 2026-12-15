@@ -18,21 +18,20 @@
 import json
 import logging
 from abc import ABCMeta, abstractmethod
-from typing import ClassVar, Dict, Set
+from typing import ClassVar, Dict
 
 from django.db import transaction
 from django.utils.translation import gettext as _
 
 from paasng.accessories.services.exceptions import InsufficientResourceError
 from paasng.accessories.services.models import InstanceData, PreCreatedInstance
-from paasng.accessories.services.utils import gen_addons_cert_mount_path
+from paasng.accessories.services.tls import TLSConfig, has_cert_contents
 
 logger = logging.getLogger(__name__)
 
 
 class BaseProvider(metaclass=ABCMeta):
     display_name: ClassVar[str]
-    protected_keys: ClassVar[Set] = set()
 
     @abstractmethod
     def __init__(self, config: Dict):
@@ -82,36 +81,29 @@ class ResourcePoolProvider(BaseProvider):
                 cfg = instance.config
 
             tls = cfg.get("tls") or {}
-
-            enable_tls = False
-            provider_name = instance.plan.service.provider_name
-            # 如果实例配置中有证书，则在凭证部分中添加挂载证书的路径
+            service = instance.plan.service
             # 证书内容会在部署时候以 Secret 形式挂载到容器中
-            ca, cert, cert_key = tls.get("ca"), tls.get("cert"), tls.get("key")
+            enable_tls = has_cert_contents(tls)
+            instance_config = {
+                "__pk__": str(instance.pk),
+                "is_pre_created": True,
+                "provider_name": service.provider_name,
+                "enable_tls": enable_tls,
+                "recyclable": cfg.get("recyclable", False),
+            }
 
-            if tls:
-                enable_tls = bool(ca or cert or cert_key)
-                if ca:
-                    creds["ca"] = gen_addons_cert_mount_path(provider_name, "ca.crt")
+            tls_env_vars = {}
+            if enable_tls:
+                tls_config = TLSConfig.build(service.config, service.name, service.provider_name)
+                tls_env_vars = tls_config.build_env_vars(tls)
+                # 固化开通时的布局, 服务后续修改 tls_config 不影响已分配实例
+                instance_config["tls_layout"] = tls_config.to_snapshot()
 
-                if cert and cert_key:
-                    creds["cert"] = gen_addons_cert_mount_path(provider_name, "tls.crt")
-                    creds["cert_key"] = gen_addons_cert_mount_path(provider_name, "tls.key")
-
+            if tls and tls.get("insecure_skip_verify") in [True, "true", "True"]:
                 # 兼容各类 True 的情况
-                if tls.get("insecure_skip_verify") in [True, "true", "True"]:
-                    creds["insecure_skip_verify"] = "true"
+                creds["insecure_skip_verify"] = "true"
 
-            return InstanceData(
-                credentials=creds,
-                config={
-                    "__pk__": str(instance.pk),
-                    "is_pre_created": True,
-                    "provider_name": provider_name,
-                    "enable_tls": enable_tls,
-                    "recyclable": cfg.get("recyclable", False),
-                },
-            )
+            return InstanceData(credentials=creds, tls_env_vars=tls_env_vars, config=instance_config)
 
     def delete(self, instance_data: InstanceData) -> None:
         """如果实例可回收, 则将实例重新放回资源池."""

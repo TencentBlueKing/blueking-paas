@@ -17,6 +17,7 @@
 
 import logging
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
 import cattr
@@ -56,6 +57,7 @@ from paasng.platform.engine.configurations.registry_proxy import (
 from paasng.platform.engine.constants import BuildStatus, JobStatus, RuntimeType
 from paasng.platform.engine.deploy.base import DeployPoller
 from paasng.platform.engine.deploy.bg_build.bg_build import start_bg_build_process
+from paasng.platform.engine.deploy.bg_build.utils import generate_build_version_env_vars
 from paasng.platform.engine.deploy.release import start_release_step
 from paasng.platform.engine.exceptions import (
     DeployShouldAbortError,
@@ -73,6 +75,7 @@ from paasng.platform.engine.utils.source import (
     get_deploy_desc_handler_by_version,
     get_dockerignore,
     get_source_package_path,
+    read_go_module_path,
     tag_module_from_source_files,
 )
 from paasng.platform.engine.workflow import DeploymentCoordinator, DeploymentStateMgr, DeployProcedure, DeployStep
@@ -138,6 +141,7 @@ class BaseBuilder(DeployStep):
                 raise
 
             tag_module_from_source_files(module, source_dir)
+            self.process_downloaded_source(source_dir)
             with generate_temp_file(suffix=".tar.gz") as package_path:
                 compress_directory_ext(source_dir, package_path, should_ignore=should_ignore)
                 check_source_package(self.engine_app, package_path, self.stream)
@@ -145,6 +149,9 @@ class BaseBuilder(DeployStep):
                 make_blob_store(bucket=settings.BLOBSTORE_BUCKET_APP_SOURCE).upload_file(
                     package_path, source_destination_path
                 )
+
+    def process_downloaded_source(self, source_dir: Path) -> None:
+        """对已下载解压的源码做构建前置处理, 子类按需覆写"""
 
     def handle_app_description(self) -> DeployHandleResult:
         """Handle the description files for deployment. It try to parse the app description
@@ -235,6 +242,12 @@ class BaseBuilder(DeployStep):
 class ApplicationBuilder(BaseBuilder):
     """The main controller for building an application via Buildpack"""
 
+    # 应用 go.mod 中的 module 名, 打包源码时读取, 用于把版本信息固化进 Go 二进制
+    go_module_path: str | None = None
+
+    def process_downloaded_source(self, source_dir: Path) -> None:
+        self.go_module_path = read_go_module_path(source_dir)
+
     @DeployStep.procedures
     def start(self):
         # Trigger signal
@@ -308,6 +321,18 @@ class ApplicationBuilder(BaseBuilder):
             invoke_message=self.deployment.advanced_options.invoke_message or _("发布时自动构建"),
             buildpacks_info=build_info.buildpacks_info,
         )
+
+        # 固化构建版本信息进 Go 二进制 (符号路径由应用的 module 名拼出, 非 Go 应用自动跳过)
+        # 平台注入优先: 应用配置了同名环境变量时会被覆盖
+        version_env_vars = generate_build_version_env_vars(
+            version_info=self.version_info, created=build_process.created, module_path=self.go_module_path
+        )
+        overridden = set(version_env_vars) & set(extra_envs)
+        if overridden:
+            keys = ", ".join(sorted(overridden))
+            logger.warning("platform-injected env vars override user-configured ones: %s", keys)
+            self.stream.write_message(Style.Warning(_("平台注入的环境变量覆盖了应用配置的同名变量: {}").format(keys)))
+        extra_envs.update(version_env_vars)
 
         # Start the background build process
         build_metadata = BuildMetadata(

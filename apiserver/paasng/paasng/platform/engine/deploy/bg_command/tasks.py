@@ -17,7 +17,7 @@
 
 import logging
 from dataclasses import asdict
-from typing import Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 from blue_krill.redis_tools.messaging import StreamChannel
 from celery import shared_task
@@ -88,7 +88,10 @@ def execute_bg_command(
     else:
         stream = ConsoleStream()
 
-    mounts = [SecretFileMount(**{**m, "sub_paths": tuple(m["sub_paths"])}) for m in secret_mounts or []]
+    mounts = []
+    for m in secret_mounts or []:
+        fields: Dict[str, Any] = {**m, "sub_paths": tuple(m["sub_paths"])}
+        mounts.append(SecretFileMount(**fields))
     executor = AppCommandExecutor(command=command, stream=stream, extra_envs=extra_envs or {}, secret_mounts=mounts)
     executor.perform()
 

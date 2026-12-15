@@ -37,7 +37,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	paasv1alpha1 "bk.tencent.com/paas-app-operator/api/v1alpha1"
 	paasv1alpha2 "bk.tencent.com/paas-app-operator/api/v1alpha2"
+	"bk.tencent.com/paas-app-operator/pkg/config"
 	"bk.tencent.com/paas-app-operator/pkg/controllers/bkapp/common/labels"
 	hookres "bk.tencent.com/paas-app-operator/pkg/controllers/bkapp/hooks/resources"
 )
@@ -111,6 +113,24 @@ var _ = Describe("Test HookReconciler", func() {
 			Expect(ret.IsFinished).To(BeTrue())
 		})
 
+		It("keeps a running hook within the configured timeout", func() {
+			originalConfig := config.Global
+			DeferCleanup(config.SetConfig, originalConfig)
+			config.SetConfig(&paasv1alpha1.ProjectConfig{HookExecuteTimeoutSeconds: 1200})
+
+			hook, err := hookres.BuildPreReleaseHook(bkapp, nil)
+			Expect(err).NotTo(HaveOccurred())
+			hook.Pod.Status.Phase = corev1.PodRunning
+			// A 16-minute-old hook exceeds the default but should still be running.
+			hook.Pod.SetCreationTimestamp(metav1.NewTime(time.Now().Add(-16 * time.Minute)))
+			r := NewHookReconciler(builder.WithObjects(bkapp, hook.Pod).Build())
+
+			ret := r.Reconcile(ctx, bkapp)
+			Expect(ret.Error()).NotTo(HaveOccurred())
+			Expect(ret.Duration()).To(Equal(20 * time.Minute))
+			Expect(bkapp.Status.Phase).NotTo(Equal(paasv1alpha2.AppFailed))
+		})
+
 		DescribeTable(
 			"test with different phase",
 			func(
@@ -138,12 +158,12 @@ var _ = Describe("Test HookReconciler", func() {
 				Expect(ret.Duration()).To(Equal(requeueAfter))
 				Expect(ret.Error()).To(errMatcher)
 			},
-			Entry("pending", corev1.PodPending, metav1.Now(), true, hookres.HookExecuteTimeoutThreshold, BeNil()),
-			Entry("running", corev1.PodRunning, metav1.Now(), true, hookres.HookExecuteTimeoutThreshold, BeNil()),
+			Entry("pending", corev1.PodPending, metav1.Now(), true, config.DefaultHookExecuteTimeout, BeNil()),
+			Entry("running", corev1.PodRunning, metav1.Now(), true, config.DefaultHookExecuteTimeout, BeNil()),
 			Entry(
 				"running timeout",
 				corev1.PodRunning,
-				metav1.NewTime(time.Now().Add(-hookres.HookExecuteTimeoutThreshold)),
+				metav1.NewTime(time.Now().Add(-config.DefaultHookExecuteTimeout)),
 				true,
 				time.Duration(0),
 				BeNil(),
@@ -220,7 +240,7 @@ var _ = Describe("Test HookReconciler", func() {
 
 			Expect(ret.Error()).NotTo(HaveOccurred())
 			Expect(ret.ShouldAbort()).To(BeTrue())
-			Expect(ret.Duration()).To(Equal(hookres.HookExecuteTimeoutThreshold))
+			Expect(ret.Duration()).To(Equal(config.DefaultHookExecuteTimeout))
 			Expect(bkapp.Status.Phase).NotTo(Equal(paasv1alpha2.AppFailed))
 
 			hookStatus := bkapp.Status.FindHookStatus(paasv1alpha2.HookPreRelease)
@@ -263,7 +283,7 @@ var _ = Describe("Test HookReconciler", func() {
 				ctx,
 				r.Client,
 				bkapp,
-				hookres.HookExecuteTimeoutThreshold,
+				config.DefaultHookExecuteTimeout,
 			)
 
 			Expect(finished).To(BeFalse())
@@ -287,7 +307,7 @@ var _ = Describe("Test HookReconciler", func() {
 				ctx,
 				r.Client,
 				bkapp,
-				hookres.HookExecuteTimeoutThreshold,
+				config.DefaultHookExecuteTimeout,
 			)
 
 			Expect(finished).To(BeFalse())
@@ -344,7 +364,7 @@ var _ = Describe("Test HookReconciler", func() {
 			Entry(
 				"pending",
 				corev1.PodPending,
-				hookres.HookExecuteTimeoutThreshold,
+				config.DefaultHookExecuteTimeout,
 				false,
 				false,
 				metav1.ConditionFalse,
@@ -352,7 +372,7 @@ var _ = Describe("Test HookReconciler", func() {
 			Entry(
 				"running",
 				corev1.PodRunning,
-				hookres.HookExecuteTimeoutThreshold,
+				config.DefaultHookExecuteTimeout,
 				false,
 				false,
 				metav1.ConditionFalse,
@@ -368,7 +388,7 @@ var _ = Describe("Test HookReconciler", func() {
 			Entry(
 				"success",
 				corev1.PodSucceeded,
-				hookres.HookExecuteTimeoutThreshold,
+				config.DefaultHookExecuteTimeout,
 				true,
 				false,
 				metav1.ConditionTrue,
@@ -376,7 +396,7 @@ var _ = Describe("Test HookReconciler", func() {
 		)
 
 		It("Check succeeded Pod update status", func() {
-			finished, err := updatePreReleaseHook(corev1.PodSucceeded, hookres.HookExecuteTimeoutThreshold)
+			finished, err := updatePreReleaseHook(corev1.PodSucceeded, config.DefaultHookExecuteTimeout)
 
 			Expect(finished).To(BeTrue())
 			Expect(err).NotTo(HaveOccurred())
@@ -420,11 +440,11 @@ var _ = Describe("Test HookReconciler", func() {
 			Expect(state.Failed()).To(Equal(failed))
 			Expect(state.TimeoutExceededProgressing(timeoutThreshold)).To(Equal(timeout))
 		},
-			Entry("pending", corev1.PodPending, hookres.HookExecuteTimeoutThreshold, true, false, false, false),
-			Entry("running", corev1.PodRunning, hookres.HookExecuteTimeoutThreshold, true, false, false, false),
+			Entry("pending", corev1.PodPending, config.DefaultHookExecuteTimeout, true, false, false, false),
+			Entry("running", corev1.PodRunning, config.DefaultHookExecuteTimeout, true, false, false, false),
 			Entry("running timeout", corev1.PodRunning, time.Duration(-1), true, false, false, true),
-			Entry("success", corev1.PodSucceeded, hookres.HookExecuteTimeoutThreshold, false, true, false, false),
-			Entry("failed", corev1.PodFailed, hookres.HookExecuteTimeoutThreshold, false, false, true, false),
+			Entry("success", corev1.PodSucceeded, config.DefaultHookExecuteTimeout, false, true, false, false),
+			Entry("failed", corev1.PodFailed, config.DefaultHookExecuteTimeout, false, false, true, false),
 		)
 	})
 

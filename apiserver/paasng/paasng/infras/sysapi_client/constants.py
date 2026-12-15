@@ -62,9 +62,14 @@ class ClientAction(StrStructuredEnum):
     DEPLOY_APPLICATIONS = EnumField("sysapi:deploy:applications", label=_("部署/下架应用"))
     READ_AI_AGENT_APP = EnumField("sysapi:read:ai-agent-app", label=_("查询 AI Agent 应用信息"))
     MANAGE_AI_AGENT_PROCESS = EnumField("sysapi:manage:ai-agent-process", label=_("管理 AI Agent 应用进程"))
+    # 管理 AI Agent 应用下的沙箱, 只给 AIDEV 使用
+    MANAGE_AI_AGENT_SANDBOX = EnumField("sysapi:manage:ai-agent-sandbox", label=_("管理 AI Agent 应用沙箱"))
 
     # 仅供 AppSpark 使用
     CREATE_APP_SPARK_APP = EnumField("sysapi:create:app-spark-app", label=_("创建 AppSpark 应用"))
+
+    # 第三方系统不经开发者中心应用，直接申请、查询、释放增强服务实例
+    MANAGE_STANDALONE_SERVICES = EnumField("sysapi:manage:standalone-services", label=_("管理独立增强服务实例"))
 
     # 云 API 管理: 查询网关 / MCP Server 与其接口, 以应用身份申请权限并查询申请状态
     MANAGE_CLOUD_API = EnumField("sysapi:manage:cloud-api", label=_("云 API 管理"))

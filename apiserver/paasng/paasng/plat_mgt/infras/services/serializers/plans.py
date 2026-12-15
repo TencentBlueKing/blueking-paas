@@ -19,6 +19,7 @@ from rest_framework import serializers
 
 from paasng.accessories.servicehub.services import PlanObj
 from paasng.accessories.services.models import PreCreatedInstance
+from paasng.accessories.services.tls import TLSConfig
 
 from .pre_created_instances import PreCreatedInstanceOutputSLZ
 
@@ -39,7 +40,19 @@ class PlanUpsertInputSLZ(BasePlanObjSLZ):
     properties = serializers.JSONField(required=False, default=dict)
 
 
-class PlanWithSvcSLZ(BasePlanObjSLZ):
+class TLSConfigMixin(serializers.Serializer):
+    """输出方案对应服务的 TLS 挂载布局, 添加实例时据此展示证书路径与环境变量名"""
+
+    tls_config = serializers.SerializerMethodField(help_text="已补齐默认值的 TLS 挂载配置")
+
+    def get_tls_config(self, plan: PlanObj) -> dict:
+        if not (service := plan.service) or not service.config.get("tls"):
+            return {}
+        tls_config = TLSConfig.build(service.config, service.name, service.config.get("provider_name"))
+        return tls_config.to_snapshot()
+
+
+class PlanWithSvcSLZ(TLSConfigMixin, BasePlanObjSLZ):
     tenant_id = serializers.CharField(help_text="所属租户")
 
     service_name = serializers.CharField(source="service.name", read_only=True)
@@ -56,7 +69,7 @@ class PlanWithSvcSLZ(BasePlanObjSLZ):
         return []
 
 
-class PlanWithPreCreatedInstanceSLZ(BasePlanObjSLZ):
+class PlanWithPreCreatedInstanceSLZ(TLSConfigMixin, BasePlanObjSLZ):
     tenant_id = serializers.CharField(help_text="所属租户")
 
     pre_created_instances = serializers.SerializerMethodField()

@@ -16,11 +16,18 @@
 
 """Client for the bkaidev LLM gateway, the one a bkaidev-sourced Runtime calls its model through."""
 
-from app_spark_api.infras.bkaidev.client import BkAidevGatewayClient, build_authorization_headers
+from app_spark_api.infras.bkaidev.client import (
+    BK_TENANT_ID_HEADER,
+    BKAPI_AUTHORIZATION_HEADER,
+    BkAidevGatewayClient,
+    build_authorization_headers,
+)
 from app_spark_api.infras.bkaidev.entities import GatewayModel, GatewayModelProperty
 from app_spark_api.infras.bkaidev.exceptions import BkAidevGatewayError
 
 __all__ = [
+    "BKAPI_AUTHORIZATION_HEADER",
+    "BK_TENANT_ID_HEADER",
     "BkAidevGatewayClient",
     "BkAidevGatewayError",
     "GatewayModel",

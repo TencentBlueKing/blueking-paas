@@ -15,7 +15,7 @@
 # to the current version of the project delivered to anyone in the future.
 
 import functools
-from typing import Dict
+from typing import Any, Dict
 from unittest import mock
 
 import pytest
@@ -76,6 +76,31 @@ from paasng.platform.modules.constants import DeployHookType
 from tests.utils.basic import generate_random_string
 
 pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
+
+
+@define
+class FakeSvcInstance:
+    """TLS 挂载测试用的增强服务实例替身"""
+
+    config: Dict[str, Any]
+
+
+@define
+class FakeService:
+    name: str
+    config: Dict
+
+
+@define
+class FakeSvcRelation:
+    instance: FakeSvcInstance
+    service: FakeService
+
+    def get_instance(self):
+        return self.instance
+
+    def get_service(self):
+        return self.service
 
 
 @pytest.fixture()
@@ -520,23 +545,18 @@ class TestMountsManifestConstructor:
         ]
 
     def test_tls_credentials(self, bk_module, blank_resource):
-        @define
-        class FakeSvcInstance:
-            config: Dict[str, str]
-
-        @define
-        class FakeSvcRelation:
-            instance: FakeSvcInstance
-
-            def get_instance(self):
-                return self.instance
-
         with mock.patch(
             "paasng.platform.bkapp_model.manifest.list_provisioned_tls_enabled_rels",
             new=lambda env: (
                 [
-                    FakeSvcRelation(instance=FakeSvcInstance(config={"provider_name": "redis"})),
-                    FakeSvcRelation(instance=FakeSvcInstance(config={"provider_name": "mysql"})),
+                    FakeSvcRelation(
+                        instance=FakeSvcInstance(config={"provider_name": "redis"}),
+                        service=FakeService(name="redis", config={"provider_name": "pool"}),
+                    ),
+                    FakeSvcRelation(
+                        instance=FakeSvcInstance(config={"provider_name": "mysql"}),
+                        service=FakeService(name="mysql", config={"provider_name": "pool"}),
+                    ),
                 ]
                 if env.environment == "stag"
                 else []

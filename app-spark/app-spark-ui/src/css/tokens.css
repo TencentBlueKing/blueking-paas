@@ -30,9 +30,6 @@
   --interaction-w: 400px;
   --spark-shape: polygon(50% 0, 61% 39%, 100% 50%, 61% 61%, 50% 100%, 39% 61%, 0 50%, 39% 39%);
   --spark-gradient: linear-gradient(135deg, #ffb547 0%, #ff5f8f 52%, #7c5cff 100%);
-  --brand-gradient: linear-gradient(135deg, #4fa3d9 0%, #3d6dff 55%, #3a3fa8 100%);
-  --brand-glow: rgba(61, 109, 255, 0.32);
-  --brand-glow-strong: rgba(61, 109, 255, 0.55);
   --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
   --font-mono: Menlo, Consolas, monospace;
 }

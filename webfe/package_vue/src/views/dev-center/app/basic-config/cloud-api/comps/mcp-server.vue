@@ -295,6 +295,7 @@ export default {
         this.catchErrorHandler(e);
       } finally {
         this.isLoading = false;
+        this.$emit('data-ready');
       }
     },
 

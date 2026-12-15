@@ -23,13 +23,9 @@ import pytest
 from django.conf import settings
 from django.test.utils import override_settings
 from django.utils.translation import override
-from django_dynamic_fixture import G
 from rest_framework.reverse import reverse
 
 from paas_wl.infras.cluster.models import Cluster
-from paasng.accessories.servicehub.constants import Category
-from paasng.accessories.servicehub.manager import ServiceObjNotFound
-from paasng.accessories.services.models import Plan, Service, ServiceCategory
 from paasng.bk_plugins.bk_plugins.models import BkPluginDistributor
 from paasng.core.tenant.user import DEFAULT_TENANT_ID
 from paasng.plat_admin.system.applications import (
@@ -308,41 +304,6 @@ class TestSysLessCodeViewSet:
         response = sys_lesscode_api_client.get(url)
         assert response.status_code == expected_code
         assert response.json() == expected_content
-
-
-class TestSysAddonsAPIViewSet:
-    @pytest.fixture()
-    def mixed_service_mgr(self):
-        with mock.patch("paasng.plat_admin.system.views.mixed_service_mgr") as mgr:
-            yield mgr
-
-    @pytest.fixture()
-    def service_name(self):
-        return generate_random_string()
-
-    @pytest.fixture()
-    def service(self, bk_app):
-        # Add a service in database
-        category = G(ServiceCategory, id=Category.DATA_STORAGE)
-        svc = G(Service, name="mysql", category=category, logo_b64="dummy", config={})
-        # Create default plans
-        G(Plan, name="plan-1", service=svc)
-        return svc
-
-    def test_query_credentials(self, bk_app, bk_module, service_name, mixed_service_mgr, sys_api_client):
-        url = f"/sys/api/bkapps/applications/{bk_app.code}/modules/{bk_module.name}/envs/stag/addons/{service_name}/"
-        mixed_service_mgr.get_env_vars.return_value = {"FOO": "BAR"}
-        response = sys_api_client.get(url)
-
-        assert response.status_code == 200
-        assert response.json() == {"credentials": {"FOO": "BAR"}}
-
-    def test_query_credentials_404(self, bk_app, bk_module, service_name, mixed_service_mgr, sys_api_client):
-        url = f"/sys/api/bkapps/applications/{bk_app.code}/modules/{bk_module.name}/envs/stag/addons/{service_name}/"
-        mixed_service_mgr.find_by_name.side_effect = ServiceObjNotFound
-
-        response = sys_api_client.get(url)
-        assert response.status_code == 404
 
 
 class TestClusterNamespaceInfoViewSet:

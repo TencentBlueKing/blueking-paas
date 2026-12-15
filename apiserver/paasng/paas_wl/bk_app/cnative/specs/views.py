@@ -52,7 +52,7 @@ from paas_wl.bk_app.cnative.specs.serializers import (
 )
 from paas_wl.utils.error_codes import error_codes
 from paas_wl.workloads.images.models import AppUserCredential
-from paasng.infras.accounts.permissions.application import application_perm_class
+from paasng.infras.accounts.permissions.application import app_view_actions_perm, application_perm_class
 from paasng.infras.iam.permissions.resources.application import AppAction
 from paasng.misc.audit.constants import OperationEnum, OperationTarget
 from paasng.misc.audit.service import DataDetail, add_app_audit_record
@@ -156,7 +156,14 @@ class ImageRepositoryView(GenericViewSet, ApplicationCodeInPathMixin):
 
 
 class VolumeMountViewSet(GenericViewSet, ApplicationCodeInPathMixin):
-    permission_classes = [IsAuthenticated, application_perm_class(AppAction.VIEW_BASIC_INFO)]
+    # 列表是查看。创建、修改、删除都会改挂载，默认走基础开发。
+    permission_classes = [
+        IsAuthenticated,
+        app_view_actions_perm(
+            {"list": AppAction.VIEW_BASIC_INFO},
+            default_action=AppAction.BASIC_DEVELOP,
+        ),
+    ]
     pagination_class = LimitOffsetPagination
 
     @swagger_auto_schema(query_serializer=QueryMountsSLZ, responses={200: MountSLZ(many=True)})
@@ -333,7 +340,14 @@ class VolumeMountViewSet(GenericViewSet, ApplicationCodeInPathMixin):
 
 
 class MountSourceViewSet(GenericViewSet, ApplicationCodeInPathMixin):
-    permission_classes = [IsAuthenticated, application_perm_class(AppAction.VIEW_BASIC_INFO)]
+    # 列表是查看。创建、改名、删除挂载源默认走基础开发。
+    permission_classes = [
+        IsAuthenticated,
+        app_view_actions_perm(
+            {"list": AppAction.VIEW_BASIC_INFO},
+            default_action=AppAction.BASIC_DEVELOP,
+        ),
+    ]
 
     @swagger_auto_schema(query_serializer=QueryMountSourcesSLZ, responses={200: MountSourceSLZ(many=True)})
     def list(self, request, code):

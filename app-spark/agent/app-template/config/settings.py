@@ -1,24 +1,29 @@
 """Django settings for the workspace application."""
 
-import os
 from pathlib import Path
+
+import environ
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# Process environment only. Developer Center and the sandbox inject variables directly;
+# there is no .env file to commit.
+env = environ.Env()
+
 # Developer Center injects BKPAAS_ENVIRONMENT ("stag" / "prod") and BKPAAS_APP_SECRET at runtime.
 # Build-time collectstatic and sandbox preview leave BKPAAS_ENVIRONMENT unset.
-BKPAAS_ENVIRONMENT = os.environ.get("BKPAAS_ENVIRONMENT", "")
-BKPAAS_ENGINE_REGION = os.environ.get("BKPAAS_ENGINE_REGION", "default")
+BKPAAS_ENVIRONMENT = env.str("BKPAAS_ENVIRONMENT", default="")
+BKPAAS_ENGINE_REGION = env.str("BKPAAS_ENGINE_REGION", default="default")
 
 # In Developer Center deployments DEBUG must always stay False; sandbox/local defaults to True.
 if BKPAAS_ENVIRONMENT:
     DEBUG = False
 else:
-    DEBUG = os.environ.get("DJANGO_DEBUG", "true").lower() in ("1", "true", "yes")
+    DEBUG = env.bool("DJANGO_DEBUG", default=True)
 
 # Follow blueapps convention: prefer explicit override, then per-app BKPAAS_APP_SECRET.
 # Only fall back to a dev placeholder when BKPAAS_ENVIRONMENT is unset (sandbox preview & build collectstatic).
-SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY") or os.environ.get("BKPAAS_APP_SECRET") or ""
+SECRET_KEY = env.str("DJANGO_SECRET_KEY", default="") or env.str("BKPAAS_APP_SECRET", default="")
 if not SECRET_KEY:
     if BKPAAS_ENVIRONMENT:
         raise RuntimeError("BKPAAS_APP_SECRET or DJANGO_SECRET_KEY must be set when BKPAAS_ENVIRONMENT is set.")
@@ -26,22 +31,21 @@ if not SECRET_KEY:
     SECRET_KEY = "dev-insecure-change-me"
 
 # Dynamic sandbox preview hosts and PaaS domains are not known ahead of time.
-_raw_hosts = os.environ.get("DJANGO_ALLOWED_HOSTS", "*")
-ALLOWED_HOSTS = [host.strip() for host in _raw_hosts.split(",") if host.strip()]
+# env.list does not strip each piece, so "a, b" would keep the leading space.
+ALLOWED_HOSTS = [host for host in env.list("DJANGO_ALLOWED_HOSTS", cast=str.strip, default=["*"]) if host]
 
 # E2B preview proxy and PaaS Ingress terminate TLS before forwarding HTTP to the container.
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 USE_X_FORWARDED_HOST = True
 
-_raw_csrf_origins = os.environ.get("DJANGO_CSRF_TRUSTED_ORIGINS", "")
-CSRF_TRUSTED_ORIGINS = [origin.strip() for origin in _raw_csrf_origins.split(",") if origin.strip()]
+CSRF_TRUSTED_ORIGINS = [
+    origin for origin in env.list("DJANGO_CSRF_TRUSTED_ORIGINS", cast=str.strip, default=[]) if origin
+]
 
 INSTALLED_APPS = [
-    "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",
-    "django.contrib.messages",
     "django.contrib.staticfiles",
     "bkpaas_auth",
     "config.ProjectConfig",
@@ -53,9 +57,9 @@ AUTHENTICATION_BACKENDS = [
 
 # 蓝鲸统一登录配置：直接复用开发者中心注入的环境变量，无需单独配置。
 # bkpaas_auth 验票时固定读取 BKAUTH_TOKEN_APP_CODE / BKAUTH_TOKEN_SECRET_KEY，直接绑定平台注入的应用凭据。
-LOGIN_URL = os.environ.get("BKPAAS_LOGIN_URL") or os.environ.get("BK_LOGIN_URL", "")
-BKAUTH_TOKEN_APP_CODE = os.environ.get("BKPAAS_APP_ID", "")
-BKAUTH_TOKEN_SECRET_KEY = os.environ.get("BKPAAS_APP_SECRET", "")
+LOGIN_URL = env.str("BKPAAS_LOGIN_URL", default="") or env.str("BK_LOGIN_URL", default="")
+BKAUTH_TOKEN_APP_CODE = env.str("BKPAAS_APP_ID", default="")
+BKAUTH_TOKEN_SECRET_KEY = env.str("BKPAAS_APP_SECRET", default="")
 
 # 内部版（ieod）使用 bk_ticket，社区/企业版使用 bk_token。
 BKAUTH_BACKEND_TYPE = "bk_ticket" if BKPAAS_ENGINE_REGION == "ieod" else "bk_token"
@@ -64,7 +68,7 @@ BKAUTH_BACKEND_TYPE = "bk_ticket" if BKPAAS_ENGINE_REGION == "ieod" else "bk_tok
 BKAUTH_ENABLE_MULTI_TENANT_MODE = (
     bool(BKPAAS_ENVIRONMENT)
     and BKAUTH_BACKEND_TYPE == "bk_token"
-    and os.environ.get("BKPAAS_MULTI_TENANT_MODE", "").lower() == "true"
+    and env.bool("BKPAAS_MULTI_TENANT_MODE", default=False)
 )
 
 # 按登录体系推导验票接口：
@@ -74,7 +78,7 @@ if BKAUTH_BACKEND_TYPE == "bk_ticket":
     BKAUTH_USER_INFO_APIGW_URL = ""
     BKAUTH_USER_COOKIE_VERIFY_URL = f"{LOGIN_URL.rstrip('/')}/user/get_info/" if LOGIN_URL else ""
 else:
-    _api_url_tmpl = os.environ.get("BK_API_URL_TMPL", "")
+    _api_url_tmpl = env.str("BK_API_URL_TMPL", default="")
     BKAUTH_USER_INFO_APIGW_URL = (
         f"{_api_url_tmpl.format(api_name='bk-login').rstrip('/')}/prod/login/api/v3/open/bk-tokens/userinfo/"
         if "{api_name}" in _api_url_tmpl
@@ -91,7 +95,6 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
-    "django.contrib.messages.middleware.MessageMiddleware",
 ]
 if BKPAAS_ENVIRONMENT:
     MIDDLEWARE.extend(
@@ -116,7 +119,6 @@ TEMPLATES = [
             "context_processors": [
                 "django.template.context_processors.request",
                 "django.contrib.auth.context_processors.auth",
-                "django.contrib.messages.context_processors.messages",
             ],
         },
     },

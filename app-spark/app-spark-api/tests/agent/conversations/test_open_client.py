@@ -25,11 +25,14 @@ from app_spark_api.agent.conversations.models import Conversation
 from app_spark_api.agent.runtime import AgentRuntimeHandle, BkAidevModelAccess, GitRemote
 from app_spark_api.infras.bk_access_token import UserCredential, UserCredentialType
 
-CREDENTIAL = UserCredential(type=UserCredentialType.BK_TICKET, value="login-cookie", username="alice")
+CREDENTIAL = UserCredential(
+    type=UserCredentialType.BK_TICKET, value="login-cookie", username="alice", tenant_id="default"
+)
 MODEL_ACCESS = BkAidevModelAccess(
     base_url="https://bkaidev.apigw.example.com/prod/openapi/aidev/gateway/llm/v1",
     model_id="deepseek-v4-flash",
     access_token="user-token",
+    tenant_id=CREDENTIAL.tenant_id,
 )
 REMOTE = GitRemote(clone_url="http://git.example/p.git", branch="main", username="bot", token="repo-token")
 

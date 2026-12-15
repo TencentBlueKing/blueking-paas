@@ -33,8 +33,8 @@ from paasng.utils.validators import str2bool
 
 class Command(BaseCommand):
     help = (
-        "按 YAML 文件为租户写入集群、增强服务方案 / 资源池、绑定策略与日志配置（只新建缺失数据，已存在则跳过），"
-        "配置格式参考 paasng/plat_admin/initialization/tenant_resources/example.yaml"
+        "新增租户时，按 YAML 文件批量写入集群、增强服务方案 / 资源池、绑定策略与日志配置"
+        "（只新建缺失数据，已存在则跳过），配置格式参考 paasng/plat_admin/initialization/tenant_resources/example.yaml"
     )
 
     def add_arguments(self, parser):

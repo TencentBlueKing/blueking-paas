@@ -172,10 +172,9 @@ export default {
       }
 
       try {
-        const content = decoder.decode(buffer);
-        return content.includes('\0') ? { error: '不支持的文件类型' } : { content };
+        return { content: decoder.decode(buffer) };
       } catch {
-        return { error: '不支持的文件类型' };
+        return { error: '不支持该文件类型' };
       }
     },
     async submitFiles() {
@@ -190,25 +189,25 @@ export default {
         let totalBytes = this.contentSize;
 
         for (const entry of this.pendingFiles) {
-          const { name } = entry.file;
+          const { name, size } = entry.file;
           if (names.has(name)) {
             entry.error = '文件名重复';
-          } else {
-            // 按顺序读取，保留同批同名文件中首个通过校验的文件。
-            // eslint-disable-next-line no-await-in-loop
-            const { content, error } = await this.readText(entry.file, decoder);
-            entry.error = error || '';
-            if (!error) {
-              names.add(name);
-              totalBytes += encoder.encode(content).byteLength;
-              importedFiles.push({ name, content });
-            }
+            continue;
           }
-        }
-
-        if (totalBytes > this.maxSize) {
-          this.uploadError = '文件大小超过限制';
-          return;
+          // file.size 不小于解码后的 UTF-8 字节数，超限文件不再读入内存。
+          if (totalBytes + size > this.maxSize) {
+            this.uploadError = '文件大小超过限制';
+            return;
+          }
+          // 按顺序读取，保留同批同名文件中首个通过校验的文件。
+          // eslint-disable-next-line no-await-in-loop
+          const { content, error } = await this.readText(entry.file, decoder);
+          entry.error = error || '';
+          if (!error) {
+            names.add(name);
+            totalBytes += encoder.encode(content).byteLength;
+            importedFiles.push({ name, content });
+          }
         }
 
         if (importedFiles.length) {

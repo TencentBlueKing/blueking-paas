@@ -431,22 +431,11 @@
                   <div
                     v-if="curValue"
                     class="volume-file-editor-title"
-                    :class="{ 'preview-unavailable': isFilePreviewUnavailable }"
                     :title="curValue"
                   >
                     {{ curValue }}
                   </div>
-                  <div
-                    v-if="isFilePreviewUnavailable"
-                    class="volume-file-preview-empty"
-                    :style="{ height: `${fileSliderConfig.height}px` }"
-                  >
-                    <bk-exception type="empty" scene="part">
-                      {{ $t('暂不支持预览该文件') }}
-                    </bk-exception>
-                  </div>
                   <resource-editor
-                    v-else
                     ref="editorRefSlider"
                     :key="curValue"
                     :value="sliderEditordetail"
@@ -842,13 +831,10 @@ export default {
     volumeContentSize() {
       const encoder = new TextEncoder();
       return Object.values(this.volumeFormData.source_config_data)
-        .reduce((size, content) => (typeof content === 'string' ? size + encoder.encode(content).byteLength : size), 0);
+        .reduce((size, content) => size + encoder.encode(content).byteLength, 0);
     },
     fileSearchKeyword() {
       return this.fileSearch.trim().toLowerCase();
-    },
-    isFilePreviewUnavailable() {
-      return !!this.curValue && typeof this.volumeFormData.source_config_data[this.curValue] !== 'string';
     },
     enablePersistentStorage() {
       return this.curAppInfo.feature?.ENABLE_PERSISTENT_STORAGE;
@@ -1177,6 +1163,11 @@ export default {
     },
     // 文件名失焦
     handleBlur(item, index) {
+      if (!item.value) {
+        item.value = this.curValue;
+        item.isEdit = false;
+        return;
+      }
       const sourceConfigArrData = cloneDeep(this.volumeFormData.sourceConfigArrData);
       sourceConfigArrData.splice(index, 1);
       const isValueRepeat = sourceConfigArrData.find(e => e.value === item.value);
@@ -1185,10 +1176,10 @@ export default {
           theme: 'error',
           message: this.$t('文件名重复'),
         });
-        this.$set(item, 'value', this.curValue);
+        item.value = this.curValue;
         return;
       }
-      this.$set(item, 'isEdit', false);
+      item.isEdit = false;
       if (item.value !== this.curValue) {
         const fileContents = this.volumeFormData.source_config_data;
         this.$set(fileContents, item.value, fileContents[this.curValue]);
@@ -1211,9 +1202,8 @@ export default {
       this.curValue = key;
       this.activeIndex = i;
       this.volumeFormData.sourceConfigArrData.forEach(e => (e.isEdit = false));
-      const content = this.volumeFormData.source_config_data[key];
       // 以新文件的内容初始化 Monaco，避免复用上一个文件的视口行号。
-      this.sliderEditordetail = typeof content === 'string' ? content : '';
+      this.sliderEditordetail = this.volumeFormData.source_config_data[key];
     },
 
     // 删除一条左边的lable数据
@@ -1225,7 +1215,7 @@ export default {
     // 编辑左边的lable数据
     handleEditLabel(item, index) {
       this.handleClickLabelItem(index, item.value);
-      this.$set(item, 'isEdit', true);
+      item.isEdit = true;
       this.$nextTick(() => {
         this.$refs.editFileInputRef?.[0]?.focus();
       });
@@ -1639,17 +1629,6 @@ export default {
                 white-space: nowrap;
                 color: #c4c6cc;
                 background: #252526;
-
-                &.preview-unavailable {
-                  color: #63656e;
-                  background: #f0f1f5;
-                }
-              }
-              .volume-file-preview-empty {
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                background: #fff;
               }
             }
           }

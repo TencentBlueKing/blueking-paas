@@ -39,12 +39,13 @@ class FakeStandaloneServices:
 
     Set ``failure`` to answer every request with that response instead, ``failure_after_provision``
     to provision the instance but answer the ensure with that response (the outcome the caller
-    cannot tell apart from a failure), and ``service_name`` to register MySQL under another name,
-    as some deployments do.
+    cannot tell apart from a failure), and ``service_name`` / ``plan`` to register MySQL under
+    another name or plan, as some deployments do.
     """
 
     def __init__(self) -> None:
         self.service_name = "mysql"
+        self.plan = "default"
         self.requests: list[httpx2.Request] = []
         # instance ID -> idempotency key
         self.instances: dict[str, str] = {}
@@ -84,7 +85,7 @@ class FakeStandaloneServices:
         return httpx2.Response(404, json={"code": 40400, "message": "resource not found"})
 
     def _ensure(self, service: str, body: dict) -> httpx2.Response:
-        if (service, body.get("plan")) != (self.service_name, "default"):
+        if (service, body.get("plan")) != (self.service_name, self.plan):
             return httpx2.Response(400, json={"code": "STANDALONE_SERVICE_NOT_CONFIGURED", "detail": "not configured"})
 
         instance_id = self.instance_for(body["key"])

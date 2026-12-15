@@ -21,3 +21,8 @@ class AddonsConfig(AppConfig):
     default_auto_field = "django.db.models.BigAutoField"
     name = "app_spark_api.addons"
     label = "addons"
+
+    def ready(self) -> None:
+        from app_spark_api.addons.specs import check_addon_settings
+
+        check_addon_settings()

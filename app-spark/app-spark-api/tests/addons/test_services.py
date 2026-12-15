@@ -23,11 +23,12 @@ from datetime import UTC, datetime
 
 import httpx2
 import pytest
+from django.core.exceptions import ImproperlyConfigured
 
-from app_spark_api.addons import services
-from app_spark_api.addons.constants import ADDON_SPECS, AddonKind, PreviewStatus
+from app_spark_api.addons import specs
+from app_spark_api.addons.constants import ADDON_SPECS, AddonKind, AddonSpec, PreviewStatus
 from app_spark_api.addons.exceptions import AddonNotConfiguredError, AddonUnavailableError
-from app_spark_api.addons.models import ProjectAddon
+from app_spark_api.addons.models import ProjectAddon, ProjectAddonManager
 from app_spark_api.addons.services import aensure_addon, arelease_project_addons
 from app_spark_api.core.projects.models import Project
 from app_spark_api.infras.bk_paas import BkPaaSApiError, BkPaaSClient, BkPaaSConfigurationError
@@ -64,13 +65,45 @@ async def test_a_deployment_registering_the_service_under_another_name_is_config
     with pytest.raises(AddonNotConfiguredError):
         await aensure_addon(spark_project, MYSQL)
 
-    settings.BKPAAS_ADDON_SERVICE_NAMES = {"mysql": "gcs_mysql"}
+    settings.BKPAAS_ADDONS = {"mysql": {"service_name": "gcs_mysql"}}
     await aensure_addon(spark_project, MYSQL)
 
     assert fake_standalone_services.requests[-1].url.path.endswith(
         "/standalone_services/services/gcs_mysql/instances/"
     )
     assert fake_standalone_services.provisioned == 1
+
+
+async def test_a_deployment_can_request_instances_on_another_plan(spark_project, fake_standalone_services, settings):
+    fake_standalone_services.plan = "large"
+    settings.BKPAAS_ADDONS = {"mysql": {"plan": "large"}}
+
+    await aensure_addon(spark_project, MYSQL)
+
+    assert (await get_record(spark_project)).preview_plan == "large"
+    assert fake_standalone_services.provisioned == 1
+
+
+@pytest.mark.parametrize(
+    "addons",
+    [
+        {"mysql": "gcs_mysql"},
+        {"mysql": {"servicename": "gcs_mysql"}},
+        {"mysql": {"plan": ""}},
+        {"mysql": {"plan": 1}},
+    ],
+)
+def test_a_misconfigured_deployment_refuses_to_start(settings, addons):
+    settings.BKPAAS_ADDONS = addons
+    with pytest.raises(ImproperlyConfigured):
+        specs.check_addon_settings()
+
+
+def test_partial_settings_keep_the_defaults_for_the_rest(settings):
+    settings.BKPAAS_ADDONS = {"mysql": {"service_name": "gcs_mysql"}, "redis": {"service_name": "redis"}}
+    specs.check_addon_settings()
+
+    assert specs.get_addon_spec(MYSQL) == AddonSpec(service_name="gcs_mysql", plan="default")
 
 
 async def test_the_first_ensure_enables_and_records_the_addon(spark_project, fake_standalone_services):
@@ -303,12 +336,12 @@ async def test_an_instance_whose_record_could_not_be_written_is_found_and_releas
     def broken_record(*_args, **_kwargs):
         raise RuntimeError("database is gone")
 
-    record_active = services._record_active
-    monkeypatch.setattr(services, "_record_active", broken_record)
+    mark_active = ProjectAddonManager.mark_active
+    monkeypatch.setattr(ProjectAddonManager, "mark_active", broken_record)
     with pytest.raises(RuntimeError):
         await aensure_addon(spark_project, MYSQL)
     assert (await get_record(spark_project)).preview_status == PreviewStatus.REQUESTING
-    monkeypatch.setattr(services, "_record_active", record_active)
+    monkeypatch.setattr(ProjectAddonManager, "mark_active", mark_active)
 
     await arelease_project_addons(spark_project)
 
@@ -342,6 +375,23 @@ async def test_an_unknown_outcome_in_a_deployment_without_a_plan_counts_as_relea
     await arelease_project_addons(spark_project)
 
     assert (await get_record(spark_project)).preview_status == PreviewStatus.RELEASED
+
+
+async def test_an_unknown_outcome_is_not_counted_as_released_when_access_is_denied(
+    spark_project, fake_standalone_services
+):
+    """Unlike an unconfigured service, a denied request says nothing about whether the instance exists."""
+    fake_standalone_services.failure_after_provision = CANNOT_READ
+    with pytest.raises(AddonUnavailableError):
+        await aensure_addon(spark_project, MYSQL)
+
+    fake_standalone_services.failure = httpx2.Response(
+        403, json={"code": "SYSAPI_CLIENT_PERM_DENIED", "detail": "无权限"}
+    )
+    with pytest.raises(BkPaaSApiError):
+        await arelease_project_addons(spark_project)
+
+    assert (await get_record(spark_project)).preview_status == PreviewStatus.REQUESTING
 
 
 async def test_a_failed_release_keeps_the_record_for_a_retry(spark_project, fake_standalone_services):

@@ -12,9 +12,9 @@ apigateway:
 
 # 更新了 resource.yaml 后必须修改 title
 release:
-  version: 1.4.24
-  title: "Add the API to bind an add-on service to a managed application module."
-  comment: "Add sys_bind_managed_module_service (path /service_bindings/{service_name}/) for AppSpark to bind any add-on service to the default module of its own applications on publishing, grant it to bk-app-spark."
+  version: 1.4.25
+  title: "Add sys_platform_create_agent_sandbox for platform systems."
+  comment: "Add a platform system API for DBM and other platform-level applications to create Agent sandboxes for their own applications."
 
 stages:
   - name: "prod"
@@ -184,6 +184,7 @@ grant_permissions:
   - bk_app_code: bk_dbm
     grant_dimension: "resource"
     resource_names:
+      - "sys_platform_create_agent_sandbox"
       - "create_agent_sandbox"
       - "destroy_agent_sandbox"
       - "exec_in_agent_sandbox"

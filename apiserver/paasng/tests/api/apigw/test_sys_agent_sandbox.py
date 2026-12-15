@@ -29,6 +29,7 @@ from paasng.platform.applications.models import Application
 pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
 
 NON_AIDEV_CLIENTS = ["sys_api_client", "sys_lesscode_api_client"]
+NON_PLATFORM_CLIENTS = ["sys_api_client", "sys_lesscode_api_client", "sys_aidev_api_client"]
 
 
 def _list_url(app_code: str) -> str:
@@ -212,6 +213,48 @@ class TestSysDestroyAgentSandbox:
         sandbox = _new_sandbox(ai_agent_app, "perm-denied", SandboxStatus.RUNNING.value)
 
         resp = client.delete(_base_url(sandbox.uuid.hex))
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"
+
+
+class TestSysPlatformCreateAgentSandbox:
+    """平台级应用态创建沙箱接口测试"""
+
+    def _create_url(self, app_code: str) -> str:
+        return f"/sys/api/agent_sandbox/applications/{app_code}/sandboxes/create/"
+
+    def _create(self, client, app: Application, data: dict | None = None):
+        """请求平台级创建接口并 mock 底层创建, 返回响应与 create_sandbox 的 mock"""
+        with mock.patch(
+            "paasng.platform.agent_sandbox.views.sys_api.create_sandbox",
+            return_value=Sandbox.objects.new(
+                application=app, name="created", snapshot="python:3.11-alpine", creator="caller"
+            ),
+        ) as mock_create:
+            resp = client.post(self._create_url(app.code), data=data or {}, format="json")
+        return resp, mock_create
+
+    def test_create_success(self, sys_platform_api_client, bk_app: Application):
+        """平台级系统可以为自己 (路径 app_code == 鉴权 app) 创建沙箱"""
+        assert bk_app.is_ai_agent_app is False
+
+        resp, mock_create = self._create(sys_platform_api_client, bk_app, {"name": "dbm-sbx"})
+
+        assert resp.status_code == status.HTTP_201_CREATED, resp.json()
+        assert resp.json()["name"] == "created"
+        assert mock_create.call_args.kwargs["application"] == bk_app
+        # creator 记录调用方 client 名
+        assert mock_create.call_args.kwargs["creator"]
+
+    @pytest.mark.parametrize("client_fixture", NON_PLATFORM_CLIENTS)
+    def test_non_platform_client_denied(
+        self, client_fixture: str, request: pytest.FixtureRequest, bk_app: Application
+    ):
+        """非 PLATFORM 调用方 (含 AIDEV / BASIC_MAINTAINER / LESSCODE) 返回 403"""
+        client = request.getfixturevalue(client_fixture)
+
+        resp = client.post(self._create_url(bk_app.code), data={}, format="json")
 
         assert resp.status_code == status.HTTP_403_FORBIDDEN
         assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"

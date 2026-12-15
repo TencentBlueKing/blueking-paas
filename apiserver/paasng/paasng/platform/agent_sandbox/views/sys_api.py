@@ -34,16 +34,27 @@ from paasng.infras.accounts.utils import ForceAllowAuthedApp
 from paasng.infras.sysapi_client.constants import ClientAction
 from paasng.infras.sysapi_client.roles import sysapi_client_perm_class
 from paasng.platform.agent_sandbox.constants import SandboxDeleteSource, SandboxOperation
-from paasng.platform.agent_sandbox.exceptions import SandboxError
+from paasng.platform.agent_sandbox.exceptions import (
+    SandboxActiveCountLimitExceeded,
+    SandboxAlreadyExists,
+    SandboxCreateError,
+    SandboxError,
+    SandboxImageValidateError,
+    SandboxResourceLimitExceeded,
+    VolumeNotFound,
+    VolumeNotMountable,
+)
 from paasng.platform.agent_sandbox.mixins import record_sandbox_request
 from paasng.platform.agent_sandbox.models import Sandbox
-from paasng.platform.agent_sandbox.sandbox import delete_sandbox, list_sandboxes
+from paasng.platform.agent_sandbox.sandbox import create_sandbox, delete_sandbox, list_sandboxes
 from paasng.platform.agent_sandbox.serializers import (
     GrantAgentSandboxPermissionSLZ,
+    SandboxCreateInputSLZ,
     SandboxCreateOutputSLZ,
     SandboxListQuerySLZ,
 )
 from paasng.platform.applications.mixins import SysManagedAppInPathMixin, ensure_app_managed_by_client
+from paasng.platform.applications.models import Application
 from paasng.platform.applications.tenant import get_tenant_id_for_app
 from paasng.utils.error_codes import error_codes
 
@@ -141,3 +152,61 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
             getattr(request, "sysapi_client", None) and request.sysapi_client.name,
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+@ForceAllowAuthedApp.mark_view_set
+class SysPlatformAgentSandboxViewSet(viewsets.ViewSet):
+    """平台级应用态 Agent Sandbox 接口, 供平台系统以应用凭证调用."""
+
+    permission_classes = [sysapi_client_perm_class(ClientAction.MANAGE_SANDBOX)]
+
+    @swagger_auto_schema(
+        tags=["agent_sandbox"],
+        operation_id="sys_platform_create_agent_sandbox",
+        request_body=SandboxCreateInputSLZ(),
+        responses={status.HTTP_201_CREATED: SandboxCreateOutputSLZ()},
+    )
+    @record_sandbox_request(SandboxOperation.CREATE)
+    def create(self, request, code):
+        """平台级应用态创建一个 Agent Sandbox, 接口在沙箱就绪后才返回."""
+        application = get_object_or_404(Application, code=code)
+        slz = SandboxCreateInputSLZ(data=request.data)
+        slz.is_valid(raise_exception=True)
+        data = slz.validated_data
+
+        # 应用态调用没有用户身份, creator 记为调用方 sysapi client 名 (含来源应用 code)
+        creator = (getattr(request, "sysapi_client", None) and request.sysapi_client.name) or ""
+
+        try:
+            sandbox = create_sandbox(
+                application=application,
+                creator=creator,
+                name=data.get("name"),
+                env_vars=data.get("env_vars"),
+                snapshot=data.get("snapshot"),
+                snapshot_entrypoint=data.get("snapshot_entrypoint"),
+                workspace=data.get("workspace"),
+                ttl_seconds=data.get("ttl_seconds"),
+                idle_timeout_seconds=data.get("idle_timeout_seconds"),
+                volume_mounts=data.get("volume_mounts"),
+                workload_type=data.get("workload_type"),
+                cpu=data["cpu"],
+                memory=data["memory"],
+            )
+        except SandboxAlreadyExists:
+            raise error_codes.AGENT_SANDBOX_ALREADY_EXISTS
+        except SandboxActiveCountLimitExceeded as e:
+            raise error_codes.AGENT_SANDBOX_ACTIVE_COUNT_LIMIT_EXCEEDED.f(limit=e.limit)
+        except SandboxResourceLimitExceeded as e:
+            raise error_codes.AGENT_SANDBOX_RESOURCE_LIMIT_EXCEEDED.f(cpu=e.max_cpu, memory=e.max_memory)
+        except SandboxImageValidateError as e:
+            logger.exception("Failed to validate snapshot image")
+            raise error_codes.AGENT_SANDBOX_IMAGE_VALIDATE_FAILED.f(str(e))
+        except (VolumeNotFound, VolumeNotMountable):
+            raise error_codes.AGENT_SANDBOX_VOLUME_NOT_FOUND
+        except SandboxCreateError as e:
+            raise error_codes.AGENT_SANDBOX_CREATE_FAILED.set_data({"logs": e.logs})
+        except SandboxError:
+            logger.exception("Failed to create agent sandbox via platform sys api")
+            raise error_codes.AGENT_SANDBOX_CREATE_FAILED
+        return Response(SandboxCreateOutputSLZ(sandbox).data, status=status.HTTP_201_CREATED)

@@ -3911,6 +3911,83 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn: Destroy an Agent sandbox of any application with system API credentials
+  /system/agent_sandbox/applications/{app_code}/sandboxes/create/:
+    post:
+      operationId: sys_platform_create_agent_sandbox
+      description: 平台级应用态创建 Agent 沙箱（仅供 DBM 等平台系统使用，只能为自己创建）
+      tags:
+      - Agent沙箱相关接口
+      responses:
+        '200':
+          description: ''
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  default: ''
+                env_vars:
+                  type: object
+                  default: ''
+                snapshot:
+                  type: string
+                  default: ''
+                workspace:
+                  type: string
+                  default: ''
+                ttl_seconds:
+                  type: number
+                  default: ''
+                idle_timeout_seconds:
+                  type: number
+                  default: ''
+                volume_mounts:
+                  type: array
+                  items:
+                    type: object
+                    default: ''
+                    properties:
+                      volume_id:
+                        type: string
+                        default: ''
+                      mount_path:
+                        type: string
+                        default: ''
+                      read_only:
+                        type: boolean
+                        default: false
+                  default: ''
+                snapshot_entrypoint:
+                  type: array
+                  default: ''
+                cpu:
+                  type: number
+                  description: CPU 上限（核），不能超过应用的沙箱资源上限，不提供则取默认值
+                memory:
+                  type: number
+                  description: 内存上限（GB），不能超过应用的沙箱资源上限，不提供则取默认值
+        required: false
+        description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /backend/sys/api/agent_sandbox/applications/{app_code}/sandboxes/create/
+          matchSubpath: false
+          timeout: 60
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Create an Agent sandbox for the path application itself with platform system credentials; the caller can only create sandboxes for its own application
   /agent_sandbox/applications/{app_code}/volumes/:
     post:
       operationId: create_agent_sandbox_volume

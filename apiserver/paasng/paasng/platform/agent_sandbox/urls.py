@@ -24,6 +24,7 @@ from .views import (
     AgentSandboxViewSet,
     SysAgentSandboxAPIPermissionViewSet,
     SysAgentSandboxViewSet,
+    SysPlatformAgentSandboxViewSet,
     VolumeFileViewSet,
     VolumeViewSet,
 )
@@ -156,6 +157,12 @@ urlpatterns += [
         "sys/api/agent_sandbox/sandboxes/<str:sandbox_id>",
         SysAgentSandboxViewSet.as_view({"get": "retrieve", "delete": "destroy"}),
         name="sys.api.agent_sandbox.sandboxes.manage",
+    ),
+    # 平台级应用态: 平台系统管理自己应用下的沙箱
+    path(
+        "sys/api/agent_sandbox/applications/<slug:code>/sandboxes/create/",
+        SysPlatformAgentSandboxViewSet.as_view({"post": "create"}),
+        name="sys.api.agent_sandbox.platform.sandboxes.create",
     ),
     # 镜像构建 API
     path("sys/api/agent_sandbox/image_build/", include("paasng.platform.agent_sandbox.image_build.urls")),

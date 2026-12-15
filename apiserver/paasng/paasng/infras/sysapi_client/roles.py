@@ -78,6 +78,8 @@ class ClientPermChecker:
             ClientAction.MANAGE_AI_AGENT_PROCESS: False,
             # 管理 AI Agent 应用沙箱（删除）只给 AIDEV。
             ClientAction.MANAGE_AI_AGENT_SANDBOX: False,
+            # 平台级管理任意应用的沙箱.
+            ClientAction.MANAGE_SANDBOX: False,
             # 创建 AppSpark 应用只给 APP_SPARK，AIDEV 也不能调。
             ClientAction.CREATE_APP_SPARK_APP: False,
             # 为所管理的应用绑定增强服务只给 APP_SPARK：发布时为用到增强服务的项目开启正式环境实例。
@@ -122,6 +124,10 @@ class ClientPermChecker:
             ClientAction.MANAGE_PLUGIN_PROFILE: True,
             ClientAction.FETCH_APP_ACCESS_TOKEN: True,
         }
+        # 平台级系统只拿平台级动作.
+        platform_perms = nobody_perms | {
+            ClientAction.MANAGE_SANDBOX: True,
+        }
         # AppSpark 只拿发布所需的几个动作，不继承基础管理角色的通用应用管理权限。
         app_spark_perms = nobody_perms | {
             ClientAction.UPLOAD_SOURCE_PACKAGE: True,
@@ -142,6 +148,7 @@ class ClientPermChecker:
             ClientRole.LESSCODE: lesscode_perms,
             ClientRole.AIDEV: aidev_perms,
             ClientRole.APP_SPARK: app_spark_perms,
+            ClientRole.PLATFORM: platform_perms,
         }
 
 

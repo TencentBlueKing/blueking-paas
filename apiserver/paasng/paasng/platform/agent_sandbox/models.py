@@ -137,7 +137,7 @@ class SandboxManager(models.Manager):
     def new(
         self,
         application: Application,
-        creator: str,
+        creator: str | None = None,
         *,
         snapshot: str,
         snapshot_entrypoint: list | None = None,
@@ -277,6 +277,7 @@ class Sandbox(UuidAuditedModel):
         help_text="为空表示固定 TTL 模式；非空时为闲置回收模式，最后一次接口调用后超过该时长即被回收",
     )
 
+    # 创建者: 用户态存 user.pk; 应用态 (系统 API) 创建时为空.
     creator = BkUserField()
     tenant_id = tenant_id_field_factory()
 

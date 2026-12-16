@@ -249,7 +249,7 @@ def list_sandboxes(
 
 def create_sandbox(
     application: Application,
-    creator: str,
+    creator: str | None = None,
     *,
     name: str | None = None,
     env_vars: dict | None = None,
@@ -266,7 +266,7 @@ def create_sandbox(
     """Create an agent sandbox record and its corresponding resources.
 
     :param application: The application that the sandbox belongs to.
-    :param creator: The creator of the sandbox.
+    :param creator: The creator's user.pk for the user-facing API; empty for the sys API.
     :param name: The name of the sandbox, optional.
     :param env_vars: The environment variables dict, optional.
     :param snapshot: The snapshot name, optional.

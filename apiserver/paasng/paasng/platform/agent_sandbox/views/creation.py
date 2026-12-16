@@ -64,12 +64,18 @@ def assemble_create_sandbox_params(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def create_sandbox_or_raise(request: HttpRequest, *, application, creator: str, **create_kwargs: Any) -> Sandbox:
+def create_sandbox_or_raise(
+    request: HttpRequest,
+    *,
+    application,
+    creator: str | None = None,
+    **create_kwargs: Any,
+) -> Sandbox:
     """调用底层创建并做异常 -> 错误码映射, 用户态与应用态创建接口共用.
 
     :param request: 当前请求, 异常冒泡时用于记录调用方标识
     :param application: 目标应用, 由入口先通过各自的鉴权逻辑获取
-    :param creator: 沙箱创建者标识, 用户态为 user.pk, 应用态为 sysapi client 名
+    :param creator: 用户态创建者的 user.pk, 应用态不传 (为空)
     :param create_kwargs: 其余创建参数, 由 `assemble_create_sandbox_params` 组装, 原样转发给 `create_sandbox`
     :return: 创建完成的 Sandbox 对象
     """

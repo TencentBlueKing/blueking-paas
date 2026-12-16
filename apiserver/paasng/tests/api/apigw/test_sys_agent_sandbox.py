@@ -231,9 +231,7 @@ class TestSysPlatformCreateAgentSandbox:
         with (
             mock.patch(
                 "paasng.platform.agent_sandbox.views.creation.create_sandbox",
-                return_value=Sandbox.objects.new(
-                    application=app, name="created", snapshot="python:3.11-alpine", creator="caller"
-                ),
+                return_value=Sandbox.objects.new(application=app, name="created", snapshot="python:3.11-alpine"),
             ) as mock_create,
             mock.patch(
                 "paasng.platform.applications.mixins.get_verified_app_code_from_request",
@@ -252,8 +250,8 @@ class TestSysPlatformCreateAgentSandbox:
         assert resp.status_code == status.HTTP_201_CREATED, resp.json()
         assert resp.json()["name"] == "created"
         assert mock_create.call_args.kwargs["application"] == bk_app
-        # creator 记录调用方 client 名
-        assert mock_create.call_args.kwargs["creator"] == "test_client"
+        # 应用态没有用户身份, creator 留空
+        assert mock_create.call_args.kwargs["creator"] is None
 
     def test_create_for_other_app_denied(self, sys_own_app_api_client, bk_app: Application):
         """自身应用管理角色只能为自己名下的应用创建沙箱, 鉴权 app 与路径 app_code 不一致时返回 403"""

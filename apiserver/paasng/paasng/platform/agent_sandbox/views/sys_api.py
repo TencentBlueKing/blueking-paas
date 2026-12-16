@@ -142,13 +142,10 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
         slz.is_valid(raise_exception=True)
         data = slz.validated_data
 
-        # 应用态调用没有用户身份, creator 记为调用方 sysapi client 名 (含来源应用 code)
-        creator = request.sysapi_client.name
-
+        # 应用态没有用户身份, creator 留空.
         sandbox = create_sandbox_or_raise(
             request,
             application=application,
-            creator=creator,
             **assemble_create_sandbox_params(data),
         )
         return Response(SandboxCreateOutputSLZ(sandbox).data, status=status.HTTP_201_CREATED)

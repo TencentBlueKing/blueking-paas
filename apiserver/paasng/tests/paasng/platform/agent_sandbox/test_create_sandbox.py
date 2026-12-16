@@ -120,6 +120,14 @@ class TestCreateSandbox:
         mock_sandbox_provision.assert_called_once()
         mock_image_validator.assert_not_called()
 
+    def test_create_sys_sandbox_creator_is_empty(self, bk_app, mock_sandbox_provision, mock_image_validator):
+        """应用态创建时 creator 留空"""
+        sandbox = create_sandbox(application=bk_app, name="sys-demo")
+
+        sandbox.refresh_from_db()
+        assert sandbox.creator is None
+        assert sandbox.application == bk_app
+
     def test_create_sandbox_instance_provisions_cr(self, bk_app, bk_user, mock_image_validator):
         """SandboxInstance workload creates SandboxInstance CR instead of Pod."""
         from paas_wl.bk_app.agent_sandbox import kres_entities as kres_mod

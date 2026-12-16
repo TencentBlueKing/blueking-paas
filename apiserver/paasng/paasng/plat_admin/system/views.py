@@ -27,8 +27,9 @@ from rest_framework.response import Response
 from paas_wl.infras.cluster.utils import get_cluster_by_app
 from paasng.accessories.publish.entrance.exposer import get_exposed_links
 from paasng.accessories.publish.market.models import MarketConfig
+from paasng.accessories.servicehub.db_service import ensure_db_service_bound, get_db_service
 from paasng.accessories.servicehub.exceptions import ServiceDisallowedError
-from paasng.accessories.servicehub.manager import ServiceObjNotFound, SvcAttachmentDoesNotExist, mixed_service_mgr
+from paasng.accessories.servicehub.manager import ServiceObjNotFound, mixed_service_mgr
 from paasng.core.tenant.header import validate_tenant_id_header
 from paasng.infras.accounts.utils import ForceAllowAuthedApp
 from paasng.infras.sysapi_client.constants import ClientAction
@@ -232,30 +233,20 @@ class SysLessCodeViewSet(viewsets.ViewSet):
         application = get_object_or_404(Application, code=code)
         module = application.get_module(module_name)
 
-        svc = self.get_db_service(application)
-
         try:
-            mixed_service_mgr.get_module_rel(service_id=svc.uuid, module_id=module.id)
-        except SvcAttachmentDoesNotExist:
-            try:
-                mixed_service_mgr.bind_service_use_first_plan(service=svc, module=module)
-            except ServiceDisallowedError:
-                raise error_codes.CANNOT_BIND_SERVICE.f(_("当前模块不支持使用该增强服务"))
+            ensure_db_service_bound(module)
+        except ServiceObjNotFound:
+            raise Http404("DB Service Not Found!")
+        except ServiceDisallowedError:
+            raise error_codes.CANNOT_BIND_SERVICE.f(_("当前模块不支持使用该增强服务"))
         return Response()
 
     def get_db_service(self, application):
         """获取数据库增强服务"""
-        svc = None
-        for service_name in ["gcs_mysql", "mysql"]:
-            try:
-                svc = mixed_service_mgr.find_by_name(name=service_name)
-            except ServiceObjNotFound:
-                continue
-            break
-
-        if svc is None:
+        try:
+            return get_db_service()
+        except ServiceObjNotFound:
             raise Http404("DB Service Not Found!")
-        return svc
 
 
 class SysClusterNamespaceInfoView(viewsets.ViewSet):

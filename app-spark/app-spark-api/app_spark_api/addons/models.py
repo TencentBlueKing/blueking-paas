@@ -39,6 +39,9 @@ class ProjectAddonQuerySet(models.QuerySet["ProjectAddon"]):
         """预览实例还没确认释放的记录：持有实例的，和申请结果未知、可能已经建好实例的。释放时要全部处理。"""
         return self.exclude(preview_status=PreviewStatus.RELEASED)
 
+    def enabled(self) -> "ProjectAddonQuerySet":
+        return self.filter(enabled_at__isnull=False)
+
 
 class ProjectAddonManager(models.Manager["ProjectAddon"]):
     """项目所用增强服务的管理器。"""
@@ -49,6 +52,9 @@ class ProjectAddonManager(models.Manager["ProjectAddon"]):
     def preview_unreleased(self) -> ProjectAddonQuerySet:
         """预览实例还没确认释放的记录：持有实例的，和申请结果未知、可能已经建好实例的。释放时要全部处理。"""
         return self.get_queryset().preview_unreleased()
+
+    def enabled(self) -> ProjectAddonQuerySet:
+        return self.get_queryset().enabled()
 
     def mark_requesting(self, project: "Project", kind: AddonKind) -> PreviewStatus | None:
         """向开发者中心申请前，把项目 kind 服务的记录标为 requesting，没有记录时新建。

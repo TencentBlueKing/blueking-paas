@@ -23,6 +23,8 @@ import pytest
 from django.db import IntegrityError
 from django.utils import timezone
 
+from app_spark_api.addons.constants import AddonKind, PreviewStatus
+from app_spark_api.addons.models import ProjectAddon
 from app_spark_api.core.projects.models import Project
 from app_spark_api.infras.bk_paas import (
     AppBasicInfoValidation,
@@ -153,6 +155,86 @@ async def test_failing_to_create_the_app_is_told_in_the_response(project, bkpaas
     assert (state.task, state.unseen_result, state.last_failure.error) == (None, None, message)
     assert not await BkPaaSAppBinding.objects.filter(project=project).aexists()
     assert queued == []
+
+
+async def use_mysql(project, *, preview_status: str = PreviewStatus.ACTIVE) -> None:
+    """Record that the project has enabled a preview MySQL."""
+    await ProjectAddon.objects.acreate(
+        project=project,
+        kind=AddonKind.MYSQL,
+        enabled_at=timezone.now(),
+        preview_status=preview_status,
+        tenant_id=project.tenant_id,
+    )
+
+
+async def test_a_project_without_an_enabled_addon_binds_no_service(project, bkpaas):
+    # 申请过但没成功的记录不算用到了。
+    await ProjectAddon.objects.acreate(
+        project=project, kind=AddonKind.MYSQL, preview_status=PreviewStatus.RELEASED, tenant_id=project.tenant_id
+    )
+
+    task = await start(project, bkpaas)
+
+    assert task.stage == "packaging"
+    assert bkpaas.called("bind_service") == []
+
+
+@pytest.mark.parametrize(
+    "preview_status",
+    # 预览库被闲置回收或释放了也照样绑定：项目用过数据库，代码就要连它。
+    [PreviewStatus.ACTIVE, PreviewStatus.RELEASED],
+)
+async def test_a_first_publish_binds_enabled_addons_to_the_new_app(project, bkpaas, queued, preview_status):
+    await use_mysql(project, preview_status=preview_status)
+
+    task = await start(project, bkpaas)
+
+    assert [name for name, _ in bkpaas.calls] == ["validate_app_basic_info", "create_app", "bind_service"]
+    assert bkpaas.called("bind_service") == [{"code": "test-project", "module": "default", "service_name": "mysql"}]
+    assert (task.stage, queued) == ("packaging", [("prepare", task.pk)])
+
+
+async def test_every_publish_binds_enabled_addons_again(project, bkpaas):
+    """首次发布之后才开通服务，再次发布时补绑；开发者中心已绑定时直接成功，所以每次都绑。"""
+    await publish(project, bkpaas, "v1")
+    assert bkpaas.called("bind_service") == []
+
+    await use_mysql(project)
+    await publish(project, bkpaas, "v2")
+    await publish(project, bkpaas, "v2")
+
+    assert (
+        bkpaas.called("bind_service") == [{"code": "test-project", "module": "default", "service_name": "mysql"}] * 2
+    )
+    assert len(bkpaas.called("create_app")) == 1
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (BkPaaSApiError(400, "当前模块不支持使用该增强服务"), "绑定增强服务失败：当前模块不支持使用该增强服务"),
+        (BkPaaSApiError(403, "x", code="APP_SPARK_APP_REQUIRED"), f"绑定增强服务失败：{steps.MSG_APP_NOT_MANAGED}"),
+        (httpx2.ReadTimeout("timed out"), f"绑定增强服务失败：{steps.MSG_BKPAAS_UNAVAILABLE}"),
+    ],
+)
+async def test_failing_to_bind_a_service_fails_the_publish_before_deploying(project, bkpaas, queued, error, message):
+    await use_mysql(project)
+    bkpaas.queue("bind_service", error)
+
+    with pytest.raises(PublicationSubmitError, match=message):
+        await start(project, bkpaas)
+
+    state = await services.get_publication_state(project)
+    assert state.last_failure is not None
+    assert (state.task, state.last_failure.error) == (None, message)
+    assert queued == []
+    # 应用已经建好并记下，下次发布直接复用，只重试绑定。
+    assert await BkPaaSAppBinding.objects.filter(project=project).aexists()
+
+    bkpaas.calls.clear()
+    await start(project, bkpaas)
+    assert [name for name, _ in bkpaas.calls] == ["bind_service"]
 
 
 @pytest.mark.parametrize(

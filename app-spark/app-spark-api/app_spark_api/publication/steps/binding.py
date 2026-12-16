@@ -14,7 +14,7 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-"""第一步，在发布请求里：首次发布时创建开发者中心应用并记下绑定。"""
+"""第一步，在发布请求里：首次发布时创建开发者中心应用并记下绑定，项目用到的增强服务一并绑定到应用。"""
 
 import logging
 from http import HTTPStatus
@@ -24,11 +24,16 @@ import httpx2
 from asgiref.sync import sync_to_async
 from django.conf import settings
 
+from app_spark_api.addons.constants import AddonKind
+from app_spark_api.addons.exceptions import AddonNotConfiguredError
+from app_spark_api.addons.models import ProjectAddon
+from app_spark_api.addons.specs import get_addon_spec
 from app_spark_api.infras.bk_paas import BkPaaSApiError, BkPaaSClient, BkPaaSError, CreatedApp
 from app_spark_api.publication.constants import PublicationStage
 from app_spark_api.publication.models import BkPaaSAppBinding, PublicationTask
 from app_spark_api.publication.steps.errors import (
     MSG_APP_NOT_RECORDED,
+    MSG_BIND_SERVICE_FAILED,
     AppNameTakenError,
     FailureCause,
     PublicationStepError,
@@ -47,9 +52,12 @@ async def bind_app(
 ) -> None:
     """首次发布时创建开发者中心应用，然后把任务推进到打包。
 
-    :raises PublicationStepError: 创建应用失败，消息就是给用户看的原因。
+    项目用到了增强服务时，还要为应用默认模块绑定同名服务，正式实例在之后部署时由开发者中心分配。
+
+    :raises PublicationStepError: 创建应用或绑定增强服务失败，消息就是给用户看的原因。
     """
-    if not await BkPaaSAppBinding.objects.filter(project=project).aexists():
+    binding = await BkPaaSAppBinding.objects.filter(project=project).afirst()
+    if binding is None:
         try:
             app = await client.create_app(
                 code=app_code, name=app_name, operator=task.operator, **build_app_tenant_kwargs(project)
@@ -66,19 +74,41 @@ async def bind_app(
 
         # 应用已经建好，记不下来时下次发布会被「应用 ID 已存在」挡住，要让用户知道找管理员处理。
         try:
-            await sync_to_async(_record_app)(project, app)
+            binding = await sync_to_async(_record_app)(project, app)
         except Exception as exc:
             logger.exception("Recording developer center app %s of project %s failed", app.code, project.pk)
             raise PublicationStepError(MSG_APP_NOT_RECORDED.format(code=app.code), FailureCause.INTERNAL) from exc
 
+    await _bind_enabled_addons(project, binding, client)
     await advance_stage(task, PublicationStage.PACKAGING)
 
 
-def _record_app(project: Project, app: CreatedApp) -> None:
+def _record_app(project: Project, app: CreatedApp) -> BkPaaSAppBinding:
     # 应用已经在开发者中心建好，没有绑定的话这个项目再也发布不了。
-    BkPaaSAppBinding.objects.create(
+    return BkPaaSAppBinding.objects.create(
         project=project, app_code=app.code, module_name=app.default_module, tenant_id=project.tenant_id
     )
+
+
+async def _bind_enabled_addons(project: Project, binding: BkPaaSAppBinding, client: BkPaaSClient) -> None:
+    """项目用到了的增强服务为应用逐个绑定，没用到时跳过。
+
+    开发者中心那边已绑定时直接成功，所以每次发布都绑一次：首次发布之后才开通服务的项目，再次发布时补上。
+    绑定失败时不提交部署，线上版本不受影响。
+    """
+    async for record in ProjectAddon.objects.enabled().filter(project=project):
+        try:
+            service_name = get_addon_spec(AddonKind(record.kind)).service_name
+        except AddonNotConfiguredError as exc:
+            raise PublicationStepError(
+                MSG_BIND_SERVICE_FAILED.format(reason=str(exc)), FailureCause.MISCONFIGURED
+            ) from exc
+
+        try:
+            await client.bind_service(code=binding.app_code, module=binding.module_name, service_name=service_name)
+        except (BkPaaSError, httpx2.HTTPError) as exc:
+            error = to_step_error(exc)
+            raise PublicationStepError(MSG_BIND_SERVICE_FAILED.format(reason=error.message), error.cause) from exc
 
 
 def build_app_tenant_kwargs(project: Project) -> dict[str, str]:

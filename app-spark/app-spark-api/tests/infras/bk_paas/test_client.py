@@ -14,7 +14,7 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-"""网关根地址和开发者中心页面链接按配置拼出来；校验应用 ID 和名称、中断、下架、预览库的请求按约定发出。"""
+"""网关根地址和开发者中心页面链接按配置拼出来；校验应用 ID 和名称、中断、下架、预览库、绑定增强服务的请求按约定发出。"""
 
 import json
 
@@ -213,6 +213,28 @@ async def test_releasing_a_standalone_instance_accepts_an_empty_204():
         "DELETE",
         "/api/bkpaas3/prod/system/standalone_services/instances/i-1/",
     )
+
+
+async def test_binding_a_service_posts_to_the_module_and_accepts_an_empty_body():
+    requests: list[httpx2.Request] = []
+
+    async with make_client(httpx2.Response(200), requests) as client:
+        await client.bind_service("demo", "default", "mysql")
+
+    assert (requests[0].method, requests[0].url.path) == (
+        "POST",
+        "/api/bkpaas3/prod/system/bkapps/applications/demo/modules/default/services/mysql/",
+    )
+
+
+async def test_a_refused_service_binding_raises_the_developer_center_error():
+    answer = httpx2.Response(403, json={"code": "APP_SPARK_APP_REQUIRED", "detail": "应用不归 AppSpark 管理"})
+
+    async with make_client(answer, []) as client:
+        with pytest.raises(BkPaaSApiError) as exc_info:
+            await client.bind_service("demo", "default", "mysql")
+
+    assert (exc_info.value.status_code, exc_info.value.code) == (403, "APP_SPARK_APP_REQUIRED")
 
 
 async def test_a_failed_release_raises_the_developer_center_error():

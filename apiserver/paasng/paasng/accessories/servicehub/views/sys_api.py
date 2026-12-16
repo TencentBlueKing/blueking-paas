@@ -21,14 +21,19 @@
 """
 
 from django.http import Http404
+from django.utils.translation import gettext as _
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status, viewsets
 from rest_framework.response import Response
 
 from paasng.accessories.servicehub import serializers as slzs
+from paasng.accessories.servicehub.db_service import ensure_service_bound_by_name
 from paasng.accessories.servicehub.exceptions import (
     BaseServicesException,
+    BindServicePlanError,
     ProvisionInstanceError,
+    ServiceDisallowedError,
+    ServiceObjNotFound,
     StandaloneServiceKeyConflict,
     StandaloneServicePlanNotConfigured,
     SvcInstanceDeleteError,
@@ -71,6 +76,31 @@ class SysModuleServicesViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
 
         # 应用态仅返回实例 config 等必要信息
         return Response(get_module_service_instances(module, service, slzs.SysServiceInstanceInfoSLZ))
+
+
+class SysManagedModuleServiceViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
+    """为调用方管理的应用模块绑定增强服务，目前只有 AppSpark 可调用，只能操作其应用的默认模块"""
+
+    permission_classes = [sysapi_client_perm_class(ClientAction.BIND_MANAGED_APP_SERVICE)]
+
+    @swagger_auto_schema(
+        tags=["增强服务"], operation_id="sys_bind_managed_module_service", responses={200: "没有返回数据"}
+    )
+    def bind(self, request, code, module_name, service_name):
+        """为模块绑定指定增强服务，已绑定时直接返回成功。只建立绑定关系，实例在下次部署时分配。
+
+        service_name 为增强服务在当前部署中的注册名，不同部署可能不一致（如 MySQL 可能是 mysql 或 gcs_mysql）。
+        """
+        module = self.get_managed_module_via_path()
+        try:
+            ensure_service_bound_by_name(module, service_name)
+        except ServiceObjNotFound:
+            raise error_codes.CANNOT_BIND_SERVICE.f(_("未注册增强服务 {name}").format(name=service_name))
+        except ServiceDisallowedError:
+            raise error_codes.CANNOT_BIND_SERVICE.f(_("当前模块不支持使用该增强服务"))
+        except BindServicePlanError as e:
+            raise error_codes.CANNOT_BIND_SERVICE.f(str(e))
+        return Response()
 
 
 class SysRelatedApplicationsInfoViewSet(viewsets.ViewSet):

@@ -269,7 +269,10 @@ class TestGetContactInfo:
 class TestSysLessCodeViewSet:
     @pytest.fixture()
     def mixed_service_mgr(self):
-        with mock.patch("paasng.plat_admin.system.views.mixed_service_mgr") as mgr:
+        with (
+            mock.patch("paasng.plat_admin.system.views.mixed_service_mgr") as mgr,
+            mock.patch("paasng.accessories.servicehub.db_service.mixed_service_mgr", mgr),
+        ):
             yield mgr
 
     @pytest.mark.parametrize(

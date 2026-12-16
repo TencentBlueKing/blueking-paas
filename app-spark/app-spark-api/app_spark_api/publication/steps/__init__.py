@@ -16,8 +16,8 @@
 
 """发布的各个步骤，按执行顺序各占一个模块，以及驱动它们的地方。
 
-1. binding：发布请求里由 services.start_publish 调 bind_app，首次发布时创建应用，阶段推进到 packaging。
-   创建应用很快，放在请求里，失败原因当场告诉用户。
+1. binding：发布请求里由 services.start_publish 调 bind_app，首次发布时创建应用，项目用到增强服务时为应用绑定
+   对应服务，阶段推进到 packaging。失败原因当场告诉用户。
 2. preparing：Celery 准备任务（tasks.prepare_publication_deployment）调 prepare_deployment，打包、上传并提交部署。
    这几步可能要几分钟，所以交给 Celery。
 3. polling：提交成功后由 tasks.DeploymentPoller 反复调 poll_deployment，部署结束时写下结果。
@@ -36,6 +36,7 @@ from app_spark_api.publication.steps.binding import bind_app, build_app_tenant_k
 from app_spark_api.publication.steps.errors import (
     MSG_APP_NAME_TAKEN,
     MSG_APP_NOT_MANAGED,
+    MSG_BIND_SERVICE_FAILED,
     MSG_BKPAAS_UNAVAILABLE,
     MSG_DEPLOY_INTERRUPTED,
     MSG_DEPLOY_UNCERTAIN,
@@ -66,6 +67,7 @@ from app_spark_api.publication.steps.progress import FinishGuard, afail_task_by_
 __all__ = [
     "MSG_APP_NAME_TAKEN",
     "MSG_APP_NOT_MANAGED",
+    "MSG_BIND_SERVICE_FAILED",
     "MSG_BKPAAS_UNAVAILABLE",
     "MSG_DEPLOY_INTERRUPTED",
     "MSG_DEPLOY_UNCERTAIN",

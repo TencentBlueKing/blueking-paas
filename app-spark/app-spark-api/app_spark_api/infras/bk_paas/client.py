@@ -18,7 +18,8 @@
 
 只用应用态凭证（app_code + app_secret）鉴权，不带用户身份：发布在后台推进，用户关掉页面、登录态过期后
 仍要继续。operator 放在请求体里，只用于记录操作人。AppSpark 只发布默认模块的生产环境，开发者中心对
-AppSpark 角色也只放行 prod。项目发布前预览用的增强服务实例（独立实例，不挂在任何应用下）也从这里申请。
+AppSpark 角色也只放行 prod。项目发布前预览用的增强服务实例（独立实例，不挂在任何应用下）也从这里申请，
+发布时再为应用绑定对应增强服务。
 接口文档见 apiserver 的 support-files/apigw/api_doc/。
 """
 
@@ -222,6 +223,18 @@ class BkPaaSClient:
             f"{self._build_module_path(code, module)}/offlines/{archive_operation_id}/result/"
         )
         return ArchiveResult.from_payload(read_gateway_json(response))
+
+    async def bind_service(self, code: str, module: str, service_name: str) -> None:
+        """Bind an add-on service to the module, succeeding at once if it is already bound.
+
+        只建立绑定关系，实例在下次部署时分配，并以与预览实例相同的环境变量名注入应用。
+
+        :param service_name: 增强服务在开发者中心注册的名字，如 mysql。
+        """
+        response = await self._client.post(f"{self._build_module_path(code, module)}/services/{service_name}/")
+        # 成功时没有响应体，不能按 JSON 读。
+        if not response.is_success:
+            raise _build_api_error(response)
 
     async def ensure_standalone_instance(
         self, service_name: str, *, plan: str, key: str, tenant_id: str, operator: str | None = None

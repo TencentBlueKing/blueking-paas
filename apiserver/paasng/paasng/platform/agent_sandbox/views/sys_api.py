@@ -169,7 +169,7 @@ class SysPlatformAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin)
         data = slz.validated_data
 
         # 应用态调用没有用户身份, creator 记为调用方 sysapi client 名 (含来源应用 code)
-        creator = (getattr(request, "sysapi_client", None) and request.sysapi_client.name) or ""
+        creator = request.sysapi_client.name
 
         sandbox = create_sandbox_or_raise(
             request,

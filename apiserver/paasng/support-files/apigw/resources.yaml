@@ -3914,7 +3914,7 @@ paths:
   /system/agent_sandbox/applications/{app_code}/sandboxes/create/:
     post:
       operationId: sys_platform_create_agent_sandbox
-      description: 平台级应用态创建 Agent 沙箱（仅供 DBM 等平台系统使用，只能为自己创建）
+      description: 平台级应用态创建 Agent 沙箱（仅供平台系统使用，只能为自己创建）
       tags:
       - Agent沙箱相关接口
       responses:

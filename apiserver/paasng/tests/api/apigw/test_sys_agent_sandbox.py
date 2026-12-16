@@ -28,11 +28,11 @@ from paasng.platform.applications.models import Application
 
 pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
 
-NON_AIDEV_CLIENTS = ["sys_api_client", "sys_lesscode_api_client"]
-NON_PLATFORM_CLIENTS = ["sys_api_client", "sys_lesscode_api_client", "sys_aidev_api_client"]
+NON_AIDEV_CLIENTS = ["sys_api_client", "sys_lesscode_api_client", "sys_own_app_api_client"]
+NON_OWN_APP_MANAGER_CLIENTS = ["sys_api_client", "sys_lesscode_api_client", "sys_aidev_api_client"]
 
 
-def _list_url(app_code: str) -> str:
+def _collection_url(app_code: str) -> str:
     return f"/sys/api/agent_sandbox/applications/{app_code}/sandboxes/"
 
 
@@ -58,7 +58,7 @@ class TestSysListAgentSandboxes:
         pending = _new_sandbox(ai_agent_app, "pending", SandboxStatus.PENDING.value)
         deleted = _new_sandbox(ai_agent_app, "deleted", SandboxStatus.DELETED.value)
 
-        resp = sys_aidev_api_client.get(_list_url(ai_agent_app.code))
+        resp = sys_aidev_api_client.get(_collection_url(ai_agent_app.code))
 
         assert resp.status_code == status.HTTP_200_OK, resp.json()
         assert [(item["uuid"], item["status"]) for item in resp.json()] == [
@@ -66,13 +66,15 @@ class TestSysListAgentSandboxes:
             (str(running.uuid), SandboxStatus.RUNNING.value),
         ]
 
-        resp = sys_aidev_api_client.get(_list_url(ai_agent_app.code), data={"status": SandboxStatus.DELETED.value})
+        resp = sys_aidev_api_client.get(
+            _collection_url(ai_agent_app.code), data={"status": SandboxStatus.DELETED.value}
+        )
         assert resp.status_code == status.HTTP_200_OK, resp.json()
         assert [item["uuid"] for item in resp.json()] == [str(deleted.uuid)]
 
     def test_basic_maintainer_denied(self, sys_api_client, ai_agent_app: Application):
         """BASIC_MAINTAINER 拥有部分系统 API 权限, 但不能调用仅 AIDEV 可用的接口"""
-        resp = sys_api_client.get(_list_url(ai_agent_app.code))
+        resp = sys_api_client.get(_collection_url(ai_agent_app.code))
 
         assert resp.status_code == status.HTTP_403_FORBIDDEN
         assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"
@@ -81,7 +83,7 @@ class TestSysListAgentSandboxes:
         """对非 AI Agent 应用调用时返回 403"""
         assert bk_app.is_ai_agent_app is False
 
-        resp = sys_aidev_api_client.get(_list_url(bk_app.code))
+        resp = sys_aidev_api_client.get(_collection_url(bk_app.code))
 
         assert resp.status_code == status.HTTP_403_FORBIDDEN
         assert resp.json()["code"] == "AI_AGENT_APP_REQUIRED"
@@ -208,7 +210,7 @@ class TestSysDestroyAgentSandbox:
     def test_non_aidev_client_denied(
         self, client_fixture: str, request: pytest.FixtureRequest, ai_agent_app: Application
     ):
-        """非 AIDEV 调用方 (含 BASIC_MAINTAINER / LESSCODE) 返回 403"""
+        """非 AIDEV 调用方 (含 BASIC_MAINTAINER / LESSCODE / OWN_APP_MANAGER) 返回 403"""
         client = request.getfixturevalue(client_fixture)
         sandbox = _new_sandbox(ai_agent_app, "perm-denied", SandboxStatus.RUNNING.value)
 
@@ -219,24 +221,30 @@ class TestSysDestroyAgentSandbox:
 
 
 class TestSysPlatformCreateAgentSandbox:
-    """平台级应用态创建沙箱接口测试"""
+    """平台级应用态创建沙箱接口测试 (仅 OWN_APP_MANAGER 可调用, 且只能为自己创建)"""
 
-    def _create_url(self, app_code: str) -> str:
-        return f"/sys/api/agent_sandbox/applications/{app_code}/sandboxes/"
+    def _create(self, client, app: Application, data: dict | None = None, *, caller_app_code: str | None = None):
+        """请求创建接口并 mock 底层创建, 返回响应与 create_sandbox 的 mock.
 
-    def _create(self, client, app: Application, data: dict | None = None):
-        """请求平台级创建接口并 mock 底层创建, 返回响应与 create_sandbox 的 mock"""
-        with mock.patch(
-            "paasng.platform.agent_sandbox.views.creation.create_sandbox",
-            return_value=Sandbox.objects.new(
-                application=app, name="created", snapshot="python:3.11-alpine", creator="caller"
+        :param caller_app_code: 模拟网关认证的来源应用 (request.app), 默认与路径 app.code 一致.
+        """
+        with (
+            mock.patch(
+                "paasng.platform.agent_sandbox.views.creation.create_sandbox",
+                return_value=Sandbox.objects.new(
+                    application=app, name="created", snapshot="python:3.11-alpine", creator="caller"
+                ),
+            ) as mock_create,
+            mock.patch(
+                "paasng.platform.applications.mixins.get_verified_app_code_from_request",
+                return_value=caller_app_code or app.code,
             ),
-        ) as mock_create:
-            resp = client.post(self._create_url(app.code), data=data or {}, format="json")
+        ):
+            resp = client.post(_collection_url(app.code), data=data or {}, format="json")
         return resp, mock_create
 
     def test_create_success(self, sys_own_app_api_client, bk_app: Application):
-        """平台级系统可以为自己 (路径 app_code == 鉴权 app) 创建沙箱"""
+        """自身应用管理角色可以为自己 (路径 app_code == 鉴权 app) 创建沙箱"""
         assert bk_app.is_ai_agent_app is False
 
         resp, mock_create = self._create(sys_own_app_api_client, bk_app, {"name": "dbm-sbx"})
@@ -245,16 +253,24 @@ class TestSysPlatformCreateAgentSandbox:
         assert resp.json()["name"] == "created"
         assert mock_create.call_args.kwargs["application"] == bk_app
         # creator 记录调用方 client 名
-        assert mock_create.call_args.kwargs["creator"]
+        assert mock_create.call_args.kwargs["creator"] == "test_client"
 
-    @pytest.mark.parametrize("client_fixture", NON_PLATFORM_CLIENTS)
-    def test_non_platform_client_denied(
+    def test_create_for_other_app_denied(self, sys_own_app_api_client, bk_app: Application):
+        """自身应用管理角色只能为自己名下的应用创建沙箱, 鉴权 app 与路径 app_code 不一致时返回 403"""
+        resp, mock_create = self._create(sys_own_app_api_client, bk_app, caller_app_code="another-app")
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"
+        mock_create.assert_not_called()
+
+    @pytest.mark.parametrize("client_fixture", NON_OWN_APP_MANAGER_CLIENTS)
+    def test_non_own_app_manager_client_denied(
         self, client_fixture: str, request: pytest.FixtureRequest, bk_app: Application
     ):
-        """非 PLATFORM 调用方 (含 AIDEV / BASIC_MAINTAINER / LESSCODE) 返回 403"""
+        """非 OWN_APP_MANAGER 调用方 (含 AIDEV / BASIC_MAINTAINER / LESSCODE) 返回 403"""
         client = request.getfixturevalue(client_fixture)
 
-        resp = client.post(self._create_url(bk_app.code), data={}, format="json")
+        resp = client.post(_collection_url(bk_app.code), data={}, format="json")
 
         assert resp.status_code == status.HTTP_403_FORBIDDEN
         assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"

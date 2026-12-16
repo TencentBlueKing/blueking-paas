@@ -91,7 +91,6 @@ class SysAgentSandboxAPIPermissionViewSet(viewsets.ViewSet):
         return Response(status=status.HTTP_201_CREATED)
 
 
-@ForceAllowAuthedApp.mark_view_set
 class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
     """应用态 Agent Sandbox 接口.
 

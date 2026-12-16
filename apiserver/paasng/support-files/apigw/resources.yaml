@@ -3918,8 +3918,8 @@ paths:
       tags:
       - Agent沙箱相关接口
       responses:
-        '200':
-          description: ''
+        '201':
+          description: Created
       requestBody:
         content:
           application/json:

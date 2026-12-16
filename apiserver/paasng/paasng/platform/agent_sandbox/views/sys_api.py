@@ -53,6 +53,7 @@ from paasng.platform.agent_sandbox.serializers import (
     SandboxCreateOutputSLZ,
     SandboxListQuerySLZ,
 )
+from paasng.platform.agent_sandbox.utils import public_detail
 from paasng.platform.applications.mixins import SysManagedAppInPathMixin, ensure_app_managed_by_client
 from paasng.platform.applications.tenant import get_tenant_id_for_app
 from paasng.utils.error_codes import error_codes
@@ -203,7 +204,8 @@ class SysPlatformAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin)
             raise error_codes.AGENT_SANDBOX_RESOURCE_LIMIT_EXCEEDED.f(cpu=e.max_cpu, memory=e.max_memory)
         except SandboxImageValidateError as e:
             logger.exception("Failed to validate snapshot image")
-            raise error_codes.AGENT_SANDBOX_IMAGE_VALIDATE_FAILED.f(str(e))
+            # 与用户态接口一致, 仅透出安全的 detail (str(e) 会带出仓库地址等内部信息)
+            raise error_codes.AGENT_SANDBOX_IMAGE_VALIDATE_FAILED.f(public_detail(e))
         except (VolumeNotFound, VolumeNotMountable):
             raise error_codes.AGENT_SANDBOX_VOLUME_NOT_FOUND
         except SandboxCreateError as e:

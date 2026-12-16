@@ -35,7 +35,6 @@ _STORAGE_SIZE_PATTERN = re.compile(r"^(\d+)Gi$")
 
 # Kubernetes ConfigMap 数据总大小上限为 1 MiB, 见:
 # https://kubernetes.io/docs/concepts/configuration/configmap/
-# API Server 实际只统计 value 的字节数, 这里把文件名 (key) 也计入, 以留出余量.
 K8S_CONFIGMAP_MAX_SIZE = 1024 * 1024
 
 
@@ -65,10 +64,10 @@ class ConfigMapSLZ(serializers.Serializer):
         for key, value in data.items():
             if not key:
                 raise serializers.ValidationError("key cannot be empty")
-            total_size += len(key.encode("utf-8")) + len(value.encode("utf-8"))
+            total_size += len(value.encode("utf-8"))
 
         if total_size > K8S_CONFIGMAP_MAX_SIZE:
-            raise serializers.ValidationError(_("ConfigMap 内容总大小 (含文件名) 不能超过 1 MiB"))
+            raise serializers.ValidationError(_("挂载卷文件内容总大小不能超过 1 MiB"))
         return data
 
 

@@ -120,11 +120,11 @@ class TestClientPermChecker:
             (ClientRole.BASIC_MAINTAINER, False),
             (ClientRole.LESSCODE, False),
             (ClientRole.APP_SPARK, False),
-            # 管理自身应用沙箱只给 OWN_APP_MANAGER, AIDEV 也不能调
+            # 管理自身应用沙箱只给 NON_SYSTEM_APP_SCOPED_MAINTAINER, AIDEV 也不能调
             (ClientRole.AIDEV, False),
-            (ClientRole.OWN_APP_MANAGER, True),
+            (ClientRole.NON_SYSTEM_APP_SCOPED_MAINTAINER, True),
         ],
     )
     def test_manage_sandbox_perms(self, role: ClientRole, expected: bool):
-        """管理自身应用沙箱 (MANAGE_OWN_APP_SANDBOX) 只给 OWN_APP_MANAGER 角色"""
+        """管理自身应用沙箱 (MANAGE_OWN_APP_SANDBOX) 只给 NON_SYSTEM_APP_SCOPED_MAINTAINER 角色"""
         assert ClientPermChecker().role_can_do(role, ClientAction.MANAGE_OWN_APP_SANDBOX) is expected

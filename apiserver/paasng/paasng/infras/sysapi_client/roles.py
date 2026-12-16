@@ -78,7 +78,7 @@ class ClientPermChecker:
             ClientAction.MANAGE_AI_AGENT_PROCESS: False,
             # 管理 AI Agent 应用沙箱（删除）只给 AIDEV。
             ClientAction.MANAGE_AI_AGENT_SANDBOX: False,
-            # 管理自身应用下的沙箱 (调用方 == 路径应用) 只给 OWN_APP_MANAGER, AIDEV 等其他角色不能调.
+            # 管理自身应用下的沙箱 (调用方 == 路径应用) 只给 NON_SYSTEM_APP_SCOPED_MAINTAINER.
             ClientAction.MANAGE_OWN_APP_SANDBOX: False,
             # 创建 AppSpark 应用只给 APP_SPARK，AIDEV 也不能调。
             ClientAction.CREATE_APP_SPARK_APP: False,
@@ -124,8 +124,9 @@ class ClientPermChecker:
             ClientAction.MANAGE_PLUGIN_PROFILE: True,
             ClientAction.FETCH_APP_ACCESS_TOKEN: True,
         }
-        # 自身应用管理角色只能操作自身应用 (调用方 == 目标应用), 只拿自身应用范围内的动作.
-        own_app_manager_perms = nobody_perms | {
+        # 应用身份角色 (非系统用户), 只能操作自身应用 (调用方 == 目标应用), 且要求网关应用认证;
+        # 只拿自身应用范围内的动作.
+        non_system_app_scoped_maintainer_perms = nobody_perms | {
             ClientAction.MANAGE_OWN_APP_SANDBOX: True,
         }
         # AppSpark 只拿发布所需的几个动作，不继承基础管理角色的通用应用管理权限。
@@ -148,7 +149,7 @@ class ClientPermChecker:
             ClientRole.LESSCODE: lesscode_perms,
             ClientRole.AIDEV: aidev_perms,
             ClientRole.APP_SPARK: app_spark_perms,
-            ClientRole.OWN_APP_MANAGER: own_app_manager_perms,
+            ClientRole.NON_SYSTEM_APP_SCOPED_MAINTAINER: non_system_app_scoped_maintainer_perms,
         }
 
 

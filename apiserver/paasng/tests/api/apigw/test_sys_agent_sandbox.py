@@ -29,7 +29,7 @@ from paasng.platform.applications.models import Application
 pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
 
 NON_AIDEV_CLIENTS = ["sys_api_client", "sys_lesscode_api_client", "sys_own_app_api_client"]
-NON_OWN_APP_MANAGER_CLIENTS = ["sys_api_client", "sys_lesscode_api_client", "sys_aidev_api_client"]
+NON_APP_SCOPED_MAINTAINER_CLIENTS = ["sys_api_client", "sys_lesscode_api_client", "sys_aidev_api_client"]
 
 
 def _collection_url(app_code: str) -> str:
@@ -210,7 +210,7 @@ class TestSysDestroyAgentSandbox:
     def test_non_aidev_client_denied(
         self, client_fixture: str, request: pytest.FixtureRequest, ai_agent_app: Application
     ):
-        """非 AIDEV 调用方 (含 BASIC_MAINTAINER / LESSCODE / OWN_APP_MANAGER) 返回 403"""
+        """非 AIDEV 调用方 (含 BASIC_MAINTAINER / LESSCODE / NON_SYSTEM_APP_SCOPED_MAINTAINER) 返回 403"""
         client = request.getfixturevalue(client_fixture)
         sandbox = _new_sandbox(ai_agent_app, "perm-denied", SandboxStatus.RUNNING.value)
 
@@ -221,7 +221,7 @@ class TestSysDestroyAgentSandbox:
 
 
 class TestSysPlatformCreateAgentSandbox:
-    """平台级应用态创建沙箱接口测试 (仅 OWN_APP_MANAGER 可调用, 且只能为自己创建)"""
+    """平台级应用态创建沙箱接口测试 (仅 NON_SYSTEM_APP_SCOPED_MAINTAINER 可调用, 且只能为自己创建)"""
 
     def _create(self, client, app: Application, data: dict | None = None, *, caller_app_code: str | None = None):
         """请求创建接口并 mock 底层创建, 返回响应与 create_sandbox 的 mock.
@@ -242,7 +242,7 @@ class TestSysPlatformCreateAgentSandbox:
         return resp, mock_create
 
     def test_create_success(self, sys_own_app_api_client, bk_app: Application):
-        """自身应用管理角色可以为自己 (路径 app_code == 鉴权 app) 创建沙箱"""
+        """自身应用管理角色 (应用身份, 经网关应用认证) 可以为自己 (路径 app_code == 鉴权 app) 创建沙箱"""
         assert bk_app.is_ai_agent_app is False
 
         resp, mock_create = self._create(sys_own_app_api_client, bk_app, {"name": "dbm-sbx"})
@@ -253,6 +253,15 @@ class TestSysPlatformCreateAgentSandbox:
         # 应用态没有用户身份, creator 留空
         assert mock_create.call_args.kwargs["creator"] is None
 
+    def test_create_requires_gateway_app_auth(self, sys_own_app_api_client, bk_app: Application):
+        """自身应用管理角色是应用身份角色; 仅通过 SysAPIClient private token 认证 (无网关应用认证) 时不成立."""
+        with mock.patch("paasng.platform.agent_sandbox.views.creation.create_sandbox") as mock_create:
+            resp = sys_own_app_api_client.post(_collection_url(bk_app.code), data={}, format="json")
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"
+        mock_create.assert_not_called()
+
     def test_create_for_other_app_denied(self, sys_own_app_api_client, bk_app: Application):
         """自身应用管理角色只能为自己名下的应用创建沙箱, 鉴权 app 与路径 app_code 不一致时返回 403"""
         resp, mock_create = self._create(sys_own_app_api_client, bk_app, caller_app_code="another-app")
@@ -261,11 +270,11 @@ class TestSysPlatformCreateAgentSandbox:
         assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"
         mock_create.assert_not_called()
 
-    @pytest.mark.parametrize("client_fixture", NON_OWN_APP_MANAGER_CLIENTS)
-    def test_non_own_app_manager_client_denied(
+    @pytest.mark.parametrize("client_fixture", NON_APP_SCOPED_MAINTAINER_CLIENTS)
+    def test_non_app_scoped_maintainer_client_denied(
         self, client_fixture: str, request: pytest.FixtureRequest, bk_app: Application
     ):
-        """非 OWN_APP_MANAGER 调用方 (含 AIDEV / BASIC_MAINTAINER / LESSCODE) 返回 403"""
+        """非 NON_SYSTEM_APP_SCOPED_MAINTAINER 调用方 (含 AIDEV / BASIC_MAINTAINER / LESSCODE) 返回 403"""
         client = request.getfixturevalue(client_fixture)
 
         resp = client.post(_collection_url(bk_app.code), data={}, format="json")

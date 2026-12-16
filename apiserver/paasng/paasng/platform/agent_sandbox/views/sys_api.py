@@ -95,7 +95,7 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
     """应用态 Agent Sandbox 接口.
 
     - list / retrieve / destroy: 仅 AIDEV 可调用 (MANAGE_AI_AGENT_SANDBOX)
-    - create: 仅自身应用管理角色可调用 (MANAGE_OWN_APP_SANDBOX), 只能为自己名下的应用创建
+    - create: 仅 NON_SYSTEM_APP_SCOPED_MAINTAINER (应用身份角色, 需网关应用认证) 可调用, 只能为自己名下的应用创建
     """
 
     permission_classes = [

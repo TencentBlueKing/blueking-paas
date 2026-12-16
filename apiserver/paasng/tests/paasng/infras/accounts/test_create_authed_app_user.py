@@ -30,7 +30,7 @@ class TestCreateAuthedAppUser:
         call_command("create_authed_app_user", "--bk_app_code=demo-app", "--role=110")
 
         client = SysAPIClient.objects.get(name="authed-app-demo-app")
-        assert client.role == ClientRole.OWN_APP_MANAGER.value
+        assert client.role == ClientRole.NON_SYSTEM_APP_SCOPED_MAINTAINER.value
         assert AuthenticatedAppAsClient.objects.get(bk_app_code="demo-app").client_id == client.id
 
     def test_upgrade_existing_client_role(self):
@@ -41,5 +41,5 @@ class TestCreateAuthedAppUser:
         call_command("create_authed_app_user", "--bk_app_code=demo-app", "--role=110")
 
         client.refresh_from_db()
-        assert client.role == ClientRole.OWN_APP_MANAGER.value
+        assert client.role == ClientRole.NON_SYSTEM_APP_SCOPED_MAINTAINER.value
         assert AuthenticatedAppAsClient.objects.get(bk_app_code="demo-app").client_id == client.id

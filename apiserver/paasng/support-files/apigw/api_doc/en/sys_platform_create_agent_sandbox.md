@@ -2,7 +2,7 @@
 
 Platform system API: create an Agent sandbox for the application. The API returns only after the sandbox is ready to serve requests.
 
-Only platform systems are allowed (the caller must be registered by the platform administrator with the OWN_APP_MANAGER (own app manager) role via the `create_authed_app_user` command). The `app_code` in the path must equal the authenticated `bk_app_code`; a caller can only create sandboxes for its own application.
+Only platform systems are allowed (the caller must be registered by the platform administrator with the NON_SYSTEM_APP_SCOPED_MAINTAINER role via the `create_authed_app_user` command). The caller must be authenticated as an application through the API Gateway (this is an app-identity role and does not hold for SysAPIClient private token authentication alone); the `app_code` in the path must equal the authenticated `bk_app_code`; a caller can only create sandboxes for its own application.
 
 ### Path Parameters
 
@@ -78,7 +78,7 @@ Status: Created
 
 | Error Code | HTTP Status | Description |
 | ------ | ------ | ------ |
-| SYSAPI_CLIENT_PERM_DENIED | 403 | The caller is not registered as an own-app manager role, or the caller does not match the path app_code |
+| SYSAPI_CLIENT_PERM_DENIED | 403 | The caller is not registered as an own-app manager role, was not authenticated as an application through the API Gateway, or the caller does not match the path app_code |
 | AGENT_SANDBOX_ALREADY_EXISTS | 409 | A sandbox with the same name already exists |
 | AGENT_SANDBOX_CREATE_FAILED | 400 | Failed to create the sandbox, data.logs contains the failure logs |
 | AGENT_SANDBOX_ACTIVE_COUNT_LIMIT_EXCEEDED | 400 | The application has reached its active sandbox limit |

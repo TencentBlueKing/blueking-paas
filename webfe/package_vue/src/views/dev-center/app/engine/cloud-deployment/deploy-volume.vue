@@ -91,56 +91,30 @@
           <bk-table-column
             :label="$t('文件内容')"
             width="400"
+            class-name="overflow-tags-cell"
             prop="source_config_data"
           >
-            <template slot-scope="{ row, $index }">
-              <div class="tag-container">
-                <!-- 持久存储 -->
-                <template v-if="row.source_type === 'PersistentStorage'">
-                  <bk-tag
-                    v-for="item in visibleTags(row)"
-                    :key="item"
-                    class="activeTag"
-                    v-bk-tooltips="{ content: item, disabled: item.length < 12 }"
-                    @click="handlePersistentStorageDetails(row, item)"
-                  >
-                    {{ item.length > 12 ? `${item.slice(0, 12)}...` : item }}
-                  </bk-tag>
-                </template>
-                <!-- 文件 -->
-                <template v-else>
-                  <bk-tag
-                    v-for="item in visibleTags(row)"
-                    :key="item"
-                    class="activeTag file-tag"
-                    @click="handleTag(row, item)"
-                  >
-                    {{ item }}
-                  </bk-tag>
-                  <!-- tooltips 显示模板 -->
-                  <div
-                    id="tooltipContent"
-                    v-if="getCourceConfigDataLength(row) !== visibleTags(row).length"
-                  >
-                    <bk-tag
-                      class="activeTag"
-                      v-for="item in formatConfigData(row)"
-                      :key="item"
-                      @click="handleTag(row, item)"
-                    >
-                      {{ item }}
-                    </bk-tag>
-                  </div>
-                  <a
-                    v-if="getCourceConfigDataLength(row) !== visibleTags(row).length"
-                    :ref="`tooltipContent${$index}`"
-                    class="plusIcon"
-                    v-bk-tooltips="tagTipConfig"
-                  >
-                    <bk-tag :key="'more'">+{{ getCourceConfigDataLength(row) - visibleTags(row).length }}</bk-tag>
-                  </a>
-                </template>
-              </div>
+            <template slot-scope="{ row }">
+              <bk-tag
+                v-if="row.source_type === 'PersistentStorage' && persistentStorageName(row)"
+                class="activeTag"
+                v-bk-tooltips="{
+                  content: persistentStorageName(row),
+                  disabled: persistentStorageName(row).length < 12,
+                }"
+                @click="handlePersistentStorageDetails(row)"
+              >
+                {{
+                  persistentStorageName(row).length > 12
+                    ? `${persistentStorageName(row).slice(0, 12)}...`
+                    : persistentStorageName(row)
+                }}
+              </bk-tag>
+              <overflow-tags
+                v-else-if="row.source_type !== 'PersistentStorage'"
+                :tags="getVolumeFileTags(row)"
+                @select="handleTag(row, $event)"
+              />
             </template>
           </bk-table-column>
           <bk-table-column :label="$t('操作')">
@@ -337,13 +311,11 @@
                 <div class="label-container">
                   <div class="volume-file-toolbar">
                     <span>{{ $t('文件列表') }} ({{ volumeFileNames.length }})</span>
-                    <bk-button
-                      theme="primary"
-                      size="small"
+                    <i
+                      v-bk-tooltips="$t('上传文件')"
+                      class="paasng-icon paasng-upload-2"
                       @click="isUploadDialogVisible = true"
-                    >
-                      <i class="paasng-icon paasng-upload mr5" aria-hidden="true" />{{ $t('上传文件') }}
-                    </bk-button>
+                    ></i>
                   </div>
                   <div class="volume-file-search">
                     <bk-input
@@ -383,7 +355,11 @@
                       :key="index"
                       @mouseenter="hoverKey = item.value"
                       @mouseleave="hoverKey = ''"
-                      :class="[activeIndex === index ? 'active' : '', item.isEdit ? 'is-edit' : '']"
+                      :class="[
+                        activeIndex === index ? 'active' : '',
+                        item.isEdit ? 'is-edit' : '',
+                        showEmptyFileError && isFileContentEmpty(item.value) ? 'is-content-error' : '',
+                      ]"
                     >
                       <div
                         class="label-item flex-row justify-content-between align-items-center"
@@ -398,15 +374,17 @@
                         ></bk-input>
                       </div>
                       <div
-                        class="label-item flex-row justify-content-between"
+                        class="label-item flex-row justify-content-between align-items-center"
                         @click.stop="handleClickLabelItem(index, item.value)"
                         v-else
                       >
-                        <div class="label-text flex-1" :title="item.value">
-                          {{ item.value }}
+                        <div class="file-name-wrap flex-row align-items-center">
+                          <div class="label-text" :title="item.value">
+                            {{ item.value }}
+                          </div>
                           <i
-                            v-if="!volumeFormData.source_config_data[item.value]"
-                            class="icon paasng-icon paasng-paas-remind-fill tips-icon"
+                            v-if="isFileContentEmpty(item.value)"
+                            class="bk-icon icon-exclamation-circle-shape empty-content-icon"
                             v-bk-tooltips="$t('文件内容不能为空')"
                           ></i>
                         </div>
@@ -431,9 +409,14 @@
                   <div
                     v-if="curValue"
                     class="volume-file-editor-title"
-                    :title="curValue"
                   >
-                    {{ curValue }}
+                    <span class="editor-file-name" :title="curValue">{{ curValue }}</span>
+                    <span
+                      v-if="showEmptyFileError && isFileContentEmpty(curValue)"
+                      class="editor-file-error"
+                    >
+                      {{ $t('文件不能为空') }}
+                    </span>
                   </div>
                   <resource-editor
                     ref="editorRefSlider"
@@ -637,11 +620,10 @@ import VolumeFileUpload from './comps/volume-file-upload.vue';
 import { ENV_ENUM, PERSISTENT_STORAGE_SIZE_MAP } from '@/common/constants';
 import sidebarDiffMixin from '@/mixins/sidebar-diff-mixin';
 import createPersistentStorageDailog from '@/components/create-persistent-storage-dailog';
+import OverflowTags from '@/components/overflow-tags';
 import FunctionalDependency from '@blueking/functional-dependency/vue2/index.umd.min.js';
 
 const defaultSourceType = 'PersistentStorage';
-const containerWidth = 400;
-const tagWidth = 90;
 const maxVolumeContentSize = 1024 * 1024;
 
 export default {
@@ -649,6 +631,7 @@ export default {
     ResourceEditor,
     VolumeFileUpload,
     createPersistentStorageDailog,
+    OverflowTags,
     FunctionalDependency,
   },
   mixins: [appBaseMixin, sidebarDiffMixin],
@@ -666,6 +649,7 @@ export default {
       isAddFile: false,
       isUploadDialogVisible: false,
       fileSearch: '',
+      showEmptyFileError: false,
       maxVolumeContentSize,
       volumeList: [],
       fileDialogConfig: {
@@ -677,12 +661,6 @@ export default {
       fileSliderConfig: {
         content: '',
         height: 350,
-      },
-      tagTipConfig: {
-        allowHTML: true,
-        theme: 'light',
-        content: '#tooltipContent',
-        extCls: 'ellipsis-display-tips-cls',
       },
       volumeDefaultSettings: {
         isShow: false,
@@ -772,44 +750,6 @@ export default {
     };
   },
   computed: {
-    formatConfigData() {
-      return function (data) {
-        const tags = data.configmap_source?.source_config_data || {};
-        const tagWidth = 90;
-        const maxVisibleCount = Math.floor(containerWidth / tagWidth);
-        const curTags = Object.keys(tags);
-        if (curTags.length <= maxVisibleCount) {
-          return curTags;
-        }
-        const dataLength = curTags.slice(0, maxVisibleCount).length;
-        return curTags.slice(dataLength);
-      };
-    },
-    visibleTags() {
-      return function (data) {
-        // 持久存储
-        if (data.source_type === defaultSourceType) {
-          const displayName = data.persistent_storage_source?.display_name;
-          return displayName ? [displayName] : [];
-        }
-        // 文件
-        let totalTagWidth = 0;
-        let maxTags = 0;
-        const maxPossibleTags = Math.floor(containerWidth / tagWidth);
-        for (let i = 0; i < maxPossibleTags; i++) {
-          if (totalTagWidth + tagWidth <= containerWidth) {
-            totalTagWidth += tagWidth;
-            // eslint-disable-next-line no-plusplus
-            maxTags++;
-          } else {
-            break;
-          }
-        }
-        const files = data.configmap_source?.source_config_data || {};
-        const tags = Object.keys(files);
-        return tags.slice(0, maxTags);
-      };
-    },
     isPersistentStorage() {
       return this.volumeFormData.source_type === defaultSourceType;
     },
@@ -845,6 +785,7 @@ export default {
       if (v) {
         this.isAddFile = false;
         this.fileSearch = '';
+        this.showEmptyFileError = false;
         if (this.volumeFormData.source_type === defaultSourceType) {
           this.volumeFormData.sourceConfigArrData = [];
           this.volumeFormData.source_config_data = {};
@@ -980,6 +921,12 @@ export default {
         },
       });
     },
+    persistentStorageName(row) {
+      return row.persistent_storage_source?.display_name || '';
+    },
+    getVolumeFileTags(row) {
+      return Object.keys(row.configmap_source?.source_config_data || {});
+    },
     // 点击标签
     handleTag(row, item) {
       if (row.source_type === defaultSourceType) {
@@ -987,14 +934,6 @@ export default {
       }
       row = row.configmap_source?.source_config_data || {};
       this.fileDialogConfig.visiable = true;
-      const addressDom = document.querySelectorAll('.plusIcon');
-      for (const item of addressDom) {
-        // eslint-disable-next-line no-underscore-dangle
-        if (item._tippy) {
-          // eslint-disable-next-line no-underscore-dangle
-          item._tippy.hide();
-        }
-      }
       this.detail = row[item];
       // eslint-disable-next-line no-underscore-dangle
       const _detail = cloneDeep(this.detail);
@@ -1059,13 +998,17 @@ export default {
               });
               return;
             }
-            if (!this.sliderEditordetail) {
-              this.$paasMessage({
-                theme: 'error',
-                message: this.$t('挂载内容不可为空'),
-              });
+            const emptyFileIndex = this.volumeFormData.sourceConfigArrData
+              .findIndex(item => this.isFileContentEmpty(item.value));
+            if (emptyFileIndex !== -1) {
+              this.showEmptyFileError = true;
+              const emptyFile = this.volumeFormData.sourceConfigArrData[emptyFileIndex];
+              if (this.curValue !== emptyFile.value) {
+                this.handleClickLabelItem(emptyFileIndex, emptyFile.value);
+              }
               return;
             }
+            this.showEmptyFileError = false;
             if (this.volumeContentSize > maxVolumeContentSize) {
               this.$paasMessage({
                 theme: 'error',
@@ -1221,6 +1164,12 @@ export default {
       });
     },
 
+    // 与后端 CharField 一致：纯空白（含换行）视为空内容。
+    isFileContentEmpty(name) {
+      const content = this.volumeFormData.source_config_data[name];
+      return !String(content ?? '').trim();
+    },
+
     handleEditorChange(value) {
       if (!this.curValue) return;
       this.sliderEditordetail = value;
@@ -1229,11 +1178,6 @@ export default {
 
     async handleBeforeClose() {
       return this.$isSidebarClosed(JSON.stringify(this.volumeFormData));
-    },
-
-    getCourceConfigDataLength(row) {
-      const files = row.configmap_source?.source_config_data || {};
-      return Object.keys(files).length;
     },
 
     // 持久存储详情
@@ -1379,15 +1323,6 @@ export default {
 .store-select-popover-custom .bk-select-extension {
   padding: 0 10px;
 }
-.ellipsis-display-tips-cls .tippy-tooltip {
-  padding: 8px !important;
-  .bk-tag:first-child {
-    cursor: pointer;
-    &:first-child {
-      margin-left: 0px;
-    }
-  }
-}
 .volume-store-module-table-cls.bk-table table {
   width: 432px !important;
 }
@@ -1405,8 +1340,11 @@ export default {
     color: #979ba5;
   }
 }
-.activeTag:hover {
-  color: #3a84ff;
+.activeTag {
+  cursor: pointer;
+  &:hover {
+    color: #3a84ff;
+  }
 }
 
 .header-sub-name {
@@ -1525,15 +1463,6 @@ export default {
   }
 }
 
-.tag-container {
-  & > .bk-tag:first-child {
-    margin-left: 0px;
-  }
-  .bk-tag {
-    cursor: pointer;
-  }
-}
-
 .bk-sideslider {
   .bk-sideslider-wrapper {
     .bk-sideslider-content {
@@ -1557,6 +1486,22 @@ export default {
                 padding: 0 12px;
                 font-size: 12px;
                 color: #63656e;
+                .paasng-upload-2 {
+                  display: inline-flex;
+                  align-items: center;
+                  justify-content: center;
+                  width: 24px;
+                  height: 24px;
+                  font-size: 16px;
+                  line-height: 1;
+                  color: #979ba5;
+                  border-radius: 2px;
+                  cursor: pointer;
+                  &:hover {
+                    color: #3a84ff;
+                    background: #e1ecff;
+                  }
+                }
               }
               .volume-file-search {
                 padding: 0 16px;
@@ -1587,15 +1532,24 @@ export default {
                 .label-item {
                   width: 100%;
                 }
+                .file-name-wrap {
+                  flex: 1;
+                  min-width: 0;
+                }
                 .label-text {
                   min-width: 0;
                   padding-left: 4px;
                   overflow: hidden;
                   text-overflow: ellipsis;
                   white-space: nowrap;
-                  .tips-icon {
-                    color: #ea3636;
-                  }
+                }
+                .empty-content-icon {
+                  flex: none;
+                  margin-left: 6px;
+                  font-size: 16px;
+                  line-height: 1;
+                  color: #ea3636;
+                  cursor: pointer;
                 }
                 .paasng-icon-close {
                   cursor: pointer;
@@ -1613,6 +1567,17 @@ export default {
                   padding-left: 0px;
                 }
               }
+              .label-container.is-content-error {
+                color: #ea3636;
+                background: #fff2f2;
+                .label-text {
+                  color: #ea3636;
+                }
+              }
+              .label-container.active.is-content-error {
+                border-left-color: #ea3636;
+                background: #fff2f2;
+              }
               .is-edit {
                 padding: 0 12px;
               }
@@ -1621,14 +1586,26 @@ export default {
               flex: 1;
               min-width: 0;
               .volume-file-editor-title {
+                display: flex;
+                align-items: center;
                 height: 36px;
                 line-height: 36px;
                 padding: 0 16px;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
                 color: #c4c6cc;
                 background: #252526;
+                .editor-file-name {
+                  min-width: 0;
+                  overflow: hidden;
+                  text-overflow: ellipsis;
+                  white-space: nowrap;
+                }
+                .editor-file-error {
+                  flex: none;
+                  margin-left: 8px;
+                  font-size: 12px;
+                  line-height: 1;
+                  color: #ea3636;
+                }
               }
             }
           }

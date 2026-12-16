@@ -49,7 +49,7 @@
       />
     </div>
     <p class="upload-description">
-      {{ $t('支持 UTF-8 文本文件，单个挂载卷内文件总大小不超过 1 MiB') }}
+      {{ $t('仅支持纯文本格式文件 (如 .txt, .csv, .json 等)，单个挂载卷下文件总大小不超过 1 MB') }}
     </p>
     <div v-if="uploadError || pendingFiles.some(item => item.error)" class="upload-feedback" role="alert">
       <div class="feedback-text">

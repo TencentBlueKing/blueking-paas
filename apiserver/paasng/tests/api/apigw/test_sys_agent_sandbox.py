@@ -222,7 +222,7 @@ class TestSysPlatformCreateAgentSandbox:
     """平台级应用态创建沙箱接口测试"""
 
     def _create_url(self, app_code: str) -> str:
-        return f"/sys/api/agent_sandbox/applications/{app_code}/sandboxes/create/"
+        return f"/sys/api/agent_sandbox/applications/{app_code}/sandboxes/"
 
     def _create(self, client, app: Application, data: dict | None = None):
         """请求平台级创建接口并 mock 底层创建, 返回响应与 create_sandbox 的 mock"""

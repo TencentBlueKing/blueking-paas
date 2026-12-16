@@ -24,7 +24,6 @@ from .views import (
     AgentSandboxViewSet,
     SysAgentSandboxAPIPermissionViewSet,
     SysAgentSandboxViewSet,
-    SysPlatformAgentSandboxViewSet,
     VolumeFileViewSet,
     VolumeViewSet,
 )
@@ -146,23 +145,17 @@ urlpatterns += [
         SysAgentSandboxAPIPermissionViewSet.as_view({"post": "grant_permissions"}),
         name="sys.api.agent_sandbox.permissions.grant",
     ),
-    # 查询应用下的沙箱列表
+    # 查询应用下的沙箱列表与创建沙箱
     path(
         "sys/api/agent_sandbox/applications/<slug:code>/sandboxes/",
-        SysAgentSandboxViewSet.as_view({"get": "list"}),
-        name="sys.api.agent_sandbox.sandboxes",
+        SysAgentSandboxViewSet.as_view({"get": "list", "post": "create"}),
+        name="sys.api.agent_sandbox.sandboxes.list_create",
     ),
     # 按 UUID 查询/删除 单个沙箱
     path(
         "sys/api/agent_sandbox/sandboxes/<str:sandbox_id>",
         SysAgentSandboxViewSet.as_view({"get": "retrieve", "delete": "destroy"}),
-        name="sys.api.agent_sandbox.sandboxes.manage",
-    ),
-    # 平台级应用态: 平台系统管理自己应用下的沙箱
-    path(
-        "sys/api/agent_sandbox/applications/<slug:code>/sandboxes/create/",
-        SysPlatformAgentSandboxViewSet.as_view({"post": "create"}),
-        name="sys.api.agent_sandbox.platform.sandboxes.create",
+        name="sys.api.agent_sandbox.sandboxes.retrieve_destroy",
     ),
     # 镜像构建 API
     path("sys/api/agent_sandbox/image_build/", include("paasng.platform.agent_sandbox.image_build.urls")),

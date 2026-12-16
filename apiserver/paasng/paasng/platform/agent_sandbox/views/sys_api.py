@@ -32,7 +32,7 @@ from paasng.accessories.cloudapi_v2.apigateway.clients import ApiGatewayClient
 from paasng.accessories.cloudapi_v2.apigateway.exceptions import ApiGatewayServiceError
 from paasng.infras.accounts.utils import ForceAllowAuthedApp
 from paasng.infras.sysapi_client.constants import ClientAction
-from paasng.infras.sysapi_client.roles import sysapi_client_perm_class
+from paasng.infras.sysapi_client.roles import sysapi_client_perm_class, sysapi_client_view_actions_perm
 from paasng.platform.agent_sandbox.constants import SandboxDeleteSource, SandboxOperation
 from paasng.platform.agent_sandbox.exceptions import SandboxError
 from paasng.platform.agent_sandbox.mixins import record_sandbox_request
@@ -91,10 +91,24 @@ class SysAgentSandboxAPIPermissionViewSet(viewsets.ViewSet):
         return Response(status=status.HTTP_201_CREATED)
 
 
+@ForceAllowAuthedApp.mark_view_set
 class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
-    """应用态 Agent Sandbox 接口, 仅 AIDEV 可调用"""
+    """应用态 Agent Sandbox 接口.
 
-    permission_classes = [sysapi_client_perm_class(ClientAction.MANAGE_AI_AGENT_SANDBOX)]
+    - list / retrieve / destroy: 仅 AIDEV 可调用 (MANAGE_AI_AGENT_SANDBOX)
+    - create: 仅平台级系统可调用 (MANAGE_SANDBOX), 只能为自己名下的应用创建
+    """
+
+    permission_classes = [
+        sysapi_client_view_actions_perm(
+            {
+                "list": ClientAction.MANAGE_AI_AGENT_SANDBOX,
+                "retrieve": ClientAction.MANAGE_AI_AGENT_SANDBOX,
+                "destroy": ClientAction.MANAGE_AI_AGENT_SANDBOX,
+                "create": ClientAction.MANAGE_SANDBOX,
+            }
+        )
+    ]
 
     @swagger_auto_schema(
         tags=["agent_sandbox"],
@@ -113,6 +127,31 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
 
         sandboxes = list_sandboxes(application, **slz.validated_data)
         return Response(SandboxCreateOutputSLZ(sandboxes, many=True).data)
+
+    @swagger_auto_schema(
+        tags=["agent_sandbox"],
+        operation_id="sys_platform_create_agent_sandbox",
+        request_body=SandboxCreateInputSLZ(),
+        responses={status.HTTP_201_CREATED: SandboxCreateOutputSLZ()},
+    )
+    @record_sandbox_request(SandboxOperation.CREATE)
+    def create(self, request, code):
+        """平台级应用态创建一个 Agent Sandbox, 接口在沙箱就绪后才返回."""
+        application = self.get_managed_application_via_path()
+        slz = SandboxCreateInputSLZ(data=request.data)
+        slz.is_valid(raise_exception=True)
+        data = slz.validated_data
+
+        # 应用态调用没有用户身份, creator 记为调用方 sysapi client 名 (含来源应用 code)
+        creator = request.sysapi_client.name
+
+        sandbox = create_sandbox_or_raise(
+            request,
+            application=application,
+            creator=creator,
+            **assemble_create_sandbox_params(data),
+        )
+        return Response(SandboxCreateOutputSLZ(sandbox).data, status=status.HTTP_201_CREATED)
 
     @swagger_auto_schema(
         tags=["agent_sandbox"],
@@ -143,38 +182,3 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
             getattr(request, "sysapi_client", None) and request.sysapi_client.name,
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
-
-
-@ForceAllowAuthedApp.mark_view_set
-class SysPlatformAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
-    """平台级应用态 Agent Sandbox 接口, 供平台系统以网关应用凭证调用.
-
-    调用方必须是网关认证的 verified 应用, 且 bk_app_code 与路径应用一致, 只能操作自己名下的应用.
-    """
-
-    permission_classes = [sysapi_client_perm_class(ClientAction.MANAGE_SANDBOX)]
-
-    @swagger_auto_schema(
-        tags=["agent_sandbox"],
-        operation_id="sys_platform_create_agent_sandbox",
-        request_body=SandboxCreateInputSLZ(),
-        responses={status.HTTP_201_CREATED: SandboxCreateOutputSLZ()},
-    )
-    @record_sandbox_request(SandboxOperation.CREATE)
-    def create(self, request, code):
-        """平台级应用态创建一个 Agent Sandbox, 接口在沙箱就绪后才返回."""
-        application = self.get_managed_application_via_path()
-        slz = SandboxCreateInputSLZ(data=request.data)
-        slz.is_valid(raise_exception=True)
-        data = slz.validated_data
-
-        # 应用态调用没有用户身份, creator 记为调用方 sysapi client 名 (含来源应用 code)
-        creator = request.sysapi_client.name
-
-        sandbox = create_sandbox_or_raise(
-            request,
-            application=application,
-            creator=creator,
-            **assemble_create_sandbox_params(data),
-        )
-        return Response(SandboxCreateOutputSLZ(sandbox).data, status=status.HTTP_201_CREATED)

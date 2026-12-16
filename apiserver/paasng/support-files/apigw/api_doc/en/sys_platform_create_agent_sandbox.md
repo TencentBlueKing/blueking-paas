@@ -29,7 +29,7 @@ Only platform-level systems are allowed (the caller must be registered by the pl
 ### Request Example
 
 ```
-curl -X POST -H 'x-bkapi-authorization: {"bk_app_code": "bk_dbm", "bk_app_secret": "***"}' -H 'Content-Type: application/json' -d '{"name": "sbx-demo", "env_vars": {"DEBUG": "false"}}' --insecure https://bkapi.example.com/api/bkpaas3/prod/system/agent_sandbox/applications/bk_dbm/sandboxes/create/
+curl -X POST -H 'x-bkapi-authorization: {"bk_app_code": "bk_dbm", "bk_app_secret": "***"}' -H 'Content-Type: application/json' -d '{"name": "sbx-demo", "env_vars": {"DEBUG": "false"}}' --insecure https://bkapi.example.com/api/bkpaas3/prod/system/agent_sandbox/applications/bk_dbm/sandboxes/
 ```
 
 ### Response Example

@@ -3863,55 +3863,6 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn: List the Agent sandboxes and their status of an AI Agent application with system API credentials
-  /system/agent_sandbox/sandboxes/{sandbox_id}:
-    get:
-      operationId: sys_get_agent_sandbox
-      description: 应用态按 UUID 查询单个 Agent 沙箱详情及状态（仅供 AIDEV 使用）
-      tags:
-      - Agent沙箱相关接口
-      x-bk-apigateway-resource:
-        isPublic: false
-        allowApplyPermission: false
-        matchSubpath: false
-        enableWebsocket: false
-        backend:
-          name: default
-          method: get
-          path: /backend/sys/api/agent_sandbox/sandboxes/{sandbox_id}
-          matchSubpath: false
-          timeout: 30
-        pluginConfigs: []
-        authConfig:
-          userVerifiedRequired: false
-          appVerifiedRequired: true
-          resourcePermissionRequired: true
-        descriptionEn: Get a single Agent sandbox of an AI Agent application by UUID with system API credentials
-    delete:
-      operationId: sys_destroy_agent_sandbox
-      description: 应用态删除 Agent 沙箱（仅供 AIDEV 使用）
-      tags:
-      - Agent沙箱相关接口
-      responses:
-        '200':
-          description: ''
-      x-bk-apigateway-resource:
-        isPublic: false
-        allowApplyPermission: false
-        matchSubpath: false
-        enableWebsocket: false
-        backend:
-          name: default
-          method: delete
-          path: /backend/sys/api/agent_sandbox/sandboxes/{sandbox_id}
-          matchSubpath: false
-          timeout: 30
-        pluginConfigs: []
-        authConfig:
-          userVerifiedRequired: false
-          appVerifiedRequired: true
-          resourcePermissionRequired: true
-        descriptionEn: Destroy an Agent sandbox of any application with system API credentials
-  /system/agent_sandbox/applications/{app_code}/sandboxes/create/:
     post:
       operationId: sys_platform_create_agent_sandbox
       description: 平台级应用态创建 Agent 沙箱（仅供平台系统使用，只能为自己创建）
@@ -3979,7 +3930,7 @@ paths:
         backend:
           name: default
           method: post
-          path: /backend/sys/api/agent_sandbox/applications/{app_code}/sandboxes/create/
+          path: /backend/sys/api/agent_sandbox/applications/{app_code}/sandboxes/
           matchSubpath: false
           timeout: 60
         pluginConfigs: []
@@ -3988,6 +3939,54 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn: Create an Agent sandbox for the path application itself with platform system credentials; the caller can only create sandboxes for its own application
+  /system/agent_sandbox/sandboxes/{sandbox_id}:
+    get:
+      operationId: sys_get_agent_sandbox
+      description: 应用态按 UUID 查询单个 Agent 沙箱详情及状态（仅供 AIDEV 使用）
+      tags:
+      - Agent沙箱相关接口
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /backend/sys/api/agent_sandbox/sandboxes/{sandbox_id}
+          matchSubpath: false
+          timeout: 30
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Get a single Agent sandbox of an AI Agent application by UUID with system API credentials
+    delete:
+      operationId: sys_destroy_agent_sandbox
+      description: 应用态删除 Agent 沙箱（仅供 AIDEV 使用）
+      tags:
+      - Agent沙箱相关接口
+      responses:
+        '200':
+          description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: delete
+          path: /backend/sys/api/agent_sandbox/sandboxes/{sandbox_id}
+          matchSubpath: false
+          timeout: 30
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Destroy an Agent sandbox of any application with system API credentials
   /agent_sandbox/applications/{app_code}/volumes/:
     post:
       operationId: create_agent_sandbox_volume

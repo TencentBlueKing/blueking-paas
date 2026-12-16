@@ -54,7 +54,6 @@ from paasng.platform.agent_sandbox.serializers import (
     SandboxListQuerySLZ,
 )
 from paasng.platform.applications.mixins import SysManagedAppInPathMixin, ensure_app_managed_by_client
-from paasng.platform.applications.models import Application
 from paasng.platform.applications.tenant import get_tenant_id_for_app
 from paasng.utils.error_codes import error_codes
 
@@ -155,8 +154,11 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
 
 
 @ForceAllowAuthedApp.mark_view_set
-class SysPlatformAgentSandboxViewSet(viewsets.ViewSet):
-    """平台级应用态 Agent Sandbox 接口, 供平台系统以应用凭证调用."""
+class SysPlatformAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
+    """平台级应用态 Agent Sandbox 接口, 供平台系统以网关应用凭证调用.
+
+    调用方必须是网关认证的 verified 应用, 且 bk_app_code 与路径应用一致, 只能操作自己名下的应用.
+    """
 
     permission_classes = [sysapi_client_perm_class(ClientAction.MANAGE_SANDBOX)]
 
@@ -169,7 +171,7 @@ class SysPlatformAgentSandboxViewSet(viewsets.ViewSet):
     @record_sandbox_request(SandboxOperation.CREATE)
     def create(self, request, code):
         """平台级应用态创建一个 Agent Sandbox, 接口在沙箱就绪后才返回."""
-        application = get_object_or_404(Application, code=code)
+        application = self.get_managed_application_via_path()
         slz = SandboxCreateInputSLZ(data=request.data)
         slz.is_valid(raise_exception=True)
         data = slz.validated_data

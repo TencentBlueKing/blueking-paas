@@ -78,7 +78,7 @@ class ClientPermChecker:
             ClientAction.MANAGE_AI_AGENT_PROCESS: False,
             # 管理 AI Agent 应用沙箱（删除）只给 AIDEV。
             ClientAction.MANAGE_AI_AGENT_SANDBOX: False,
-            # 平台级管理任意应用的沙箱.
+            # 平台级管理自己名下应用的沙箱 (调用方 == 路径应用) 只给 PLATFORM, AIDEV 等其他角色不能调.
             ClientAction.MANAGE_SANDBOX: False,
             # 创建 AppSpark 应用只给 APP_SPARK，AIDEV 也不能调。
             ClientAction.CREATE_APP_SPARK_APP: False,

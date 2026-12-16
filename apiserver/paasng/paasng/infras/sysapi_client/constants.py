@@ -65,7 +65,7 @@ class ClientAction(StrStructuredEnum):
     MANAGE_AI_AGENT_PROCESS = EnumField("sysapi:manage:ai-agent-process", label=_("管理 AI Agent 应用进程"))
     # 管理 AI Agent 应用下的沙箱, 只给 AIDEV 使用
     MANAGE_AI_AGENT_SANDBOX = EnumField("sysapi:manage:ai-agent-sandbox", label=_("管理 AI Agent 应用沙箱"))
-    # 平台级系统管理任意应用下的沙箱
+    # 平台级系统管理自己名下应用的沙箱, 只给 PLATFORM 使用 (调用方 == 路径应用)
     MANAGE_SANDBOX = EnumField("sysapi:manage:sandbox", label=_("平台级管理应用沙箱"))
 
     # 仅供 AppSpark 使用

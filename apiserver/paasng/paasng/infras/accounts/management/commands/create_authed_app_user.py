@@ -72,8 +72,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         bk_app_code = options["bk_app_code"]
         username = options["username"] or self._get_default_username(bk_app_code)
-        # Create the client
-        client, _ = SysAPIClient.objects.get_or_create(name=username, defaults={"role": options["role"]})
+        client, _ = SysAPIClient.objects.update_or_create(name=username, defaults={"role": options["role"]})
         logger.info(f"user: {client.name} created.")
 
         # Create relationship

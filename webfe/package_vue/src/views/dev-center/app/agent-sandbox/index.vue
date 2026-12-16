@@ -109,6 +109,7 @@
             </div>
           </bk-table>
         </template>
+        <native-sandbox-list v-else-if="activeTab === 'native'" :key="appCode" :app-code="appCode" />
         <template v-else>
           <div class="sandbox-toolbar template-toolbar">
             <bk-button theme="primary" icon="plus" @click="$refs.templateEditor.openCreate()">
@@ -231,6 +232,7 @@
 
 <script>
 import SandboxTools from './comps/tools.vue';
+import NativeSandboxList from './comps/native-sandbox-list.vue';
 import TemplateSideslider from './comps/template-sideslider.vue';
 import TemplateStatus from './comps/template-status.vue';
 import DeleteTemplateDialog from './comps/delete-template-dialog.vue';
@@ -241,7 +243,14 @@ import { clampPage, isEmptyResponse, DEFAULT_PAGE_LIMIT } from './utils';
 
 export default {
   name: 'AgentSandbox',
-  components: { SandboxTools, CloudAppTopBar, TemplateSideslider, TemplateStatus, DeleteTemplateDialog },
+  components: {
+    SandboxTools,
+    NativeSandboxList,
+    CloudAppTopBar,
+    TemplateSideslider,
+    TemplateStatus,
+    DeleteTemplateDialog,
+  },
   data() {
     return {
       instances: [],
@@ -251,6 +260,7 @@ export default {
       instanceRequest: 0,
       templateRequest: 0,
       templateRequestPending: false,
+      templatesLoaded: false,
       // 应用切换或组件销毁时递增，使在途的销毁操作失效
       contextVersion: 0,
       instanceTemplateIds: [],
@@ -271,16 +281,22 @@ export default {
   },
   computed: {
     tabPanels() {
-      return [
-        { name: 'instances', label: this.$t('沙箱实例') },
-        { name: 'templates', label: this.$t('沙箱模板') },
-      ];
+      const panels = [{ name: 'instances', label: this.$t('沙箱实例') }];
+      if (this.$store.state.appInfo[this.appCode]?.application?.is_ai_agent_app) {
+        panels.push({ name: 'native', label: this.$t('智能体沙箱') });
+      }
+      panels.push({ name: 'templates', label: this.$t('沙箱模板') });
+      return panels;
     },
     appCode() {
       return this.$route.params.id;
     },
     activeTab() {
-      return this.$route.query.tab === 'templates' ? 'templates' : 'instances';
+      const { tab } = this.$route.query;
+      return this.tabPanels.some(panel => panel.name === tab) ? tab : 'instances';
+    },
+    pageContext() {
+      return { appCode: this.appCode, tab: this.activeTab };
     },
     visibleTemplateIds() {
       return this.templates.map(template => template.template_id);
@@ -346,18 +362,21 @@ export default {
     },
   },
   watch: {
-    appCode: {
+    // 切换应用时有效页签也可能变化，合并处理，避免重复加载。
+    pageContext: {
       immediate: true,
-      handler() {
-        this.resetApplication();
-        this.loadInstances();
-        this.loadTemplates();
+      handler({ appCode, tab }, previous) {
+        const appChanged = appCode !== previous?.appCode;
+        if (!appChanged && tab === previous?.tab) return;
+        if (appChanged) this.resetApplication();
+        else this.stopTemplatePolling();
+        if (tab === 'native') return;
+
+        if (appChanged || tab === 'instances') this.loadInstances();
+        // 从智能体沙箱直达链接首次切换到实例时，补齐模板筛选与详情入口。
+        const needsTemplates = previous?.tab === 'native' && !this.templatesLoaded && !this.templateRequestPending;
+        if (appChanged || tab === 'templates' || needsTemplates) this.loadTemplates();
       },
-    },
-    activeTab() {
-      this.stopTemplatePolling();
-      if (this.activeTab === 'templates') this.loadTemplates();
-      else this.loadInstances();
     },
     instanceSearch() {
       this.instancePage = 1;
@@ -399,6 +418,7 @@ export default {
       this.instanceTemplateIds = [];
       this.templates = [];
       this.templateRequestPending = false;
+      this.templatesLoaded = false;
       this.instanceSearch = '';
       this.templateSearch = '';
       this.sourceFilter = '';
@@ -450,6 +470,7 @@ export default {
         if (request !== this.templateRequest || appCode !== this.appCode) return;
         if (!Array.isArray(result)) throw new Error(this.$t('加载失败，请重试'));
         this.templates = result;
+        this.templatesLoaded = true;
         this.templatePage = clampPage(this.templatePage, this.filteredTemplates.length, this.templateLimit);
         this.scheduleTemplatePolling();
       } catch (error) {
@@ -457,6 +478,7 @@ export default {
         // 轮询失败保持静默，避免反复弹窗
         if (!silent) {
           this.templates = [];
+          this.templatesLoaded = false;
           this.catchErrorHandler(error);
         }
       } finally {

@@ -17,6 +17,7 @@
  */
 
 import dayjs from '@/common/dayjs';
+import i18n from '@/language/i18n';
 import { EMPTY_TEXT, isNil } from './utils';
 
 export function displayValue(value) {
@@ -33,11 +34,30 @@ export function formatResources(resource) {
   return `${cpu} / ${formatMemory(resource.memory_mb)} / ${formatMemory(resource.disk_size_mb)}`;
 }
 
-export function formatRelativeTime(value) {
-  if (!value) return EMPTY_TEXT;
+function parseSandboxTime(value) {
+  if (!value) return null;
   const iso = value.replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) ([+-]\d{2})(\d{2})$/, '$1T$2$3:$4');
   const date = dayjs(iso);
-  return date.isValid() ? date.fromNow() : EMPTY_TEXT;
+  return date.isValid() ? date : null;
+}
+
+export function formatRelativeTime(value) {
+  return parseSandboxTime(value)?.fromNow() || EMPTY_TEXT;
+}
+
+export function formatAbsoluteTime(value) {
+  return parseSandboxTime(value)?.format('YYYY-MM-DD HH:mm:ss') || EMPTY_TEXT;
+}
+
+/**
+ * Day.js 的 humanize() 会取近似值，例如将 90 分钟显示为 2 小时。
+ * 为精确展示闲置回收阈值，这里选用能整除总秒数的最大时间单位。
+ */
+export function formatIdleDuration(seconds) {
+  if (seconds % 86400 === 0) return i18n.t('{n} 天', { n: seconds / 86400 });
+  if (seconds % 3600 === 0) return i18n.t('{n} 小时', { n: seconds / 3600 });
+  if (seconds % 60 === 0) return i18n.t('{n} 分钟', { n: seconds / 60 });
+  return i18n.t('{n} 秒', { n: seconds });
 }
 
 export function formatTimeout(value) {

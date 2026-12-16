@@ -168,6 +168,16 @@ class ErrorCodes:
         status_code=HTTPStatus.BAD_REQUEST,
     )
 
+    # --- Project add-on services -------------------------------------------------------------------
+    ADDON_NOT_CONFIGURED = ErrorCode(
+        _("This add-on service is not available in this deployment. Please contact an administrator."),
+        status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+    )
+    ADDON_UNAVAILABLE = ErrorCode(
+        _("This add-on service is temporarily unavailable. Please retry later."),
+        status_code=HTTPStatus.BAD_GATEWAY,
+    )
+
     # --- Agent Runtime ----------------------------------------------------------------------------
     AGENT_BUSY = ErrorCode(
         _("The Agent Runtime is already executing a run for this conversation."),

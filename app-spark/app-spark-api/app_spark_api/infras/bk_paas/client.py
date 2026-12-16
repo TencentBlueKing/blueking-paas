@@ -18,7 +18,8 @@
 
 只用应用态凭证（app_code + app_secret）鉴权，不带用户身份：发布在后台推进，用户关掉页面、登录态过期后
 仍要继续。operator 放在请求体里，只用于记录操作人。AppSpark 只发布默认模块的生产环境，开发者中心对
-AppSpark 角色也只放行 prod。接口文档见 apiserver 的 support-files/apigw/api_doc/。
+AppSpark 角色也只放行 prod。项目发布前预览用的增强服务实例（独立实例，不挂在任何应用下）也从这里申请。
+接口文档见 apiserver 的 support-files/apigw/api_doc/。
 """
 
 import json
@@ -29,12 +30,14 @@ from django.conf import settings
 
 from app_spark_api.infras.bk_apigw import BKAPI_AUTHORIZATION_HEADER
 from app_spark_api.infras.bk_paas.entities import (
+    STANDALONE_SERVICE_INSTANCE_NOT_FOUND_CODE,
     AppBasicInfoValidation,
     ArchiveOperation,
     ArchiveResult,
     CreatedApp,
     Deployment,
     DeploymentResult,
+    StandaloneServiceInstance,
     structure_payload,
 )
 from app_spark_api.infras.bk_paas.exceptions import (
@@ -219,6 +222,47 @@ class BkPaaSClient:
             f"{self._build_module_path(code, module)}/offlines/{archive_operation_id}/result/"
         )
         return ArchiveResult.from_payload(read_gateway_json(response))
+
+    async def ensure_standalone_instance(
+        self, service_name: str, *, plan: str, key: str, tenant_id: str, operator: str | None = None
+    ) -> StandaloneServiceInstance:
+        """获取一个独立增强服务实例，第一次调用时由开发者中心新建。
+
+        独立实例不挂在任何应用下。幂等：同一服务下相同的 key 反复调用、并发调用都对应同一个实例，
+        本地记录丢了也能用它找回原来的实例。
+
+        :param service_name: 增强服务在开发者中心注册的名字，如 mysql。
+        :param plan: 开发者中心为 AppSpark 配置的方案名，如 default。
+        :param key: 幂等键，仅允许小写字母、数字、下划线与连接符，最长 64 个字符。
+        :param tenant_id: 实例所属租户。
+        :param operator: 操作人用户名，只用于记录。
+        """
+        payload: dict[str, Any] = {"plan": plan, "key": key, "tenant_id": tenant_id}
+        if operator:
+            payload["operator"] = operator
+
+        response = await self._client.post(
+            f"/system/standalone_services/services/{service_name}/instances/", json=payload
+        )
+        return structure_payload(read_gateway_json(response), StandaloneServiceInstance)
+
+    async def get_standalone_instance(self, instance_id: str) -> StandaloneServiceInstance | None:
+        """按实例 ID 查询独立实例，开发者中心已经没有这个实例时返回 None。"""
+        response = await self._client.get(f"/system/standalone_services/instances/{instance_id}/")
+        try:
+            payload = read_gateway_json(response)
+        except BkPaaSApiError as exc:
+            if exc.code == STANDALONE_SERVICE_INSTANCE_NOT_FOUND_CODE:
+                return None
+            raise
+        return structure_payload(payload, StandaloneServiceInstance)
+
+    async def release_standalone_instance(self, instance_id: str) -> None:
+        """释放独立实例。实例已经不存在时也算成功。"""
+        response = await self._client.delete(f"/system/standalone_services/instances/{instance_id}/")
+        # 成功时是没有响应体的 204，不能按 JSON 读。
+        if not response.is_success:
+            raise _build_api_error(response)
 
     @staticmethod
     def _build_module_path(code: str, module: str) -> str:

@@ -142,6 +142,14 @@ appSecret: ""
 # bkpaasApigwName: bkpaas3
 # 开发者中心前端站点地址，只用来拼发布结果里的开发者中心页面链接；不填时不返回这些链接。
 # bkpaasUrl: ""
+# 项目可申请的增强服务在本部署开发者中心的申请规则；不配则对应服务无法开通（调用返回未配置错误）。
+# 每种服务必须同时写 service_name（注册名）和 plan（方案名）。例如：
+# bkpaasAddons:
+#   mysql:
+#     service_name: mysql   # 或 gcs_mysql，视本部署注册名而定
+#     plan: default
+# 部署用起来之后不要改 plan（已有预览实例绑定了方案），要换规格请改开发者中心的方案映射。
+# bkpaasAddons: {}
 bkAuth:
   # 同时决定换票 backend：bk_token 直连 SSM，其余直连 auth api。
   backendType: bk_token

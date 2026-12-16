@@ -316,3 +316,10 @@
 # BKPAAS_APIGW_NAME: bkpaas3
 ## 可选。开发者中心前端站点地址，只用来拼发布结果里的页面链接；留空时不返回这些链接，发布本身不受影响。
 # BKPAAS_URL: ''
+## 可选。项目可申请的增强服务在本部署开发者中心的申请规则；不配则对应服务无法开通（调用返回未配置错误）。
+## 每种服务必须同时写 service_name（注册名）和 plan（方案名）。注册名由部署决定，例如 MySQL 可能是 mysql
+## 或 gcs_mysql。部署用起来之后不要改 plan（已有预览实例绑定了方案），要换规格请改开发者中心的方案映射。
+# BKPAAS_ADDONS:
+#   mysql:
+#     service_name: mysql
+#     plan: default

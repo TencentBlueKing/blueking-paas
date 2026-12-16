@@ -28,6 +28,7 @@ from django.http import Http404
 from ninja import Router
 from ninja.errors import AuthenticationError, HttpError, ValidationError
 
+from app_spark_api.addons.exceptions import AddonNotConfiguredError, AddonUnavailableError
 from app_spark_api.agent.conversations.api import router as conversations_router
 from app_spark_api.agent.conversations.exceptions import (
     AttachmentStorageError,
@@ -103,6 +104,8 @@ _EXCEPTION_ERROR_CODES: dict[type[Exception], APIError] = {
     ModelImageInputUnsupportedError: error_codes.MODEL_IMAGE_INPUT_UNSUPPORTED,
     ConversationStateError: error_codes.CONVERSATION_STATE_UNAVAILABLE,
     StorageConfigurationError: error_codes.STORAGE_CONFIGURATION_ERROR,
+    AddonNotConfiguredError: error_codes.ADDON_NOT_CONFIGURED,
+    AddonUnavailableError: error_codes.ADDON_UNAVAILABLE,
     AgentBusyError: error_codes.AGENT_BUSY,
     AgentWorkspaceBusyError: error_codes.AGENT_WORKSPACE_BUSY,
     AgentWorkspaceSavePendingError: error_codes.AGENT_WORKSPACE_SAVE_PENDING,

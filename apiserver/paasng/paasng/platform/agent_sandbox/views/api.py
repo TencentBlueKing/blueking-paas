@@ -40,24 +40,18 @@ from paasng.platform.agent_sandbox.artifact import (
 )
 from paasng.platform.agent_sandbox.constants import SandboxDeleteSource, SandboxOperation
 from paasng.platform.agent_sandbox.exceptions import (
-    SandboxActiveCountLimitExceeded,
-    SandboxAlreadyExists,
     SandboxArchiveFailed,
-    SandboxCreateError,
     SandboxDaemonAPIError,
     SandboxError,
     SandboxExecTimeout,
     SandboxFileNotFound,
     SandboxFileNotPreviewable,
     SandboxFileTooLarge,
-    SandboxImageValidateError,
     SandboxNotRunning,
-    SandboxResourceLimitExceeded,
     SandboxServiceNotReady,
     VolumeGranteeNotFound,
     VolumeInUse,
     VolumeNotFound,
-    VolumeNotMountable,
     VolumeShareLimitExceeded,
 )
 from paasng.platform.agent_sandbox.mixins import SandboxViewMixin, record_sandbox_request
@@ -65,7 +59,6 @@ from paasng.platform.agent_sandbox.models import Sandbox, Volume
 from paasng.platform.agent_sandbox.permissions import IsAPIGWVerifiedApp
 from paasng.platform.agent_sandbox.resident_daemon_client import get_resident_daemon_client
 from paasng.platform.agent_sandbox.sandbox import (
-    create_sandbox,
     delete_sandbox,
     get_sandbox_client,
     list_sandboxes,
@@ -98,6 +91,7 @@ from paasng.platform.agent_sandbox.serializers import (
     VolumeShareInputSLZ,
 )
 from paasng.platform.agent_sandbox.utils import public_detail
+from paasng.platform.agent_sandbox.views.creation import assemble_create_sandbox_params, create_sandbox_or_raise
 from paasng.platform.agent_sandbox.volume import delete_volume, share_volume, unshare_volume
 from paasng.platform.applications.mixins import ApplicationCodeInPathMixin
 from paasng.utils.error_codes import error_codes
@@ -403,39 +397,12 @@ class AgentSandboxViewSet(viewsets.GenericViewSet, ApplicationCodeInPathMixin, S
         slz.is_valid(raise_exception=True)
         data = slz.validated_data
 
-        try:
-            sandbox = create_sandbox(
-                application=application,
-                creator=request.user.pk,
-                name=data.get("name"),
-                env_vars=data.get("env_vars"),
-                snapshot=data.get("snapshot"),
-                snapshot_entrypoint=data.get("snapshot_entrypoint"),
-                workspace=data.get("workspace"),
-                ttl_seconds=data.get("ttl_seconds"),
-                idle_timeout_seconds=data.get("idle_timeout_seconds"),
-                volume_mounts=data.get("volume_mounts"),
-                workload_type=data.get("workload_type"),
-                cpu=data["cpu"],
-                memory=data["memory"],
-            )
-        except SandboxAlreadyExists:
-            raise error_codes.AGENT_SANDBOX_ALREADY_EXISTS
-        except SandboxActiveCountLimitExceeded as e:
-            raise error_codes.AGENT_SANDBOX_ACTIVE_COUNT_LIMIT_EXCEEDED.f(limit=e.limit)
-        except SandboxResourceLimitExceeded as e:
-            raise error_codes.AGENT_SANDBOX_RESOURCE_LIMIT_EXCEEDED.f(cpu=e.max_cpu, memory=e.max_memory)
-        except SandboxImageValidateError as e:
-            logger.exception("Failed to validate snapshot image")
-            raise error_codes.AGENT_SANDBOX_IMAGE_VALIDATE_FAILED.f(public_detail(e))
-        except (VolumeNotFound, VolumeNotMountable):
-            # 未授权与不存在返回同一错误码，避免用 volume_id 探测其他应用的 Volume
-            raise error_codes.AGENT_SANDBOX_VOLUME_NOT_FOUND
-        except SandboxCreateError as e:
-            raise error_codes.AGENT_SANDBOX_CREATE_FAILED.set_data({"logs": e.logs})
-        except SandboxError:
-            logger.exception("Failed to create agent sandbox")
-            raise error_codes.AGENT_SANDBOX_CREATE_FAILED
+        sandbox = create_sandbox_or_raise(
+            request,
+            application=application,
+            creator=request.user.pk,
+            **assemble_create_sandbox_params(data),
+        )
         return Response(SandboxCreateOutputSLZ(sandbox).data, status=status.HTTP_201_CREATED)
 
     @swagger_auto_schema(

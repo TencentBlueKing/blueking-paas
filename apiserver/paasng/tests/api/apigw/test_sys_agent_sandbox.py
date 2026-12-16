@@ -227,7 +227,7 @@ class TestSysPlatformCreateAgentSandbox:
     def _create(self, client, app: Application, data: dict | None = None):
         """请求平台级创建接口并 mock 底层创建, 返回响应与 create_sandbox 的 mock"""
         with mock.patch(
-            "paasng.platform.agent_sandbox.views.sys_api.create_sandbox",
+            "paasng.platform.agent_sandbox.views.creation.create_sandbox",
             return_value=Sandbox.objects.new(
                 application=app, name="created", snapshot="python:3.11-alpine", creator="caller"
             ),

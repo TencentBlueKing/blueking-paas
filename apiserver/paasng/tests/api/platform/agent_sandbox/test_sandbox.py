@@ -124,7 +124,7 @@ class TestAgentSandboxViewSetCreate:
         create_url = reverse("agent_sandbox.create", kwargs={"code": bk_app.code})
 
         with mock.patch(
-            "paasng.platform.agent_sandbox.views.api.create_sandbox",
+            "paasng.platform.agent_sandbox.views.creation.create_sandbox",
             return_value=sandbox_obj,
         ):
             resp = api_client.post(
@@ -157,7 +157,7 @@ class TestAgentSandboxViewSetCreate:
         create_url = reverse("agent_sandbox.create", kwargs={"code": bk_app.code})
 
         with mock.patch(
-            "paasng.platform.agent_sandbox.views.api.create_sandbox",
+            "paasng.platform.agent_sandbox.views.creation.create_sandbox",
             return_value=sandbox_obj,
         ) as mock_create:
             resp = api_client.post(create_url, data={"idle_timeout_seconds": 86400}, format="json")
@@ -176,7 +176,7 @@ class TestAgentSandboxViewSetCreate:
         """
         create_url = reverse("agent_sandbox.create", kwargs={"code": bk_app.code})
 
-        with mock.patch("paasng.platform.agent_sandbox.views.api.create_sandbox") as mock_create:
+        with mock.patch("paasng.platform.agent_sandbox.views.creation.create_sandbox") as mock_create:
             resp = api_client.post(create_url, data={"ttl_seconds": 600, "idle_timeout_seconds": 86400}, format="json")
 
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
@@ -191,7 +191,7 @@ class TestAgentSandboxViewSetCreate:
         create_url = reverse("agent_sandbox.create", kwargs={"code": bk_app.code})
 
         with mock.patch(
-            "paasng.platform.agent_sandbox.views.api.create_sandbox",
+            "paasng.platform.agent_sandbox.views.creation.create_sandbox",
             side_effect=SandboxAlreadyExists("sandbox already exists"),
         ):
             resp = api_client.post(create_url, data={"name": "existing-sandbox"}, format="json")
@@ -208,7 +208,7 @@ class TestAgentSandboxViewSetCreate:
         create_url = reverse("agent_sandbox.create", kwargs={"code": bk_app.code})
 
         with mock.patch(
-            "paasng.platform.agent_sandbox.views.api.create_sandbox",
+            "paasng.platform.agent_sandbox.views.creation.create_sandbox",
             side_effect=SandboxError("failed to create sandbox"),
         ):
             resp = api_client.post(create_url, data={"name": "failed-sandbox"}, format="json")
@@ -225,7 +225,7 @@ class TestAgentSandboxViewSetCreate:
         create_url = reverse("agent_sandbox.create", kwargs={"code": bk_app.code})
 
         with mock.patch(
-            "paasng.platform.agent_sandbox.views.api.create_sandbox",
+            "paasng.platform.agent_sandbox.views.creation.create_sandbox",
             side_effect=SandboxActiveCountLimitExceeded("limit reached", limit=100, current=100),
         ):
             resp = api_client.post(create_url, data={"name": "over-limit"}, format="json")
@@ -238,7 +238,7 @@ class TestAgentSandboxViewSetCreate:
         create_url = reverse("agent_sandbox.create", kwargs={"code": bk_app.code})
 
         with mock.patch(
-            "paasng.platform.agent_sandbox.views.api.create_sandbox", return_value=sandbox_obj
+            "paasng.platform.agent_sandbox.views.creation.create_sandbox", return_value=sandbox_obj
         ) as mock_create:
             resp = api_client.post(create_url, data={"cpu": "1.5", "memory": "0.5"}, format="json")
 
@@ -251,7 +251,7 @@ class TestAgentSandboxViewSetCreate:
         """Verify cpu/memory below the sandbox Pod requests or malformed are rejected."""
         create_url = reverse("agent_sandbox.create", kwargs={"code": bk_app.code})
 
-        with mock.patch("paasng.platform.agent_sandbox.views.api.create_sandbox") as mock_create:
+        with mock.patch("paasng.platform.agent_sandbox.views.creation.create_sandbox") as mock_create:
             resp = api_client.post(create_url, data=data, format="json")
 
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
@@ -262,7 +262,7 @@ class TestAgentSandboxViewSetCreate:
         create_url = reverse("agent_sandbox.create", kwargs={"code": bk_app.code})
 
         with mock.patch(
-            "paasng.platform.agent_sandbox.views.api.create_sandbox",
+            "paasng.platform.agent_sandbox.views.creation.create_sandbox",
             side_effect=SandboxResourceLimitExceeded("exceeded", max_cpu=Decimal(4), max_memory=Decimal(2)),
         ):
             resp = api_client.post(create_url, data={"cpu": "8"}, format="json")
@@ -279,7 +279,7 @@ class TestAgentSandboxViewSetCreate:
         create_url = reverse("agent_sandbox.create", kwargs={"code": bk_app.code})
 
         with mock.patch(
-            "paasng.platform.agent_sandbox.views.api.create_sandbox",
+            "paasng.platform.agent_sandbox.views.creation.create_sandbox",
             side_effect=SandboxImageValidateError("image not found"),
         ):
             resp = api_client.post(

@@ -24,6 +24,7 @@ from django.utils.translation import gettext as _
 from paas_wl.bk_app.applications.models import WlApp
 from paasng.infras.accounts.permissions.application import BaseAppPermission
 from paasng.infras.sysapi_client.constants import ClientRole
+from paasng.infras.sysapi_client.models import AuthenticatedAppAsClient, SysAPIClient
 from paasng.platform.applications.constants import AppEnvironment
 from paasng.platform.engine.models import EngineApp
 from paasng.platform.modules.constants import SourceOrigin
@@ -146,6 +147,7 @@ class SysManagedAppInPathMixin:
             application,
             self._get_client_role(),
             caller_app_code=get_verified_app_code_from_request(self.request),
+            sysapi_client=self.request.sysapi_client,
         )
 
         return application
@@ -171,6 +173,7 @@ class SysManagedAppInPathMixin:
             env.application,
             self._get_client_role(),
             caller_app_code=get_verified_app_code_from_request(self.request),
+            sysapi_client=self.request.sysapi_client,
         )
         self._ensure_module_allowed_for_client(env.module)
         self.ensure_env_allowed_for_client(env.environment)
@@ -216,16 +219,21 @@ def get_verified_app_code_from_request(request: HttpRequest) -> str | None:
 
 
 def ensure_app_managed_by_client(
-    application: Application, role: ClientRole, caller_app_code: str | None = None
+    application: Application,
+    role: ClientRole,
+    caller_app_code: str | None = None,
+    sysapi_client: SysAPIClient | None = None,
 ) -> None:
     """校验应用归调用方管理
 
     AIDEV 只能操作 AI Agent 应用;
     AppSpark 只能操作默认模块来源仍为 AppSpark 的应用;
     NON_SYSTEM_APP_SCOPED_MAINTAINER (自身应用管理角色, 应用身份) 只能操作自己 (网关认证应用) 名下的应用;
-    该规则要求请求经 API 网关应用认证 (request.app verified), 仅 SysAPIClient private token 认证时无法通过.
+    该规则要求请求经 API 网关应用认证 (request.app verified), 且该网关应用已通过 AuthenticatedAppAsClient
+    绑定到当前认证的 sysapi_client; 仅 SysAPIClient private token 认证或两个主体不一致时无法通过.
 
     :param caller_app_code: 网关认证的来源应用 code，仅 NON_SYSTEM_APP_SCOPED_MAINTAINER 归属规则使用
+    :param sysapi_client: 当前请求认证的 SysAPIClient，用于校验网关应用与客户端的绑定关系
     :raises APIError: 应用不归调用方管理
     """
     if role == ClientRole.AIDEV:
@@ -242,6 +250,15 @@ def ensure_app_managed_by_client(
     if role == ClientRole.NON_SYSTEM_APP_SCOPED_MAINTAINER:
         # 调用方必须是网关认证的 verified 应用, 且 bk_app_code 与路径应用一致
         if caller_app_code is None or caller_app_code != application.code:
+            raise error_codes.SYSAPI_CLIENT_PERM_DENIED
+        # 防止 "网关应用 B 的认证信息 + 应用 A 的私有令牌" 拼接绕过角色登记:
+        # 网关应用必须已通过 AuthenticatedAppAsClient 绑定到当前认证的 sysapi_client
+        if (
+            sysapi_client is None
+            or not AuthenticatedAppAsClient.objects.filter(
+                bk_app_code=caller_app_code, client_id=sysapi_client.pk
+            ).exists()
+        ):
             raise error_codes.SYSAPI_CLIENT_PERM_DENIED
         return
 

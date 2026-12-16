@@ -80,7 +80,7 @@ Status: Created
 
 | 错误码 | HTTP 状态码 | 说明 |
 | ------ | ------ | ------ |
-| SYSAPI_CLIENT_PERM_DENIED | 403 | 调用方未登记为自身应用管理角色，或未通过网关应用认证，或调用方与路径 app_code 不一致 |
+| SYSAPI_CLIENT_PERM_DENIED | 403 | 调用方未登记为自身应用管理角色，或未通过网关应用认证，或网关应用与当前认证客户端不匹配，或调用方与路径 app_code 不一致 |
 | AGENT_SANDBOX_ALREADY_EXISTS | 409 | 同名沙箱已存在 |
 | AGENT_SANDBOX_CREATE_FAILED | 400 | 沙箱创建失败，data.logs 返回失败日志 |
 | AGENT_SANDBOX_ACTIVE_COUNT_LIMIT_EXCEEDED | 400 | 达到应用的活跃沙箱数量上限 |

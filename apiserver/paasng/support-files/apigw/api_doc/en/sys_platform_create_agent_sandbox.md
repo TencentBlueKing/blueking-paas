@@ -78,7 +78,7 @@ Status: Created
 
 | Error Code | HTTP Status | Description |
 | ------ | ------ | ------ |
-| SYSAPI_CLIENT_PERM_DENIED | 403 | The caller is not registered as an own-app manager role, was not authenticated as an application through the API Gateway, or the caller does not match the path app_code |
+| SYSAPI_CLIENT_PERM_DENIED | 403 | The caller is not registered as an own-app manager role, was not authenticated as an application through the API Gateway, the authenticated client does not match the gateway application binding, or the caller does not match the path app_code |
 | AGENT_SANDBOX_ALREADY_EXISTS | 409 | A sandbox with the same name already exists |
 | AGENT_SANDBOX_CREATE_FAILED | 400 | Failed to create the sandbox, data.logs contains the failure logs |
 | AGENT_SANDBOX_ACTIVE_COUNT_LIMIT_EXCEEDED | 400 | The application has reached its active sandbox limit |

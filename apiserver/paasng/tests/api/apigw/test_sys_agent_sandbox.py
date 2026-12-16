@@ -21,10 +21,13 @@ import pytest
 from django.utils import timezone
 from rest_framework import status
 
+from paasng.infras.sysapi_client.constants import ClientRole
+from paasng.infras.sysapi_client.models import AuthenticatedAppAsClient, SysAPIClient
 from paasng.platform.agent_sandbox.constants import SandboxDeleteSource, SandboxStatus
 from paasng.platform.agent_sandbox.exceptions import SandboxError
 from paasng.platform.agent_sandbox.models import Sandbox
 from paasng.platform.applications.models import Application
+from tests.utils.helpers import create_app
 
 pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
 
@@ -241,9 +244,15 @@ class TestSysPlatformCreateAgentSandbox:
             resp = client.post(_collection_url(app.code), data=data or {}, format="json")
         return resp, mock_create
 
+    def _bind_current_client_to_app(self, app_code: str) -> None:
+        """将当前测试用的角色 110 客户端通过 AuthenticatedAppAsClient 绑定到应用"""
+        client = SysAPIClient.objects.get(name="test_client")
+        AuthenticatedAppAsClient.objects.create(bk_app_code=app_code, client=client)
+
     def test_create_success(self, sys_own_app_api_client, bk_app: Application):
         """自身应用管理角色 (应用身份, 经网关应用认证) 可以为自己 (路径 app_code == 鉴权 app) 创建沙箱"""
         assert bk_app.is_ai_agent_app is False
+        self._bind_current_client_to_app(bk_app.code)
 
         resp, mock_create = self._create(sys_own_app_api_client, bk_app, {"name": "dbm-sbx"})
 
@@ -257,6 +266,23 @@ class TestSysPlatformCreateAgentSandbox:
         """自身应用管理角色是应用身份角色; 仅通过 SysAPIClient private token 认证 (无网关应用认证) 时不成立."""
         with mock.patch("paasng.platform.agent_sandbox.views.creation.create_sandbox") as mock_create:
             resp = sys_own_app_api_client.post(_collection_url(bk_app.code), data={}, format="json")
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"
+        mock_create.assert_not_called()
+
+    def test_create_rejects_borrowed_private_token(self, sys_own_app_api_client, bk_app: Application):
+        """应用 B 的网关身份 + 绑定到应用 A 的角色 110 客户端私有令牌, 主体不一致时拒绝"""
+        app_a = create_app()
+        # 应用 A 绑定了当前角色 110 客户端; 应用 B 仅绑定了自己的 BASIC_READER 客户端
+        self._bind_current_client_to_app(app_a.code)
+        other_client = SysAPIClient.objects.create(
+            name=f"authed-app-{bk_app.code}", role=ClientRole.BASIC_READER.value
+        )
+        AuthenticatedAppAsClient.objects.create(bk_app_code=bk_app.code, client=other_client)
+
+        # 请求携带 A 客户端的私有令牌, 但网关应用身份与路径应用都是 B
+        resp, mock_create = self._create(sys_own_app_api_client, bk_app)
 
         assert resp.status_code == status.HTTP_403_FORBIDDEN
         assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"

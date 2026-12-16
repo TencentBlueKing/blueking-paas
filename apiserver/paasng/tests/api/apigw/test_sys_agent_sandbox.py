@@ -235,11 +235,11 @@ class TestSysPlatformCreateAgentSandbox:
             resp = client.post(self._create_url(app.code), data=data or {}, format="json")
         return resp, mock_create
 
-    def test_create_success(self, sys_platform_api_client, bk_app: Application):
+    def test_create_success(self, sys_own_app_api_client, bk_app: Application):
         """平台级系统可以为自己 (路径 app_code == 鉴权 app) 创建沙箱"""
         assert bk_app.is_ai_agent_app is False
 
-        resp, mock_create = self._create(sys_platform_api_client, bk_app, {"name": "dbm-sbx"})
+        resp, mock_create = self._create(sys_own_app_api_client, bk_app, {"name": "dbm-sbx"})
 
         assert resp.status_code == status.HTTP_201_CREATED, resp.json()
         assert resp.json()["name"] == "created"

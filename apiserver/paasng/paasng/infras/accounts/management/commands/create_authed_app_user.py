@@ -38,7 +38,7 @@ ROLE_CHOICES = [
     ClientRole.LESSCODE.value,
     ClientRole.AIDEV.value,
     ClientRole.APP_SPARK.value,
-    ClientRole.PLATFORM.value,
+    ClientRole.OWN_APP_MANAGER.value,
 ]
 
 
@@ -65,7 +65,7 @@ class Command(BaseCommand):
             help=(
                 'User role, choices: 50 - "basic reader"(default); '
                 '60 - "basic maintainer"; 70 - "light app maintainer"; 80 - "lesscode system"; 90 - "AIDev system"; '
-                '100 - "AppSpark system"; 110 - "Platform system".'
+                '100 - "AppSpark system"; 110 - "own app manager (only manages its own app)".'
             ),
         )
 

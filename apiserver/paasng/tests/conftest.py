@@ -573,9 +573,9 @@ def sys_app_spark_api_client():
 
 
 @pytest.fixture()
-def sys_platform_api_client():
-    """Return an authenticated client which has a system API client with PLATFORM permissions"""
-    return _build_api_client(role=ClientRole.PLATFORM)
+def sys_own_app_api_client():
+    """Return an authenticated client which has a system API client with OWN_APP_MANAGER permissions"""
+    return _build_api_client(role=ClientRole.OWN_APP_MANAGER)
 
 
 def _build_api_client(role: ClientRole):

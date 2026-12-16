@@ -96,7 +96,7 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
     """应用态 Agent Sandbox 接口.
 
     - list / retrieve / destroy: 仅 AIDEV 可调用 (MANAGE_AI_AGENT_SANDBOX)
-    - create: 仅平台级系统可调用 (MANAGE_SANDBOX), 只能为自己名下的应用创建
+    - create: 仅自身应用管理角色可调用 (MANAGE_OWN_APP_SANDBOX), 只能为自己名下的应用创建
     """
 
     permission_classes = [
@@ -105,7 +105,7 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
                 "list": ClientAction.MANAGE_AI_AGENT_SANDBOX,
                 "retrieve": ClientAction.MANAGE_AI_AGENT_SANDBOX,
                 "destroy": ClientAction.MANAGE_AI_AGENT_SANDBOX,
-                "create": ClientAction.MANAGE_SANDBOX,
+                "create": ClientAction.MANAGE_OWN_APP_SANDBOX,
             }
         )
     ]

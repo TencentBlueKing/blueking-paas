@@ -32,7 +32,7 @@ from paasng.accessories.cloudapi_v2.apigateway.clients import ApiGatewayClient
 from paasng.accessories.cloudapi_v2.apigateway.exceptions import ApiGatewayServiceError
 from paasng.infras.accounts.utils import ForceAllowAuthedApp
 from paasng.infras.sysapi_client.constants import ClientAction
-from paasng.infras.sysapi_client.roles import sysapi_client_perm_class, sysapi_client_view_actions_perm
+from paasng.infras.sysapi_client.roles import sysapi_client_perm_class
 from paasng.platform.agent_sandbox.constants import SandboxDeleteSource, SandboxOperation
 from paasng.platform.agent_sandbox.exceptions import SandboxError
 from paasng.platform.agent_sandbox.mixins import record_sandbox_request
@@ -98,16 +98,13 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
     - create: 仅 NON_SYSTEM_APP_SCOPED_MAINTAINER (应用身份角色, 需网关应用认证) 可调用, 只能为自己名下的应用创建
     """
 
-    permission_classes = [
-        sysapi_client_view_actions_perm(
-            {
-                "list": ClientAction.MANAGE_AI_AGENT_SANDBOX,
-                "retrieve": ClientAction.MANAGE_AI_AGENT_SANDBOX,
-                "destroy": ClientAction.MANAGE_AI_AGENT_SANDBOX,
-                "create": ClientAction.MANAGE_OWN_APP_SANDBOX,
-            }
-        )
-    ]
+    permission_classes = [sysapi_client_perm_class(ClientAction.MANAGE_AI_AGENT_SANDBOX)]
+
+    def get_permissions(self):
+        # create 仅自身应用管理角色可调用 (MANAGE_OWN_APP_SANDBOX); 其余动作默认 AIDEV (MANAGE_AI_AGENT_SANDBOX).
+        if self.action == "create":
+            return [sysapi_client_perm_class(ClientAction.MANAGE_OWN_APP_SANDBOX)()]
+        return super().get_permissions()
 
     @swagger_auto_schema(
         tags=["agent_sandbox"],

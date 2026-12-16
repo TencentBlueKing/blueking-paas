@@ -75,6 +75,10 @@
           class-name="table-colum-cls table-colum-stag-cls"
         >
           <template slot-scope="{ row, $index }">
+            <span
+              v-if="!hasEntryContent(row)"
+              class="ml15"
+            >--</span>
             <div
               class="cell-container-width"
               v-for="(item, i) in row.envsData"
@@ -152,6 +156,7 @@
           class-name="custom-line-column"
         >
           <template slot-scope="{ row, $index }">
+            <span v-if="!hasEntryContent(row)">--</span>
             <div
               v-for="item in row.envsData"
               :key="item"
@@ -275,6 +280,7 @@
           class-name="custom-line-column"
         >
           <template slot-scope="{ row }">
+            <span v-if="!row.envsData.some(item => row.envs[item].length)">--</span>
             <div
               v-for="item in row.envsData"
               :key="item"
@@ -314,6 +320,7 @@
           class-name="custom-line-column"
         >
           <template slot-scope="{ row, $index }">
+            <span v-if="!hasEntryContent(row)">--</span>
             <div
               v-for="item in row.envsData"
               :key="item"
@@ -369,7 +376,7 @@
                   </section>
                   <bk-button
                     v-if="canOpenTxtFiles(row, item, e)"
-                    v-bk-tooltips="$t('用于验证此域名的归属权')"
+                    v-bk-tooltips="$t('蓝鲸 SaaS 接入太湖时验证该域名的归属权')"
                     text
                     theme="primary"
                     @click="openTxtFileDrawer(row, item, e)"
@@ -715,9 +722,13 @@ export default {
       return this.txtFileStates[`${moduleId}/${env}`] || EMPTY_TXT_FILE_STATE;
     },
 
-    // 解析可用于域名验证的访问地址
+    hasEntryContent(row) {
+      return row.envsData.some(env => row.envs[env].length || this.canCleanTxtFiles(row, env));
+    },
+
+    // 解析可用于域名验证的访问地址（仅子域名，自定义域名不提供该入口）
     getTxtFileAddress(entry) {
-      if (!this.txtFilesEnabled || entry.isEdit || !['subdomain', 'custom'].includes(entry.address.type)) return null;
+      if (!this.txtFilesEnabled || entry.isEdit || entry.address.type !== 'subdomain') return null;
 
       try {
         const url = new URL(entry.address.url);
@@ -1325,6 +1336,11 @@ export default {
     display: flex;
     flex-flow: column;
     align-items: flex-start;
+  }
+
+  /deep/ td.table-colum-module-cls .cell {
+    min-height: 64px;
+    justify-content: center;
   }
 
   .module-container {

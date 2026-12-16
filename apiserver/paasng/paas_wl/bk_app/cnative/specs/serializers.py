@@ -138,7 +138,7 @@ class UpsertMountSLZ(serializers.Serializer):
             filtered_mounts = filtered_mounts.exclude(id=mount_id)
 
         if filtered_mounts.exists():
-            raise serializers.ValidationError(_("该环境(包括 global )中已存在同名挂载卷"))
+            raise serializers.ValidationError(_("该环境 (包括 [所有环境]) 中已存在同名挂载卷"))
 
         # 根据 source_type 验证 source_config_data
         source_type = attrs["source_type"]

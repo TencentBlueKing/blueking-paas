@@ -14,33 +14,45 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-"""各种增强服务在本部署的申请规则：代码中登记的默认规则，叠加 BKPAAS_ADDONS 中的配置。"""
+"""各种增强服务在本部署的申请规则，全部来自 BKPAAS_ADDONS，代码里不提供默认值。"""
 
-import attrs
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
-from app_spark_api.addons.constants import ADDON_SPECS, AddonKind, AddonSpec
+from app_spark_api.addons.constants import AddonKind, AddonSpec
+from app_spark_api.addons.exceptions import AddonNotConfiguredError
 
 
 def get_addon_spec(kind: AddonKind) -> AddonSpec:
-    """返回 kind 对应的申请规则
+    """返回 kind 在本部署的申请规则。
 
     :param kind: 服务类型。
-    :return: 登记的默认规则，叠加 BKPAAS_ADDONS 中为 kind 配置的项。
+    :return: BKPAAS_ADDONS 中为 kind 配置的完整规则。
+    :raises AddonNotConfiguredError: 本部署没配该服务，或配了但不完整。
     """
-    return attrs.evolve(ADDON_SPECS[kind], **settings.BKPAAS_ADDONS.get(kind.value, {}))
+    addon = settings.BKPAAS_ADDONS.get(kind.value)
+    if not addon:
+        raise AddonNotConfiguredError(f"{kind} is not configured in BKPAAS_ADDONS")
+    if not isinstance(addon, dict):
+        raise AddonNotConfiguredError(f"BKPAAS_ADDONS.{kind} must be a mapping")
+    try:
+        return AddonSpec(**addon)
+    except (TypeError, ValueError) as exc:
+        raise AddonNotConfiguredError(f"BKPAAS_ADDONS.{kind} is incomplete: {exc}") from exc
 
 
 def check_addon_settings() -> None:
-    """检查 BKPAAS_ADDONS 中已登记服务的配置，配错时让进程起不来，免得每次申请都报错。未登记的服务类型不会被读取，不检查。
+    """检查 BKPAAS_ADDONS 中已登记服务的配置。没配的服务不检查，调用时再报未配置。
 
-    :raises ImproperlyConfigured: 配置不是映射、有不认识的项，或项的值不是非空字符串。
+    :raises ImproperlyConfigured: 某个已登记服务的配置不是映射、缺字段、有不认识的项，或值不是非空字符串。
     """
     for kind in AddonKind:
-        if not isinstance(settings.BKPAAS_ADDONS.get(kind.value, {}), dict):
+        addon = settings.BKPAAS_ADDONS.get(kind.value)
+        if addon is None:
+            continue
+        if not isinstance(addon, dict):
             raise ImproperlyConfigured(f"BKPAAS_ADDONS.{kind} must be a mapping")
         try:
-            get_addon_spec(kind)
+            AddonSpec(**addon)
         except (TypeError, ValueError) as exc:
             raise ImproperlyConfigured(f"BKPAAS_ADDONS.{kind} is invalid: {exc}") from exc

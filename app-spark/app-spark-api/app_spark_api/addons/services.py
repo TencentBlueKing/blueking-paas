@@ -96,11 +96,12 @@ class PreviewInstance:
     def __init__(self, project: Project, kind: AddonKind):
         self.project = project
         self.kind = kind
-        self.spec = get_addon_spec(kind)
         self.key = f"preview-{project.pk}"
 
     async def aensure(self, *, operator: str | None = None) -> dict[str, str]:
         """申请实例并按结果更新记录，见 aensure_addon。"""
+        # 本部署没配该服务时直接失败，不写 requesting，也避免误打开发者中心。
+        spec = get_addon_spec(self.kind)
         previous_status = await sync_to_async(ProjectAddon.objects.mark_requesting)(self.project, self.kind)
         try:
             async with BkPaaSClient.from_settings() as client:
@@ -115,9 +116,7 @@ class PreviewInstance:
             await self._arecord_failure(exc, status=PreviewStatus.REQUESTING)
             raise
 
-        await sync_to_async(ProjectAddon.objects.mark_active)(
-            self.project, self.kind, instance.instance_id, self.spec.plan
-        )
+        await sync_to_async(ProjectAddon.objects.mark_active)(self.project, self.kind, instance.instance_id, spec.plan)
         return instance.credentials
 
     async def arelease(self, client: BkPaaSClient, record: ProjectAddon) -> None:
@@ -126,11 +125,14 @@ class PreviewInstance:
         持有实例的按实例 ID 释放；申请结果未知的先按幂等键找回实例再释放，开发者中心其实没建出实例时，
         找回这一步会先建一个，随即释放。
         """
-        instance_id = (
-            record.preview_instance_id
-            if record.preview_status == PreviewStatus.ACTIVE
-            else await self._arecover_instance_id(client)
-        )
+        instance_id: str | None
+        if record.preview_status == PreviewStatus.ACTIVE:
+            instance_id = record.preview_instance_id
+        else:
+            try:
+                instance_id = await self._arecover_instance_id(client)
+            except AddonNotConfiguredError:
+                instance_id = None
         if instance_id:
             await client.release_standalone_instance(instance_id)
         await ProjectAddon.objects.amark_preview_released(record)
@@ -170,10 +172,14 @@ class PreviewInstance:
         return instance.instance_id
 
     async def _aensure_remote(self, client: BkPaaSClient, operator: str | None = None) -> StandaloneServiceInstance:
-        """按幂等键向开发者中心申请实例，错误原样抛出。"""
+        """按幂等键向开发者中心申请实例，错误原样抛出。
+
+        :raises AddonNotConfiguredError: 为配置对应的 addon。
+        """
+        spec = get_addon_spec(self.kind)
         return await client.ensure_standalone_instance(
-            self.spec.service_name,
-            plan=self.spec.plan,
+            spec.service_name,
+            plan=spec.plan,
             key=self.key,
             tenant_id=self.project.tenant_id,
             operator=operator,

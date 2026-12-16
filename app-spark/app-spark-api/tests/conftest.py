@@ -79,6 +79,16 @@ def fake_bkrepo(settings, monkeypatch):
     return server
 
 
+# 单测默认注入的申请规则；测未配置或换服务名/方案时，在用例里改 settings.BKPAAS_ADDONS。
+DEFAULT_ADDONS = {"mysql": {"service_name": "mysql", "plan": "default"}}
+
+
+@pytest.fixture(autouse=True)
+def configure_addons(settings):
+    """为单测注入 BKPAAS_ADDONS。后续新增 AddonKind 时在 DEFAULT_ADDONS 里一并配上。"""
+    settings.BKPAAS_ADDONS = dict(DEFAULT_ADDONS)
+
+
 @pytest.fixture
 def fake_standalone_services(monkeypatch) -> FakeStandaloneServices:
     """Point the developer center client at an in-memory one. Tests never reach a real developer center."""

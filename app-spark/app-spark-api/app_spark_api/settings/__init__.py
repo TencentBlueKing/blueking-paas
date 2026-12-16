@@ -317,10 +317,10 @@ BKPAAS_APIGW_NAME = settings.get("BKPAAS_APIGW_NAME", "bkpaas3")
 BKPAAS_URL = settings.get("BKPAAS_URL", "")
 
 ## 项目可申请的增强服务在本部署开发者中心的申请规则，键是服务类型（见 addons.constants.AddonKind），
-## 值可含 service_name（注册名）和 plan（方案名），如 {"mysql": {"service_name": "gcs_mysql"}}。
-## 没配的项用 addons.constants.ADDON_SPECS 中的默认值（mysql 为 mysql + default）。注册名由部署决定，
-## 开发者中心没有按类型查服务的接口，只能配置。已有预览实例的幂等键绑定了方案，部署用起来之后不要改 plan，
-## 要换规格请运维改开发者中心里该方案映射的真实方案。启动时校验，配错进程起不来。
+## 值必须同时含 service_name（注册名）和 plan（方案名），如
+## {"mysql": {"service_name": "gcs_mysql", "plan": "default"}}。代码不提供默认值：没配的服务调用时返回
+## 未配置错误；配了但缺字段或格式不对时进程起不来。注册名由部署决定，开发者中心没有按类型查服务的接口。
+## 已有预览实例的幂等键绑定了方案，部署用起来之后不要改 plan，要换规格请运维改开发者中心里该方案映射的真实方案。
 BKPAAS_ADDONS: dict[str, dict[str, str]] = dict(settings.get("BKPAAS_ADDONS") or {})
 
 ## 用户态 access_token 的签发地址。AGENT_MODEL_SOURCE 为 bkaidev 时必填。

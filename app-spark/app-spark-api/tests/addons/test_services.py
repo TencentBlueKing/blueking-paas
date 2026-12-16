@@ -26,12 +26,13 @@ import pytest
 from django.core.exceptions import ImproperlyConfigured
 
 from app_spark_api.addons import specs
-from app_spark_api.addons.constants import ADDON_SPECS, AddonKind, AddonSpec, PreviewStatus
+from app_spark_api.addons.constants import AddonKind, AddonSpec, PreviewStatus
 from app_spark_api.addons.exceptions import AddonNotConfiguredError, AddonUnavailableError
 from app_spark_api.addons.models import ProjectAddon, ProjectAddonManager
 from app_spark_api.addons.services import aensure_addon, arelease_project_addons
 from app_spark_api.core.projects.models import Project
 from app_spark_api.infras.bk_paas import BkPaaSApiError, BkPaaSClient, BkPaaSConfigurationError
+from tests.conftest import DEFAULT_ADDONS
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -54,18 +55,27 @@ async def get_record(project: Project) -> ProjectAddon:
     return await ProjectAddon.objects.aget(project=project, kind=MYSQL)
 
 
-def test_every_kind_says_how_to_request_it():
-    assert set(ADDON_SPECS) == set(AddonKind)
+async def test_an_unconfigured_addon_is_refused_without_calling_the_developer_center(
+    spark_project, fake_standalone_services, settings
+):
+    settings.BKPAAS_ADDONS = {}
+
+    with pytest.raises(AddonNotConfiguredError):
+        await aensure_addon(spark_project, MYSQL)
+
+    assert fake_standalone_services.requests == []
+    assert not await ProjectAddon.objects.filter(project=spark_project, kind=MYSQL).aexists()
 
 
 async def test_a_deployment_registering_the_service_under_another_name_is_configured_by_name(
     spark_project, fake_standalone_services, settings
 ):
     fake_standalone_services.service_name = "gcs_mysql"
+    settings.BKPAAS_ADDONS = {"mysql": {"service_name": "mysql", "plan": "default"}}
     with pytest.raises(AddonNotConfiguredError):
         await aensure_addon(spark_project, MYSQL)
 
-    settings.BKPAAS_ADDONS = {"mysql": {"service_name": "gcs_mysql"}}
+    settings.BKPAAS_ADDONS = {"mysql": {"service_name": "gcs_mysql", "plan": "default"}}
     await aensure_addon(spark_project, MYSQL)
 
     assert fake_standalone_services.requests[-1].url.path.endswith(
@@ -76,7 +86,7 @@ async def test_a_deployment_registering_the_service_under_another_name_is_config
 
 async def test_a_deployment_can_request_instances_on_another_plan(spark_project, fake_standalone_services, settings):
     fake_standalone_services.plan = "large"
-    settings.BKPAAS_ADDONS = {"mysql": {"plan": "large"}}
+    settings.BKPAAS_ADDONS = {"mysql": {"service_name": "mysql", "plan": "large"}}
 
     await aensure_addon(spark_project, MYSQL)
 
@@ -88,9 +98,11 @@ async def test_a_deployment_can_request_instances_on_another_plan(spark_project,
     "addons",
     [
         {"mysql": "gcs_mysql"},
-        {"mysql": {"servicename": "gcs_mysql"}},
-        {"mysql": {"plan": ""}},
-        {"mysql": {"plan": 1}},
+        {"mysql": {"servicename": "gcs_mysql", "plan": "default"}},
+        {"mysql": {"service_name": "mysql"}},
+        {"mysql": {"plan": "default"}},
+        {"mysql": {"service_name": "mysql", "plan": ""}},
+        {"mysql": {"service_name": "mysql", "plan": 1}},
     ],
 )
 def test_a_misconfigured_deployment_refuses_to_start(settings, addons):
@@ -99,11 +111,19 @@ def test_a_misconfigured_deployment_refuses_to_start(settings, addons):
         specs.check_addon_settings()
 
 
-def test_partial_settings_keep_the_defaults_for_the_rest(settings):
-    settings.BKPAAS_ADDONS = {"mysql": {"service_name": "gcs_mysql"}, "redis": {"service_name": "redis"}}
+def test_an_empty_deployment_starts_and_treats_addons_as_unconfigured(settings):
+    settings.BKPAAS_ADDONS = {}
     specs.check_addon_settings()
 
-    assert specs.get_addon_spec(MYSQL) == AddonSpec(service_name="gcs_mysql", plan="default")
+    with pytest.raises(AddonNotConfiguredError):
+        specs.get_addon_spec(MYSQL)
+
+
+def test_extra_kinds_in_settings_are_ignored_at_startup(settings):
+    settings.BKPAAS_ADDONS = {**DEFAULT_ADDONS, "redis": {"service_name": "redis", "plan": "default"}}
+    specs.check_addon_settings()
+
+    assert specs.get_addon_spec(MYSQL) == AddonSpec(service_name="mysql", plan="default")
 
 
 async def test_the_first_ensure_enables_and_records_the_addon(spark_project, fake_standalone_services):

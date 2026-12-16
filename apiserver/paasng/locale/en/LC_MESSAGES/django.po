@@ -178,10 +178,10 @@ msgid "挂载卷名称"
 msgstr "Volume Name"
 
 #: paas_wl/bk_app/cnative/specs/serializers.py:141
-msgid "该环境(包括 global )中已存在同名挂载卷"
+msgid "该环境 (包括 [所有环境]) 中已存在同名挂载卷"
 msgstr ""
 "Existing mount volume with the same name in the environment (including "
-"global)"
+"[all environments])"
 
 #: paas_wl/bk_app/cnative/specs/serializers.py:147
 msgid "挂载卷内容不可为空"

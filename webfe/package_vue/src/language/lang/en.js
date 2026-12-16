@@ -3302,7 +3302,6 @@ export default {
   清理校验文件: 'Clean up verification files',
   '域名尚未生效，请稍后刷新页面': 'The domain is not active yet. Refresh the page in a moment.',
   上传文件: 'Upload file',
-  '支持 .txt 文件': 'Supports .txt files',
   '支持扩展名：.txt、无后缀、.html，文件不超过 128B':
     'Supported extensions: .txt, no extension, .html. Files cannot exceed 128B.',
   上传失败: 'Upload failed',

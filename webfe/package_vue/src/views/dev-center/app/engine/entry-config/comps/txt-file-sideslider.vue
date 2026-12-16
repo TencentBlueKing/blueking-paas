@@ -2,7 +2,8 @@
   <bk-sideslider
     :is-show.sync="isShow"
     :title="$t(host ? '域名验证' : '清理校验文件')"
-    :width="'min(740px, 100vw)'"
+    :width="740"
+    ext-cls="txt-file-sideslider"
     :before-close="canClose"
     quick-close
     @hidden="$emit('close')"
@@ -498,6 +499,14 @@ export default {
 
   &.is-fail .progress-bar {
     background: #ea3636;
+  }
+}
+</style>
+
+<style lang="scss">
+.txt-file-sideslider {
+  .bk-sideslider-wrapper {
+    max-width: 100vw;
   }
 }
 </style>

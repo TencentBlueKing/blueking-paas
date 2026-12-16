@@ -766,31 +766,43 @@ export default {
         && !row.envs[env].some(entry => this.canOpenTxtFiles(row, env, entry));
     },
 
-    // 拉取环境 TXT 校验文件列表
+    // 拉取环境 TXT 校验文件列表。同一环境只采纳最后一次请求，避免旧响应覆盖新数据
     async loadTxtFiles(moduleId, env) {
       if (!this.txtFilesEnabled) return;
 
       const key = `${moduleId}/${env}`;
       if (!this.txtFileStates[key]) {
-        this.$set(this.txtFileStates, key, { hosts: [], files: [], loading: false });
+        this.$set(this.txtFileStates, key, {
+          hosts: [],
+          files: [],
+          loading: false,
+          requestId: 0,
+        });
       }
       const state = this.txtFileStates[key];
+      const requestId = state.requestId + 1;
+      state.requestId = requestId;
       state.loading = true;
+      const isLatest = () => this.txtFileStates[key] === state && state.requestId === requestId;
       try {
         const res = await this.$store.dispatch('entryConfig/listTxtFiles', {
           appCode: this.appCode,
           moduleId,
           env,
         });
-        state.hosts = res.hosts;
-        state.files = res.files;
+        if (!isLatest()) return;
+        state.hosts = Array.isArray(res?.hosts) ? res.hosts : [];
+        state.files = Array.isArray(res?.files) ? res.files : [];
       } catch (e) {
+        if (!isLatest()) return;
         this.$paasMessage({
           theme: 'error',
           message: e.detail || e.message || this.$t('接口异常'),
         });
       } finally {
-        state.loading = false;
+        if (isLatest()) {
+          state.loading = false;
+        }
       }
     },
 

@@ -28,23 +28,38 @@ from app_spark_agent.app_supervisor.project_env import project_python, project_v
 from app_spark_agent.app_supervisor.types import APP_PORT_ENV
 
 
-def build_app_spec(workspace: Path, port: int, *, stack: AppStack | None = None) -> ProcessSpec:
+def build_app_spec(
+    workspace: Path,
+    port: int,
+    *,
+    stack: AppStack | None = None,
+    extra_env: Mapping[str, str] | None = None,
+) -> ProcessSpec:
     """Describe the server child that serves the workspace application."""
     resolved = resolve_workspace_stack(workspace) if stack is None else stack
     return ProcessSpec(
         argv=(str(project_python(workspace)), *build_server_args(port, stack=resolved)),
         cwd=workspace,
-        env=build_child_environ(workspace, port),
+        env=build_child_environ(workspace, port, extra_env=extra_env),
         log_path=Path(settings.APP_LOG_PATH),
     )
 
 
-def build_child_environ(workspace: Path, port: int, source: Mapping[str, str] | None = None) -> dict[str, str]:
+def build_child_environ(
+    workspace: Path,
+    port: int,
+    source: Mapping[str, str] | None = None,
+    *,
+    extra_env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
     """Copy the parent environment, drop every agent setting, and inject the app port.
 
     The child runs as if the project's venv were activated. Its interpreter already imports from
     that venv, but a command the application runs by name (`python`, `pip`, a console script)
     goes through PATH, which would otherwise lead into the Agent's venv.
+
+    :param extra_env: Optional add-on credentials (for example MYSQL_*) merged after stripping,
+        so they reach the app without ever being stored on disk by the Agent.
     """
 
     # 整段剥前缀，不是逐个 pop 已知密钥：新增配置忘了登记就会漏进应用，而应用是模型写的代码。
@@ -57,4 +72,6 @@ def build_child_environ(workspace: Path, port: int, source: Mapping[str, str] | 
 
     # 应用自己不选端口。加在剥离之后，这个 key 本身带前缀。
     env[APP_PORT_ENV] = str(port)
+    if extra_env:
+        env.update(extra_env)
     return env

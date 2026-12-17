@@ -33,14 +33,17 @@ from pydantic_ai_harness.shell import LLM_API_KEY_ENV_PATTERNS
 
 from app_spark_agent import settings
 from app_spark_agent.app_arch.stacks import resolve_workspace_stack
+from app_spark_agent.app_supervisor.preview_addons import PreviewAddonEnv
 from app_spark_agent.app_supervisor.project_env import uv_environ
 from app_spark_agent.bkaidev.auth import (
     OPENAI_API_KEY_PLACEHOLDER,
     WithoutAuthorization,
     authorization_headers,
 )
+from app_spark_agent.control_plane import ControlPlaneClient
 from app_spark_agent.fake_model import FAKE_MODEL_PREFIX, build_fake_model
 from app_spark_agent.tools import (
+    build_enable_mysql_tool,
     build_init_project_tool,
     build_read_app_log_tool,
     build_sync_platform_config_tool,
@@ -257,6 +260,8 @@ def create_agent(
     *,
     state_dir: Path | None = None,
     extra_tools: Sequence[Any] = (),
+    control_plane: ControlPlaneClient | None = None,
+    preview_addon_env: PreviewAddonEnv | None = None,
 ) -> Agent[None, str | DeferredToolRequests]:
     """Create the coding agent scoped to workspace.
 
@@ -272,7 +277,9 @@ def create_agent(
     :param extra_tools: Further tools to register, already in the harness's form; a caller
         holding a tools.LaunchTool hands over its as_tool(). The instructions name launch_app
         unconditionally, so omitting it leaves the model hunting for a tool it was told to use.
-        Workspace-bound read, init, and platform configuration tools are added here.
+        Workspace-bound read, init, platform configuration, and enable_mysql tools are added here.
+    :param control_plane: Optional client used by enable_mysql to provision preview add-ons.
+    :param preview_addon_env: Shared in-memory add-on credentials; created when omitted.
     :return: A configured Pydantic AI coding agent.
     :raises NotADirectoryError: If workspace is not an existing directory.
     """
@@ -281,6 +288,7 @@ def create_agent(
         raise NotADirectoryError(f"Workspace is not a directory: {workspace_path}")
 
     resolved_state = state_dir.expanduser().resolve() if state_dir is not None else None
+    addon_env = preview_addon_env if preview_addon_env is not None else PreviewAddonEnv()
 
     # 对话和压缩共用这一个实例，每轮换模型时 build_run_model 也从它身上取客户端。
     model = build_model()
@@ -290,8 +298,17 @@ def create_agent(
         build_read_app_log_tool(workspace=workspace_path, state_dir=resolved_state),
         build_init_project_tool(workspace_path),
         build_sync_platform_config_tool(workspace_path),
+        build_enable_mysql_tool(
+            workspace_path,
+            control_plane=control_plane,
+            preview_addon_env=addon_env,
+        ),
         *extra_tools,
     ]
+
+    # Shell.env 与 PreviewAddonEnv 共享同一 dict：enable_mysql / launch 写入后，后续 uv run 立刻可见。
+    shell_env = uv_environ(os.environ)
+    addon_env.attach_shell(shell_env)
 
     capabilities: list[AbstractCapability[object]] = [
         # 文件工具、shell、RepoContext 都经 ctx.workspace 访问，工作目录只能设在这里：它们自己的
@@ -302,7 +319,7 @@ def create_agent(
             # 模型可能会触发 uv 相关命令操作依赖源，传入 uv 相关环境变量比如 INDEX_URL 等
             # 以保持一致性。env 放在 Shell 而不是 LocalWorkspace 上：denied_env_patterns
             # 只过滤 Shell.env。
-            env=uv_environ(os.environ),
+            env=shell_env,
             # harness 默认按命令首词拦 rm、rmdir、dd、shutdown 等，模型正常删文件都会被拒；
             # 而首词黑名单 `/bin/rm` 或 `python -c` 就能绕过，本来也不构成安全边界。真正的隔离
             # 由容器沙箱负责（本机直跑仅限本地开发与测试），这里直接关掉整份默认黑名单。

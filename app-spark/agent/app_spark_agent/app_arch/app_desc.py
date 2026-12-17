@@ -18,6 +18,7 @@
 
 from pathlib import Path
 
+from app_spark_agent.app_arch.addons import workspace_has_mysql
 from app_spark_agent.app_arch.files import FileSyncResult, sync_text_files
 from app_spark_agent.app_arch.python import build_proc_command
 from app_spark_agent.app_arch.stacks import DEFAULT_APP_STACK, AppStack, resolve_workspace_stack
@@ -32,10 +33,24 @@ APP_DESC_FILENAME = "app_desc.yaml"
 # 与用户改动无关的 diff。
 DEPLOY_PORT = 5000
 
+_MIGRATE_PROC = "python manage.py migrate --noinput"
 
-def render_app_desc(*, stack: AppStack = DEFAULT_APP_STACK) -> str:
-    """Return the complete platform-owned app_desc.yaml document for stack."""
+
+def render_app_desc(*, stack: AppStack = DEFAULT_APP_STACK, mysql_enabled: bool = False) -> str:
+    """Return the complete platform-owned app_desc.yaml document for stack.
+
+    When mysql_enabled is True on a Django workspace, declare a preRelease migrate hook so the
+    formal MySQL instance is migrated once before the new release goes live. The web process
+    command stays a single-line gunicorn invoke either way.
+    """
     command = build_proc_command(DEPLOY_PORT, stack=stack)
+    hooks = ""
+    if mysql_enabled and stack is AppStack.DJANGO:
+        hooks = f"""
+    hooks:
+      preRelease:
+        procCommand: {_MIGRATE_PROC}
+"""
     return f"""specVersion: 3
 module:
   language: Python
@@ -49,10 +64,14 @@ module:
               name: bk/http
             targetPort: {DEPLOY_PORT}
             port: 80
-"""
+{hooks}"""
 
 
 def sync_app_desc(workspace: Path, *, stack: AppStack | None = None) -> FileSyncResult:
     """Create or repair the Developer Center application description for workspace."""
     resolved = resolve_workspace_stack(workspace) if stack is None else stack
-    return sync_text_files(workspace, {APP_DESC_FILENAME: render_app_desc(stack=resolved)})
+    mysql_enabled = workspace_has_mysql(workspace)
+    return sync_text_files(
+        workspace,
+        {APP_DESC_FILENAME: render_app_desc(stack=resolved, mysql_enabled=mysql_enabled)},
+    )

@@ -2510,6 +2510,29 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn: Release a standalone add-on service instance, the resources are recycled and the registration is deleted
+  /system/bkapps/applications/{app_code}/modules/{module}/service_bindings/{service_name}/:
+    post:
+      operationId: sys_bind_managed_module_service
+      description: 应用态为调用方管理的应用模块绑定指定增强服务，已绑定时直接返回成功
+      tags:
+      - 增强服务
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /{env.BKPAAS_SUB_PATH}backend/sys/api/bkapps/applications/{app_code}/modules/{module}/service_bindings/{service_name}/
+          matchSubpath: false
+          timeout: 30
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Bind a named add-on service to a module of an application managed by the caller, succeed directly if already bound
   /accounts/user_profile/:
     post:
       operationId: register_user_profile

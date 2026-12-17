@@ -42,6 +42,7 @@ MSG_MODULE_NOT_DEFAULT = "AppSpark 只能发布应用的默认模块，该应用
 MSG_APP_NOT_RECORDED = "开发者中心已创建应用 {code}，但 AppSpark 没能记下它，请联系管理员"
 MSG_PROJECT_DELETED = "项目已删除，发布随之终止"
 MSG_APP_NAME_TAKEN = "应用名称「{name}」已被开发者中心的其他应用使用，请换一个名称"
+MSG_BIND_SERVICE_FAILED = "绑定增强服务失败：{reason}"
 _MSG_DEPLOY_TIMEOUT = "部署超过 {minutes} 分钟仍未结束，请到开发者中心查看部署进度"
 MSG_INTERRUPT_REQUESTED = "已请求中断，请稍候"
 MSG_INTERRUPT_SUBMITTING = "部署正在提交，请稍后重试"

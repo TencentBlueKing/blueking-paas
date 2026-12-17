@@ -67,6 +67,8 @@ class ClientAction(StrStructuredEnum):
 
     # 仅供 AppSpark 使用
     CREATE_APP_SPARK_APP = EnumField("sysapi:create:app-spark-app", label=_("创建 AppSpark 应用"))
+    # 与 LessCode 的 BIND_DB_SERVICE 不同：可绑任意增强服务，只能操作调用方自己管理的应用，归属由视图按角色判断
+    BIND_MANAGED_APP_SERVICE = EnumField("sysapi:bind:managed-app-service", label=_("为所管理的应用绑定增强服务"))
 
     # 第三方系统不经开发者中心应用，直接申请、查询、释放增强服务实例
     MANAGE_STANDALONE_SERVICES = EnumField("sysapi:manage:standalone-services", label=_("管理独立增强服务实例"))

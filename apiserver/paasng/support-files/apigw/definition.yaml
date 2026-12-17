@@ -12,9 +12,9 @@ apigateway:
 
 # 更新了 resource.yaml 后必须修改 title
 release:
-  version: 1.4.23
-  title: "Add sys_destroy_agent_sandbox for AIDEV."
-  comment: "Add a system API for AIDEV to destroy an Agent sandbox of any application (delete failed sandboxes, e.g. err_creating / err_deleting)."
+  version: 1.4.24
+  title: "Add the API to bind an add-on service to a managed application module."
+  comment: "Add sys_bind_managed_module_service (path /service_bindings/{service_name}/) for AppSpark to bind any add-on service to the default module of its own applications on publishing, grant it to bk-app-spark."
 
 stages:
   - name: "prod"
@@ -180,6 +180,7 @@ grant_permissions:
       - "sys_ensure_standalone_service_instance"
       - "sys_get_standalone_service_instance"
       - "sys_release_standalone_service_instance"
+      - "sys_bind_managed_module_service"
   - bk_app_code: bk_dbm
     grant_dimension: "resource"
     resource_names:

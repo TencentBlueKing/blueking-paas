@@ -1,3 +1,19 @@
+# TencentBlueKing is pleased to support the open source community by making
+# 蓝鲸智云 - PaaS 平台 (BlueKing - PaaS System) available.
+# Copyright (C) Tencent. All rights reserved.
+# Licensed under the MIT License (the "License"); you may not use this file except
+# in compliance with the License. You may obtain a copy of the License at
+#
+#     http://opensource.org/licenses/MIT
+#
+# Unless required by applicable law or agreed to in writing, software distributed under
+# the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+# either express or implied. See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# We undertake not to change the open source license (MIT license) applicable
+# to the current version of the project delivered to anyone in the future.
+
 """Python project-template and launch-command architecture."""
 
 import importlib.util
@@ -184,30 +200,155 @@ def load_template_settings() -> Any:
     return module
 
 
-def test_django_template_settings_switch_by_bkpaas_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    for key in ("BKPAAS_ENVIRONMENT", "BKPAAS_APP_SECRET", "DJANGO_SECRET_KEY", "DJANGO_DEBUG"):
+def _clear_template_auth_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in (
+        "BKPAAS_ENVIRONMENT",
+        "BKPAAS_ENGINE_REGION",
+        "BKPAAS_APP_ID",
+        "BKPAAS_APP_SECRET",
+        "BKPAAS_LOGIN_URL",
+        "BKPAAS_MULTI_TENANT_MODE",
+        "BK_LOGIN_URL",
+        "BK_API_URL_TMPL",
+        "DJANGO_SECRET_KEY",
+        "DJANGO_DEBUG",
+    ):
         monkeypatch.delenv(key, raising=False)
 
-    # Sandbox preview / build-time defaults.
+
+def test_django_template_settings_switch_by_bkpaas_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_template_auth_env(monkeypatch)
+    # 沙箱/构建期即使存在 BKPAAS_MULTI_TENANT_MODE，也不能触发多租户启动校验。
+    monkeypatch.setenv("BKPAAS_MULTI_TENANT_MODE", "true")
+
     sandbox = load_template_settings()
-    assert sandbox.BKPAAS_ENVIRONMENT == ""
     assert sandbox.DEBUG is True
     assert sandbox.SECRET_KEY == "dev-insecure-change-me"
-    assert sandbox.USE_X_FORWARDED_HOST is True
+    assert sandbox.BKAUTH_ENABLE_MULTI_TENANT_MODE is False
+    assert "config.auth.ImpersonateStaticUserMiddleware" in sandbox.MIDDLEWARE
+    assert "bkpaas_auth.middlewares.CookieLoginMiddleware" not in sandbox.MIDDLEWARE
+    assert "config.auth.BkLoginRequiredMiddleware" not in sandbox.MIDDLEWARE
     assert "django.middleware.clickjacking.XFrameOptionsMiddleware" not in sandbox.MIDDLEWARE
 
-    # Developer Center deployment enforces DEBUG=False, uses BKPAAS_APP_SECRET, and enables clickjacking middleware.
+    # PaaS 部署环境强制关闭 DEBUG，按平台环境变量派生蓝鲸认证配置并启用完整中间件链。
     monkeypatch.setenv("BKPAAS_ENVIRONMENT", "prod")
     monkeypatch.setenv("DJANGO_DEBUG", "true")
+    monkeypatch.setenv("BKPAAS_APP_ID", "demo-app")
     monkeypatch.setenv("BKPAAS_APP_SECRET", "paas-secret-value")
+    monkeypatch.setenv("BKPAAS_LOGIN_URL", "https://paas.example.com/login/")
+    monkeypatch.setenv("BK_API_URL_TMPL", "https://bkapi.example.com/api/{api_name}/")
     prod = load_template_settings()
-    assert prod.BKPAAS_ENVIRONMENT == "prod"
     assert prod.DEBUG is False
-    assert prod.SECRET_KEY == "paas-secret-value"
+    assert prod.BKAUTH_BACKEND_TYPE == "bk_token"
+    assert prod.BKAUTH_ENABLE_MULTI_TENANT_MODE is True
+    assert (
+        prod.BKAUTH_USER_INFO_APIGW_URL
+        == "https://bkapi.example.com/api/bk-login/prod/login/api/v3/open/bk-tokens/userinfo/"
+    )
+    assert prod.BKAUTH_USER_COOKIE_VERIFY_URL == "https://paas.example.com/login/api/v3/is_login/"
+    assert "config.auth.ImpersonateStaticUserMiddleware" not in prod.MIDDLEWARE
+    assert "bkpaas_auth.middlewares.CookieLoginMiddleware" in prod.MIDDLEWARE
+    assert "config.auth.BkLoginRequiredMiddleware" in prod.MIDDLEWARE
     assert "django.middleware.clickjacking.XFrameOptionsMiddleware" in prod.MIDDLEWARE
     assert prod.X_FRAME_OPTIONS == "SAMEORIGIN"
 
-    # Developer Center deployment refuses to start without a secret key.
+    # PaaS 环境下缺少密钥必须拒绝启动，防止回退到开发占位密钥。
     monkeypatch.delenv("BKPAAS_APP_SECRET")
     with pytest.raises(RuntimeError, match="BKPAAS_APP_SECRET"):
         load_template_settings()
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        pytest.param(
+            {
+                "BKPAAS_LOGIN_URL": "https://paas.example.com/login",
+                "BK_API_URL_TMPL": "https://bkapi.example.com/api/{api_name}",
+                "BKPAAS_MULTI_TENANT_MODE": "true",
+            },
+            {
+                "BKAUTH_BACKEND_TYPE": "bk_token",
+                "BKAUTH_ENABLE_MULTI_TENANT_MODE": True,
+                "BKAUTH_USER_INFO_APIGW_URL": (
+                    "https://bkapi.example.com/api/bk-login/prod/login/api/v3/open/bk-tokens/userinfo/"
+                ),
+                "BKAUTH_USER_COOKIE_VERIFY_URL": "https://paas.example.com/login/api/v3/is_login/",
+            },
+            id="bk_token_apigw_without_trailing_slashes",
+        ),
+        pytest.param(
+            {"BK_LOGIN_URL": "https://legacy.example.com/login/"},
+            {
+                "BKAUTH_BACKEND_TYPE": "bk_token",
+                "BKAUTH_ENABLE_MULTI_TENANT_MODE": False,
+                "BKAUTH_USER_INFO_APIGW_URL": "",
+                "BKAUTH_USER_COOKIE_VERIFY_URL": "https://legacy.example.com/login/api/v3/is_login/",
+            },
+            id="bk_token_fallback_bk_login_url_no_apigw",
+        ),
+        pytest.param(
+            {
+                "BKPAAS_LOGIN_URL": "https://paas.example.com/login/",
+                "BK_API_URL_TMPL": "https://bkapi.example.com/static-url/",
+            },
+            {
+                "BKAUTH_BACKEND_TYPE": "bk_token",
+                "BKAUTH_ENABLE_MULTI_TENANT_MODE": False,
+                "BKAUTH_USER_INFO_APIGW_URL": "",
+                "BKAUTH_USER_COOKIE_VERIFY_URL": "https://paas.example.com/login/api/v3/is_login/",
+            },
+            id="bk_token_apigw_tmpl_without_placeholder",
+        ),
+        pytest.param(
+            {},
+            {
+                "BKAUTH_BACKEND_TYPE": "bk_token",
+                "BKAUTH_ENABLE_MULTI_TENANT_MODE": False,
+                "BKAUTH_USER_INFO_APIGW_URL": "",
+                "BKAUTH_USER_COOKIE_VERIFY_URL": "",
+            },
+            id="bk_token_missing_login_url_and_apigw",
+        ),
+        pytest.param(
+            {
+                "BKPAAS_ENGINE_REGION": "ieod",
+                "BKPAAS_LOGIN_URL": "https://login.example.com/",
+                "BK_API_URL_TMPL": "https://bkapi.example.com/api/{api_name}/",
+                "BKPAAS_MULTI_TENANT_MODE": "true",
+            },
+            {
+                "BKAUTH_BACKEND_TYPE": "bk_ticket",
+                "BKAUTH_ENABLE_MULTI_TENANT_MODE": False,
+                "BKAUTH_USER_INFO_APIGW_URL": "",
+                "BKAUTH_USER_COOKIE_VERIFY_URL": "https://login.example.com/user/get_info/",
+            },
+            id="bk_ticket_ieod_ignores_apigw_and_multi_tenant",
+        ),
+        pytest.param(
+            {"BKPAAS_ENGINE_REGION": "ieod"},
+            {
+                "BKAUTH_BACKEND_TYPE": "bk_ticket",
+                "BKAUTH_ENABLE_MULTI_TENANT_MODE": False,
+                "BKAUTH_USER_INFO_APIGW_URL": "",
+                "BKAUTH_USER_COOKIE_VERIFY_URL": "",
+            },
+            id="bk_ticket_ieod_missing_login_url",
+        ),
+    ],
+)
+def test_django_template_settings_auth_url_derivation(
+    monkeypatch: pytest.MonkeyPatch,
+    env: dict[str, str],
+    expected: dict[str, object],
+) -> None:
+    """覆盖 settings.py 中按区域与环境变量推导验票 URL 的所有 if/else 分支。"""
+    _clear_template_auth_env(monkeypatch)
+    monkeypatch.setenv("BKPAAS_ENVIRONMENT", "prod")
+    monkeypatch.setenv("BKPAAS_APP_SECRET", "paas-secret-value")
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    loaded = load_template_settings()
+    actual = {key: getattr(loaded, key) for key in expected}
+    assert actual == expected

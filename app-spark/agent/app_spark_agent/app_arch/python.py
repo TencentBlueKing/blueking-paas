@@ -44,6 +44,7 @@ PYTHON_PROJECT_FILES = ("pyproject.toml", "uv.lock")
 DJANGO_SCAFFOLD_FILES = (
     "manage.py",
     "config/__init__.py",
+    "config/auth.py",
     "config/settings.py",
     "config/urls.py",
     "config/wsgi.py",

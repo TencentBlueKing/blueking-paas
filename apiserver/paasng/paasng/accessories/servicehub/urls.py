@@ -140,6 +140,17 @@ urlpatterns += [
         views.SysModuleServicesViewSet.as_view({"get": "retrieve"}),
         name="sys.api.services.detail",
     ),
+    # Bind an add-on service to a module of the caller's own application, e.g. AppSpark.
+    # Path is /service_bindings/ so it does not collide with AIDEV's /services/{service_id}/ GET.
+    re_path(
+        make_app_pattern(
+            r"/service_bindings/(?P<service_name>[\w-]{1,64})/$",
+            include_envs=False,
+            prefix="sys/api/bkapps/applications/",
+        ),
+        views.SysManagedModuleServiceViewSet.as_view({"post": "bind"}),
+        name="sys.api.services.bind",
+    ),
     # Retrieve application information related to the mysql db_name
     re_path(
         r"^sys/api/services/mysql/(?P<db_name>[^/]+)/related_applications_info/$",

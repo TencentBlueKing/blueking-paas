@@ -99,6 +99,13 @@ class TestClientPermChecker:
         assert ClientPermChecker().role_can_do(role, ClientAction.VALIDATE_APP_BASIC_INFO) is expected
 
     @pytest.mark.parametrize("role", list(ClientRole))
+    def test_bind_managed_app_service_perms(self, role: ClientRole):
+        """为所管理的应用绑定增强服务只给 APP_SPARK，LessCode 用的是不校验归属的 BIND_DB_SERVICE。"""
+        expected = role == ClientRole.APP_SPARK
+        assert ClientPermChecker().role_can_do(role, ClientAction.BIND_MANAGED_APP_SERVICE) is expected
+        assert ClientPermChecker().role_can_do(ClientRole.APP_SPARK, ClientAction.BIND_DB_SERVICE) is False
+
+    @pytest.mark.parametrize("role", list(ClientRole))
     def test_manage_standalone_services_perms(self, role: ClientRole):
         """独立增强服务实例目前只给 APP_SPARK，其他角色（含 AIDEV、BASIC_MAINTAINER）都不能调。"""
         expected = role == ClientRole.APP_SPARK

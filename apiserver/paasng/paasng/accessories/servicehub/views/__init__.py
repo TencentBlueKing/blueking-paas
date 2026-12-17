@@ -31,7 +31,12 @@ from .api import (
     SharingReferencesViewSet,
     UnboundServiceEngineAppAttachmentViewSet,
 )
-from .sys_api import SysModuleServicesViewSet, SysRelatedApplicationsInfoViewSet, SysStandaloneServiceInstanceViewSet
+from .sys_api import (
+    SysManagedModuleServiceViewSet,
+    SysModuleServicesViewSet,
+    SysRelatedApplicationsInfoViewSet,
+    SysStandaloneServiceInstanceViewSet,
+)
 
 __all__ = [
     "ModuleServiceAttachmentsViewSet",
@@ -41,6 +46,7 @@ __all__ = [
     "ServiceSharingViewSet",
     "ServiceViewSet",
     "SharingReferencesViewSet",
+    "SysManagedModuleServiceViewSet",
     "SysModuleServicesViewSet",
     "SysRelatedApplicationsInfoViewSet",
     "SysStandaloneServiceInstanceViewSet",

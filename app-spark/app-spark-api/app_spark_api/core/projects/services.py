@@ -22,11 +22,13 @@ import asyncio
 import logging
 import secrets
 import string
+from typing import TYPE_CHECKING
 
 import attrs
 from asgiref.sync import sync_to_async
 from django.db import IntegrityError, transaction
 
+from app_spark_api.addons.services import arelease_project_addons
 from app_spark_api.agent.conversations.models import Conversation
 from app_spark_api.agent.conversations.services import (
     aclose_project_conversations,
@@ -45,6 +47,9 @@ from app_spark_api.core.projects.models import Project
 from app_spark_api.core.projects.signals import project_deleting
 from app_spark_api.repository.git.services import adelete_project_repository, aprovision_project_repository
 from app_spark_api.repository.git.source_packages import adelete_project_source_packages
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -217,24 +222,19 @@ async def delete_project(project: Project) -> None:
                 # 内置 provider 会给出更精确的类别；未知 provider 的运行环境统一按沙箱对外描述。
                 raise ProjectDeletionError(current_category) from exc
 
-            current_category = "context file"
-            try:
-                await adelete_project_conversations(project.pk)
-            except Exception as exc:
-                raise ProjectDeletionError(current_category) from exc
-
-            current_category = "repository"
-            try:
-                await adelete_project_repository(project)
-            except Exception as exc:
-                raise ProjectDeletionError(current_category) from exc
-
-            # 放在仓库之后：远端仓库没了，就不会再有发布把新的包传上来。
-            current_category = "source package"
-            try:
-                await adelete_project_source_packages(project.pk)
-            except Exception as exc:
-                raise ProjectDeletionError(current_category) from exc
+            stored_resource_cleanups: list[tuple[str, Callable[[], Awaitable[object]]]] = [
+                ("context file", lambda: adelete_project_conversations(project.pk)),
+                ("repository", lambda: adelete_project_repository(project)),
+                # 放在仓库之后：远端仓库没了，就不会再有发布把新的包传上来。
+                ("source package", lambda: adelete_project_source_packages(project.pk)),
+                # 放在沙箱之后：预览应用停了，实例就不会再被用到；会话也已结束，不会再有新的开通请求。
+                ("add-on service", lambda: arelease_project_addons(project)),
+            ]
+            for current_category, cleanup in stored_resource_cleanups:
+                try:
+                    await cleanup()
+                except Exception as exc:
+                    raise ProjectDeletionError(current_category) from exc
 
             current_category = "project record"
             try:

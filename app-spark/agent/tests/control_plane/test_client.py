@@ -88,3 +88,25 @@ async def test_transport_failures_do_not_invent_a_server_error_code():
         assert caught.value.code is None
     finally:
         await client.aclose()
+
+
+async def test_ensure_addon_posts_beside_state_and_returns_env():
+    seen: list[httpx2.Request] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(HTTPStatus.OK, json={"kind": "mysql", "env": {"MYSQL_HOST": "10.0.0.1"}})
+
+    client = ControlPlaneClient(
+        base_url="http://api.invalid/conversations/x/state/",
+        token="secret",
+        transport=httpx2.MockTransport(respond),
+    )
+    try:
+        env = await client.ensure_addon("mysql")
+    finally:
+        await client.aclose()
+
+    assert env == {"MYSQL_HOST": "10.0.0.1"}
+    assert seen[0].method == "POST"
+    assert seen[0].url.path == "/conversations/x/addons/mysql/"

@@ -66,16 +66,16 @@ def synced_template_project(tmp_path_factory: pytest.TempPathFactory) -> tuple[P
 
     python = workspace / ".venv" / "bin" / "python"
     clean_env = {k: v for k, v in os.environ.items() if not k.startswith("BKPAAS_")}
-    for args in (("manage.py", "check"), ("manage.py", "migrate", "--noinput")):
-        proc = subprocess.run(
-            [str(python), *args],
-            cwd=workspace,
-            env=clean_env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert proc.returncode == 0, f"{' '.join(args)} failed:\n{proc.stdout}\n{proc.stderr}"
+    # Default template has no database; migrate is only meaningful after enable_mysql.
+    proc = subprocess.run(
+        [str(python), "manage.py", "check"],
+        cwd=workspace,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"manage.py check failed:\n{proc.stdout}\n{proc.stderr}"
     return workspace, python
 
 

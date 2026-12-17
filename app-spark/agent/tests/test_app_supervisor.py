@@ -247,30 +247,58 @@ def test_spec_runs_the_projects_own_interpreter(tmp_path: Path) -> None:
     assert build_app_spec(tmp_path, 8123).argv[0] == str(tmp_path / ".venv" / "bin" / "python")
 
 
-async def test_launch_runs_pre_start_for_django_and_skips_it_for_legacy_fastapi(
+async def test_launch_skips_migrate_without_mysql_and_for_legacy_fastapi(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = App(monkeypatch, tmp_path)
     workspace = tmp_path / "workspace"
 
-    # Default Django project runs manage.py migrate before spawning.
+    # Default Django project has no MySQL marker, so launch skips migrate.
     await app.supervisor.restart()
-    assert app.pre_start_calls == [(str(workspace / ".venv" / "bin" / "python"), "manage.py", "migrate", "--noinput")]
-
-    # A failing pre-start aborts launch before spawning a new process.
-    app.listening = False
-    app.pre_start_error = AppLaunchFailed("migration failed")
-    with pytest.raises(AppLaunchFailed, match="migration failed"):
-        await app.supervisor.restart()
+    assert app.pre_start_calls == []
     assert len(app.spawned) == 1
 
-    # Legacy FastAPI workspace skips pre-start and keeps its FastAPI app_desc.yaml.
-    app.pre_start_error = None
+    # Legacy FastAPI workspace also skips pre-start and keeps its FastAPI app_desc.yaml.
     app.pre_start_calls.clear()
     (workspace / "pyproject.toml").write_text('[project]\nname = "legacy"\ndependencies = ["fastapi>=0.143.0"]\n')
     await app.supervisor.restart()
     assert app.pre_start_calls == []
     assert (workspace / "app_desc.yaml").read_text() == render_app_desc(stack=AppStack.FASTAPI)
+
+
+async def test_launch_fetches_mysql_and_migrates_when_marked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app_spark_agent.app_supervisor.preview_addons import PreviewAddonEnv
+
+    mysql_env = {
+        "MYSQL_HOST": "10.0.0.1",
+        "MYSQL_PORT": "3306",
+        "MYSQL_NAME": "db",
+        "MYSQL_USER": "u",
+        "MYSQL_PASSWORD": "s3cret",
+    }
+
+    class FakePlane:
+        async def ensure_addon(self, kind: str) -> dict[str, str]:
+            assert kind == "mysql"
+            return mysql_env
+
+    app = App(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    (workspace / "pyproject.toml").write_text('[tool.app-spark]\ntemplate = "django"\naddons = ["mysql"]\n')
+    addon_env = PreviewAddonEnv()
+    app.supervisor = AppSupervisor(
+        workspace,
+        AppProcessRegistry(),
+        AppendLog(tmp_path / "ui_events.jsonl", payload_key="event"),
+        control_plane=FakePlane(),  # type: ignore[arg-type]
+        preview_addon_env=addon_env,
+    )
+
+    await app.supervisor.restart()
+
+    assert app.pre_start_calls == [(str(workspace / ".venv" / "bin" / "python"), "manage.py", "migrate", "--noinput")]
+    assert addon_env.as_dict() == mysql_env
+    assert len(app.spawned) == 1
 
 
 async def test_launch_repairs_platform_configuration_before_spawning(

@@ -19,6 +19,7 @@ from pydantic_ai import Agent
 from app_spark_agent import settings
 from app_spark_agent.agent import create_agent
 from app_spark_agent.app_supervisor import AppSupervisor, PreviewStarter
+from app_spark_agent.app_supervisor.preview_addons import PreviewAddonEnv
 from app_spark_agent.attachments import AttachmentMaterializer, build_control_plane_fetcher
 from app_spark_agent.control_plane import ControlPlaneClient
 from app_spark_agent.git.saver import WorkspaceSaver
@@ -263,7 +264,15 @@ class ConversationRuntime:
             )
 
         # 监督器先于 agent 构造：模型的 launch 工具是进程内直调它，不走 HTTP、不碰凭据。
-        app_supervisor = AppSupervisor(resolved_workspace, bound.processes, ui_events)
+        # PreviewAddonEnv 在 enable_mysql 与 launch 之间共享，凭据只留在内存里。
+        preview_addon_env = PreviewAddonEnv()
+        app_supervisor = AppSupervisor(
+            resolved_workspace,
+            bound.processes,
+            ui_events,
+            control_plane=control_plane,
+            preview_addon_env=preview_addon_env,
+        )
         launch_tool = LaunchTool(app_supervisor)
 
         if not agent:
@@ -271,6 +280,8 @@ class ConversationRuntime:
                 resolved_workspace,
                 state_dir=resolved_state_dir,
                 extra_tools=[launch_tool.as_tool()],
+                control_plane=control_plane,
+                preview_addon_env=preview_addon_env,
             )
 
         # 附件元数据和状态回写走同一个控制面：没有控制面的本地形态里，附件一律不可用。

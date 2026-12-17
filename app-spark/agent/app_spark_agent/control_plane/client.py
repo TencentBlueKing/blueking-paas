@@ -36,6 +36,8 @@ CHECKPOINT_PATH = "checkpoint"
 # Read rather than written, but hung off the same conversation-scoped root: the Runtime holds one
 # address and one token, and the control plane checks the token against that conversation here too.
 ATTACHMENTS_PATH = "attachments"
+# Sibling of state/: POST .../conversations/<id>/addons/<kind>/ — not under the state/ prefix.
+ADDONS_PATH = "addons"
 
 
 @dataclass(frozen=True)
@@ -225,6 +227,25 @@ class ControlPlaneClient:
             raise ControlPlaneError(f"could not download an attachment: {exc}") from exc
 
         return bytes(body)
+
+    async def ensure_addon(self, kind: str) -> dict[str, str]:
+        """Open (or reclaim) a preview add-on and return its connection environment variables.
+
+        The control plane endpoint sits next to ``state/``, not under it, so this call leaves the
+        ingest base URL and posts to ``../addons/{kind}/``.
+
+        :param kind: Add-on kind registered on the control plane (for example ``mysql``).
+        :return: Environment variables to inject into the app process and model Shell. Includes
+            secrets; callers must not return them to the model or write them to disk.
+        :raises ControlPlaneError: If the control plane cannot be reached or refused the request.
+        """
+        path = f"../{ADDONS_PATH}/{kind}/"
+        # No request body; an empty JSON object keeps the shared _send path.
+        payload = await self._send("POST", path, {})
+        env = payload.get("env")
+        if not isinstance(env, dict):
+            raise ControlPlaneError(f"unreadable addon response from {path}: env is missing or not an object")
+        return {str(key): str(value) for key, value in cast(dict[Any, Any], env).items()}
 
     async def aclose(self) -> None:
         """Release the underlying connection pools."""

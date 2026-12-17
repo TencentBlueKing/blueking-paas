@@ -98,20 +98,25 @@ DJANGO_INSTRUCTIONS = """
 
 - `init_project` creates `manage.py` and the `config/` package (`auth.py`, `settings.py`,
   `urls.py`, `wsgi.py`). Keep `config/settings.py`'s platform defaults (`ALLOWED_HOSTS`, WhiteNoise
-  static settings, proxy SSL header, BlueKing auth, and omitted `XFrameOptionsMiddleware`) intact
-  so sandbox preview and PaaS deployment continue to work;
+  static settings, proxy SSL header, BlueKing auth, signed-cookie sessions, env-driven MySQL, and
+  omitted `XFrameOptionsMiddleware`) intact so sandbox preview and PaaS deployment continue to work;
 - Read further settings from the process environment through the `env` object in
   `config/settings.py` (`env.str`, `env.bool`, `env.list`). Do not replace it with `os.environ`;
 - Put domain models, views, forms, and URLs into one or more Django apps (created with
   `uv run python manage.py startapp <app_name>` or hand-written) and register them in
   `INSTALLED_APPS` and `config/urls.py`;
-- After adding or modifying models, ALWAYS create migrations with
+- A new project has NO database until MySQL is enabled. When the user needs data that must survive
+  across requests or restarts, call `enable_mysql` FIRST, then define models and create migrations.
+  Do NOT call `enable_mysql` for apps that only keep data in memory, files, or cookies;
+- After `enable_mysql`, and after adding or modifying models, ALWAYS create migrations with
   `uv run python manage.py makemigrations --noinput` and apply them with
-  `uv run python manage.py migrate --noinput`. Commit the migration files in `migrations/`; the launcher
-  also runs `manage.py migrate --noinput` before starting so cold-restored sandboxes have tables;
-- Access the database through Django ORM and migrations, NEVER import `sqlite3` directly, open
-  `db.sqlite3` as a file, or rely on SQLite-only SQL syntax, so the app stays compatible when
-  switched to MySQL in production;
+  `uv run python manage.py migrate --noinput`. Commit the migration files in `migrations/`; the
+  launcher also runs `manage.py migrate --noinput` before starting when MySQL is enabled;
+- Maintain schema ONLY through Django models and migrations. NEVER write raw DDL (CREATE/ALTER
+  TABLE) by hand. New fields MUST be nullable or carry a default so
+  `makemigrations --noinput` can run unattended;
+- Access the database through Django ORM only. NEVER import a MySQL driver directly or hard-code
+  connection settings — `config/settings.py` reads `MYSQL_*` / `GCS_MYSQL_*` from the environment;
 - NEVER query the database at module import time or inside `AppConfig.ready()` (put seed data in
   Django data migrations instead): PaaS buildpack runs `manage.py collectstatic` before migrations;
 - Keep HTML, CSS and JavaScript in their own files: templates under `templates/` (or app
@@ -139,7 +144,8 @@ DJANGO_INSTRUCTIONS = """
 - NEVER write `pyproject.toml` or `uv.lock` from scratch and NEVER run `uv init`: only
   `init_project` creates them with the locked versions the launcher installs offline, together
   with the starter Django layout (`manage.py` and `config/`);
-- A new project starts with exactly: django, django-environ, gunicorn, httpx2, whitenoise, bkpaas-auth;
+- A new project starts with exactly: django, django-environ, gunicorn, httpx2, pymysql,
+  whitenoise, bkpaas-auth;
 - Prefer the standard library and the packages above. Add a package with `uv add <package>` when
   the user asks for it or the task genuinely needs it, and remove one with `uv remove`;
 - NEVER use pip or add a `requirements.txt`, NEVER edit `uv.lock` by hand, and NEVER touch
@@ -200,11 +206,10 @@ _STACK_SPECS: dict[AppStack, StackSpec] = {
         stack=AppStack.DJANGO,
         import_path="config.wsgi:application",
         server_module="gunicorn",
-        # FIXME(mysql): one SQLite file cannot take concurrent writers, so pin --workers 1 and
-        # override the WEB_CONCURRENCY injected by bk-buildpack-python. Do not pass --threads:
-        # gunicorn would switch to its gthread worker and write db.sqlite3 from several threads.
-        # Raise the worker count after the app moves to MySQL.
-        server_options=("--workers", "1", "--access-logfile", "-", "--error-logfile", "-"),
+        # Leave worker count to gunicorn / WEB_CONCURRENCY. MySQL (when enabled) tolerates
+        # concurrent writers; apps without a database have nothing to serialize either.
+        server_options=("--access-logfile", "-", "--error-logfile", "-"),
+        # Preview migrate only when the workspace has marked MySQL enabled; see AppSupervisor.
         pre_start_args=("manage.py", "migrate", "--noinput"),
         instructions=DJANGO_INSTRUCTIONS,
     ),

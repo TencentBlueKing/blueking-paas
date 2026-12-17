@@ -4,8 +4,9 @@ from collections.abc import Callable
 from http import HTTPStatus
 from typing import Any
 
+from bkpaas_auth.core.constants import ProviderType
+from bkpaas_auth.models import BasicUser
 from django.conf import settings
-from django.contrib.auth import get_user_model
 from django.contrib.auth.middleware import LoginRequiredMiddleware
 from django.contrib.auth.views import redirect_to_login
 from django.http import HttpRequest, HttpResponse, JsonResponse
@@ -17,7 +18,7 @@ AUTH_SERVICE_UNAVAILABLE_DETAIL = "蓝鲸登录服务暂时不可用，请稍后
 
 
 class ImpersonateStaticUserMiddleware:
-    """将请求统一伪装为静态 Django 用户（当前用于沙箱预览与本地开发）。"""
+    """将请求统一伪装为静态预览用户（沙箱 / 本地开发；不访问数据库）。"""
 
     USERNAME = "dev_user"
     TENANT_ID = "default"
@@ -26,10 +27,8 @@ class ImpersonateStaticUserMiddleware:
         self.get_response = get_response
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
-        user_model = get_user_model()
-        user, _ = user_model._default_manager.get_or_create(**{user_model.USERNAME_FIELD: self.USERNAME})
-        # Django 内置 auth.User 无这两个数据库字段，不能合并进 get_or_create(defaults=...)；
-        # 运行时动态挂载，对齐 bkpaas_auth（DjangoAuthUserCompatibleBackend）在生产态提供的属性。
+        # BasicUser is bkpaas_auth's non-ORM user; apps without MySQL have no auth_user table.
+        user = BasicUser(ProviderType.BK, self.USERNAME)
         user.display_name = self.USERNAME
         user.tenant_id = self.TENANT_ID
         request.user = user

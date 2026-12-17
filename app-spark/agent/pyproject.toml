@@ -34,8 +34,9 @@ dev = [
     "django>=6.0.8,<6.1",
     "gunicorn==27.0.1",
     # tests/app_arch/test_python.py imports app-template/config/settings.py, which reads env vars
-    # through django-environ.
+    # through django-environ and may install PyMySQL when MYSQL_* is present.
     "django-environ>=0.14.0,<1",
+    "pymysql>=1.2.0,<2.0.0",
     "mypy>=2.3.0,<3.0.0",
     "pyright>=1.1.411",
     "pytest>=9.1.1",

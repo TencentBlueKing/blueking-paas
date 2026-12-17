@@ -11,7 +11,8 @@ class ProjectConfig(AppConfig):
     def ready(self) -> None:
         from django.conf import settings
 
-        if settings.BKPAAS_ENVIRONMENT:
+        # Only needed when DjangoAuthUserCompatibleBackend persists users into auth_user.
+        if settings.BKPAAS_ENVIRONMENT and settings.DATABASES:
             # 补丁 Django AuthenticationMiddleware.get_user，使 bkpaas_auth 能从会话恢复用户而不重复验票。
             from bkpaas_auth.monkey import patch_middleware_get_user
 

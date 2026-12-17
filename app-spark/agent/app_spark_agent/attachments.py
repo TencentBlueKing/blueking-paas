@@ -37,7 +37,12 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import ModelRequestContext
 
-from app_spark_agent.replication import AttachmentMeta, AttachmentTooLargeError, ControlPlaneClient, ControlPlaneError
+from app_spark_agent.control_plane import (
+    AttachmentMeta,
+    AttachmentTooLargeError,
+    ControlPlaneClient,
+    ControlPlaneError,
+)
 
 logger = logging.getLogger(__name__)
 

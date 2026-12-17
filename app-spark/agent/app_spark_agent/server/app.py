@@ -11,8 +11,8 @@ from fastapi import FastAPI
 from pydantic_ai import Agent
 
 from app_spark_agent import VERSION, settings
+from app_spark_agent.control_plane import ControlPlaneClient
 from app_spark_agent.git import Checkpoint, CheckpointReporter, GitWorkspace, WorkspaceSaver
-from app_spark_agent.replication import ControlPlaneClient
 from app_spark_agent.server.errors import install_error_handlers
 from app_spark_agent.server.lifecycle import RuntimeLifecycle
 from app_spark_agent.server.routes import attach_runtime, router

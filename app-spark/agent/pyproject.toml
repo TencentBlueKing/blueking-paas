@@ -16,7 +16,7 @@ dependencies = [
     "environs>=15.1.0,<16.0.0",
     "fastapi>=0.116.0",
     # Pulled in transitively anyway, but declared because `agent.py`, `bkaidev/`, the app
-    # readiness probe and `replication/client.py` (to push state to the control plane) import
+    # readiness probe and `control_plane/client.py` (to talk to the control plane) import
     # it directly.
     "httpx2>=2.10.0,<3.0.0",
     # Required by environs; declared explicitly because `settings.py` imports its validators

@@ -5,7 +5,7 @@ from http import HTTPStatus
 import httpx2
 import pytest
 
-from app_spark_agent.replication.client import ControlPlaneClient, ControlPlaneError
+from app_spark_agent.control_plane import ControlPlaneClient, ControlPlaneError
 from app_spark_agent.state import Channel
 
 

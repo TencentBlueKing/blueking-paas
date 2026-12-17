@@ -12,7 +12,8 @@ from typing import Any
 import httpx2
 import pytest
 
-from app_spark_agent.replication import ControlPlaneClient, StateReplicator
+from app_spark_agent.control_plane import ControlPlaneClient
+from app_spark_agent.replication import StateReplicator
 from app_spark_agent.state import AppendLog, ChangeSignal, Channel, ContextStore, CursorStore
 
 BASE_URL = "http://control-plane.invalid/state/"

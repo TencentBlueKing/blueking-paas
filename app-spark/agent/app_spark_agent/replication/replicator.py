@@ -22,7 +22,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from app_spark_agent import settings
-from app_spark_agent.replication.client import ControlPlaneClient, ControlPlaneError
+from app_spark_agent.control_plane import ControlPlaneClient, ControlPlaneError
 from app_spark_agent.state import (
     AppendLog,
     AppendLogError,

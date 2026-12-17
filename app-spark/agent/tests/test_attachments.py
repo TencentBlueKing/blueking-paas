@@ -35,7 +35,7 @@ from app_spark_agent.attachments import (
     parse_attachment_id,
     sanitize_filename,
 )
-from app_spark_agent.replication import AttachmentMeta, AttachmentSource, ControlPlaneClient
+from app_spark_agent.control_plane import AttachmentMeta, AttachmentSource, ControlPlaneClient
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 PNG = BinaryContent(data=PNG_BYTES, media_type="image/png")

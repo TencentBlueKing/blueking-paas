@@ -20,8 +20,9 @@ from app_spark_agent import settings
 from app_spark_agent.agent import create_agent
 from app_spark_agent.app_supervisor import AppSupervisor, PreviewStarter
 from app_spark_agent.attachments import AttachmentMaterializer, build_control_plane_fetcher
+from app_spark_agent.control_plane import ControlPlaneClient
 from app_spark_agent.git.saver import WorkspaceSaver
-from app_spark_agent.replication import ControlPlaneClient, StateReplicator
+from app_spark_agent.replication import StateReplicator
 from app_spark_agent.server.lifecycle import RuntimeLifecycle
 from app_spark_agent.server.run_task import RunSupervisor
 from app_spark_agent.state import (

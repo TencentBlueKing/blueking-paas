@@ -1,10 +1,9 @@
-"""Speaking the control plane's state-ingest contract.
+"""Speaking the control plane's conversation-scoped HTTP contract.
 
 The Runtime knows nothing about conversations, projects, or tenants on the other side. It is
-handed one already conversation-scoped base URL and one token, and it appends to the channels
-underneath that URL. Everything the control plane needs to route a write is therefore already
-in the address it chose to hand out, which is what keeps this module free of any notion of
-identity.
+handed one already conversation-scoped base URL and one token, and it calls paths underneath
+that URL. Everything the control plane needs to route a request is therefore already in the
+address it chose to hand out, which is what keeps this module free of any notion of identity.
 """
 
 from __future__ import annotations
@@ -89,7 +88,7 @@ class AttachmentTooLargeError(ControlPlaneError):
 
 
 class ControlPlaneClient:
-    """An HTTP client for one conversation's state-ingest endpoints.
+    """An HTTP client for one conversation's control-plane endpoints.
 
     Example::
 
@@ -99,12 +98,12 @@ class ControlPlaneClient:
         )
         acknowledged = await client.append(Channel.MESSAGE, records)
 
-    :param base_url: Conversation-scoped root the ingest endpoints hang off.
+    :param base_url: Conversation-scoped root the endpoints hang off (typically the state URL).
     :param token: Bearer token minted by the control plane when it started this Runtime.
-    :param timeout_seconds: Timeout for a single ingest call.
+    :param timeout_seconds: Timeout for a single call.
     :param transport: What to send requests over, defaulting to httpx2's own. This is httpx2's
         designated seam for replacing the network underneath a client; tests use it to drive a
-        real ingest application in-process instead of over a socket.
+        real control-plane application in-process instead of over a socket.
     """
 
     def __init__(

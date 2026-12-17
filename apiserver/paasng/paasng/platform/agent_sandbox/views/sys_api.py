@@ -41,6 +41,7 @@ from paasng.platform.agent_sandbox.constants import SandboxDeleteSource, Sandbox
 from paasng.platform.agent_sandbox.exceptions import SandboxError
 from paasng.platform.agent_sandbox.mixins import record_sandbox_request
 from paasng.platform.agent_sandbox.models import Sandbox, Volume
+from paasng.platform.agent_sandbox.resident_daemon_client import get_resident_daemon_client
 from paasng.platform.agent_sandbox.sandbox import delete_sandbox, get_sandbox_client, list_sandboxes
 from paasng.platform.agent_sandbox.serializers import (
     GrantAgentSandboxPermissionSLZ,
@@ -52,15 +53,29 @@ from paasng.platform.agent_sandbox.serializers import (
     SandboxProcessOutputSLZ,
     SandboxUploadFileInputSLZ,
     VolumeCreateInputSLZ,
+    VolumeFileDeleteInputSLZ,
+    VolumeFileDownloadURLInputSLZ,
+    VolumeFileDownloadURLOutputSLZ,
+    VolumeFileListInputSLZ,
+    VolumeFileListOutputSLZ,
+    VolumeFilePreviewInputSLZ,
+    VolumeFileStatInputSLZ,
+    VolumeFileStatOutputSLZ,
     VolumeOutputSLZ,
 )
 from paasng.platform.agent_sandbox.views.creation import assemble_create_sandbox_params, create_sandbox_or_raise
 from paasng.platform.agent_sandbox.views.operations import (
     build_download_file_response,
+    build_volume_file_download_url_or_raise,
+    build_volume_file_preview_response,
     create_volume_or_raise,
+    delete_volume_file_or_raise,
     delete_volume_or_raise,
     download_file_from_sandbox_or_raise,
     exec_in_sandbox_or_raise,
+    list_volume_files_or_raise,
+    preview_volume_file_or_raise,
+    stat_volume_file_or_raise,
     upload_file_to_sandbox_or_raise,
 )
 from paasng.platform.applications.mixins import SysManagedAppInPathMixin, ensure_app_managed_by_client
@@ -331,4 +346,91 @@ class AppScopedVolumeViewSet(SysManagedAppInPathMixin, viewsets.ViewSet):
         volume = get_object_or_404(Volume, uuid=volume_id, application=application, deleted_at__isnull=True)
 
         delete_volume_or_raise(volume)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class SysAppScopedVolumeFileViewSet(SysManagedAppInPathMixin, viewsets.ViewSet):
+    """应用身份角色 Volume 文件持久化接口, 仅 NON_SYSTEM_APP_SCOPED_MAINTAINER 可调用 (MANAGE_OWN_APP_SANDBOX)."""
+
+    permission_classes = [sysapi_client_perm_class(ClientAction.MANAGE_OWN_APP_SANDBOX)]
+
+    def _get_volume(self, volume_id: str) -> Volume:
+        """校验路径应用归属并返回未删除的 Volume."""
+        application = self.get_managed_application_via_path()
+        return get_object_or_404(Volume, uuid=volume_id, application=application, deleted_at__isnull=True)
+
+    def _validate(self, slz_cls, data) -> dict:
+        """实例化序列化器并校验, 返回 validated_data."""
+        slz = slz_cls(data=data)
+        slz.is_valid(raise_exception=True)
+        return slz.validated_data
+
+    @swagger_auto_schema(
+        tags=["agent_sandbox"],
+        operation_id="sys_app_scoped_list_agent_sandbox_volume_files",
+        query_serializer=VolumeFileListInputSLZ(),
+        responses={status.HTTP_200_OK: VolumeFileListOutputSLZ()},
+    )
+    def list(self, request, code, volume_id):
+        """应用身份角色列出自身应用 Volume 内文件(分页)."""
+        volume = self._get_volume(volume_id)
+        data = self._validate(VolumeFileListInputSLZ, request.query_params)
+
+        result = list_volume_files_or_raise(volume, get_resident_daemon_client(), data)
+        return Response(VolumeFileListOutputSLZ(result).data)
+
+    @swagger_auto_schema(
+        tags=["agent_sandbox"],
+        operation_id="sys_app_scoped_stat_agent_sandbox_volume_file",
+        query_serializer=VolumeFileStatInputSLZ(),
+        responses={status.HTTP_200_OK: VolumeFileStatOutputSLZ()},
+    )
+    def stat(self, request, code, volume_id):
+        """应用身份角色查询自身应用 Volume 内文件元数据(不存在时返回 200 + exists=false)."""
+        volume = self._get_volume(volume_id)
+        data = self._validate(VolumeFileStatInputSLZ, request.query_params)
+
+        result = stat_volume_file_or_raise(volume, get_resident_daemon_client(), data)
+        return Response(VolumeFileStatOutputSLZ(result).data)
+
+    @swagger_auto_schema(
+        tags=["agent_sandbox"],
+        operation_id="sys_app_scoped_preview_agent_sandbox_volume_file",
+        query_serializer=VolumeFilePreviewInputSLZ(),
+        responses={status.HTTP_200_OK: ""},
+    )
+    def preview(self, request, code, volume_id):
+        """应用身份角色文本小段预览自身应用 Volume 内文件."""
+        volume = self._get_volume(volume_id)
+        data = self._validate(VolumeFilePreviewInputSLZ, request.query_params)
+
+        content, truncated = preview_volume_file_or_raise(volume, get_resident_daemon_client(), data)
+        return build_volume_file_preview_response(content, truncated)
+
+    @swagger_auto_schema(
+        tags=["agent_sandbox"],
+        operation_id="sys_app_scoped_get_agent_sandbox_volume_file_download_url",
+        query_serializer=VolumeFileDownloadURLInputSLZ(),
+        responses={status.HTTP_200_OK: VolumeFileDownloadURLOutputSLZ()},
+    )
+    def download_url(self, request, code, volume_id):
+        """应用身份角色归档并签发自身应用 Volume 内文件的下载/预览 URL."""
+        volume = self._get_volume(volume_id)
+        data = self._validate(VolumeFileDownloadURLInputSLZ, request.query_params)
+
+        result = build_volume_file_download_url_or_raise(volume, get_resident_daemon_client(), data)
+        return Response(VolumeFileDownloadURLOutputSLZ(result).data)
+
+    @swagger_auto_schema(
+        tags=["agent_sandbox"],
+        operation_id="sys_app_scoped_delete_agent_sandbox_volume_file",
+        query_serializer=VolumeFileDeleteInputSLZ(),
+        responses={status.HTTP_204_NO_CONTENT: ""},
+    )
+    def destroy(self, request, code, volume_id):
+        """应用身份角色删除自身应用 Volume 内单个文件(幂等)."""
+        volume = self._get_volume(volume_id)
+        data = self._validate(VolumeFileDeleteInputSLZ, request.query_params)
+
+        delete_volume_file_or_raise(volume, get_resident_daemon_client(), data)
         return Response(status=status.HTTP_204_NO_CONTENT)

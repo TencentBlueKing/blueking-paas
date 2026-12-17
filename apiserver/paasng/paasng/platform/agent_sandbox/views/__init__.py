@@ -34,6 +34,9 @@ from .sys_api import (
     AppScopedVolumeViewSet,
     SysAgentSandboxAPIPermissionViewSet,
     SysAgentSandboxViewSet,
+    SysAppScopedAgentSandboxViewSet,
+    SysAppScopedVolumeFileViewSet,
+    SysAppScopedVolumeViewSet,
 )
 
 __all__ = [
@@ -45,6 +48,9 @@ __all__ = [
     "AppScopedVolumeViewSet",
     "SysAgentSandboxAPIPermissionViewSet",
     "SysAgentSandboxViewSet",
+    "SysAppScopedAgentSandboxViewSet",
+    "SysAppScopedVolumeFileViewSet",
+    "SysAppScopedVolumeViewSet",
     "VolumeFileViewSet",
     "VolumeViewSet",
 ]

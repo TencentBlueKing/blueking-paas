@@ -26,6 +26,9 @@ from .views import (
     AppScopedVolumeViewSet,
     SysAgentSandboxAPIPermissionViewSet,
     SysAgentSandboxViewSet,
+    SysAppScopedAgentSandboxViewSet,
+    SysAppScopedVolumeFileViewSet,
+    SysAppScopedVolumeViewSet,
     VolumeFileViewSet,
     VolumeViewSet,
 )
@@ -152,6 +155,27 @@ urlpatterns += [
         "sys/api/agent_sandbox/applications/<slug:code>/sandboxes/",
         SysAgentSandboxViewSet.as_view({"get": "list"}),
         name="sys.api.agent_sandbox.sandboxes.list",
+    ),
+    # 应用身份应用态: 本应用 Volume 文件查询/预览/删除/签发下载地址
+    path(
+        "sys/api/agent_sandbox/applications/<slug:code>/volumes/<uuid:volume_id>/files",
+        SysAppScopedVolumeFileViewSet.as_view({"get": "list", "delete": "destroy"}),
+        name="sys.api.agent_sandbox.volume_files.list_delete",
+    ),
+    path(
+        "sys/api/agent_sandbox/applications/<slug:code>/volumes/<uuid:volume_id>/files/stat",
+        SysAppScopedVolumeFileViewSet.as_view({"get": "stat"}),
+        name="sys.api.agent_sandbox.volume_files.stat",
+    ),
+    path(
+        "sys/api/agent_sandbox/applications/<slug:code>/volumes/<uuid:volume_id>/files/preview",
+        SysAppScopedVolumeFileViewSet.as_view({"get": "preview"}),
+        name="sys.api.agent_sandbox.volume_files.preview",
+    ),
+    path(
+        "sys/api/agent_sandbox/applications/<slug:code>/volumes/<uuid:volume_id>/files/download_url",
+        SysAppScopedVolumeFileViewSet.as_view({"get": "download_url"}),
+        name="sys.api.agent_sandbox.volume_files.download_url",
     ),
     # 按 UUID 查询/删除 单个沙箱
     path(

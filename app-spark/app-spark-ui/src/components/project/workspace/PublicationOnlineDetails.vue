@@ -33,6 +33,16 @@
         <span class="publication-online__separator" aria-hidden="true">·</span>
         <span class="publication-online__published-at">{{ publishedText }}</span>
       </template>
+      <template v-if="showUnpublish">
+        <span class="publication-online__separator" aria-hidden="true">·</span>
+        <button
+          type="button"
+          class="publication-online__unpublish"
+          @click="$emit('unpublish')"
+        >
+          下架
+        </button>
+      </template>
     </p>
   </div>
 </template>
@@ -46,10 +56,15 @@ import type { PublicationOnlineVersion } from '@/http/types';
 const props = withDefaults(defineProps<{
   online: PublicationOnlineVersion;
   copied?: boolean;
+  showUnpublish?: boolean;
 }>(), {
   copied: false,
+  showUnpublish: false,
 });
-defineEmits<{ (e: 'copy'): void }>();
+defineEmits<{
+  (e: 'copy'): void;
+  (e: 'unpublish'): void;
+}>();
 
 const host = computed(() => props.online.url.replace(/^https?:\/\//, '').replace(/\/$/, ''));
 const publishedText = computed(() => {
@@ -173,5 +188,26 @@ const publishedText = computed(() => {
   font-family: var(--font-mono);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.publication-online__unpublish {
+  flex-shrink: 0;
+  padding: 0;
+  color: var(--accent);
+  font-size: 12px;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.publication-online__unpublish:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.publication-online__unpublish:focus-visible {
+  outline: 2px solid var(--accent-focus);
+  outline-offset: 2px;
 }
 </style>

@@ -1,8 +1,8 @@
 ### Description
 
-Platform system API: create an Agent sandbox for the application. The API returns only after the sandbox is ready to serve requests.
+App-identity API: create an Agent sandbox for the application. The API returns only after the sandbox is ready to serve requests.
 
-Only platform systems are allowed (the caller must be registered by the platform administrator with the NON_SYSTEM_APP_SCOPED_MAINTAINER role via the `create_authed_app_user` command). The caller must be authenticated as an application through the API Gateway (this is an app-identity role and does not hold for SysAPIClient private token authentication alone); the `app_code` in the path must equal the authenticated `bk_app_code`; a caller can only create sandboxes for its own application.
+Only the app-identity role (`NON_SYSTEM_APP_SCOPED_MAINTAINER`) is allowed (the caller must be registered by an administrator with this role via the `create_authed_app_user` command). The caller must be authenticated as an application through the API Gateway (this is an app-identity role and does not hold for SysAPIClient private token authentication alone); the `app_code` in the path must equal the authenticated `bk_app_code`; a caller can only create sandboxes for its own application.
 
 ### Path Parameters
 
@@ -16,15 +16,15 @@ Only platform systems are allowed (the caller must be registered by the platform
 | -------- | -------- | --- | -------- |
 | name | string | No | Sandbox name, unique within the application per tenant, auto-generated when omitted |
 | env_vars | object | No | Sandbox environment variables |
-| snapshot | string | No | Snapshot (image) used to initialize the sandbox, defaults to the platform image |
+| snapshot | string | No | Snapshot (image) used to initialize the sandbox, defaults to the default image |
 | snapshot_entrypoint | array | No | Entrypoint command for the custom image |
 | workspace | string | No | Sandbox workspace path |
 | ttl_seconds | integer | No | Fixed TTL lifetime in seconds, mutually exclusive with idle_timeout_seconds |
 | idle_timeout_seconds | integer | No | Idle recycle timeout in seconds, mutually exclusive with ttl_seconds |
 | volume_mounts | array | No | Shared volume mounts, items: {volume_id, mount_path, read_only} |
 | workload_type | string | No | Workload type: default (plain Pod) / sandbox_instance |
-| cpu | number | No | CPU limit (cores), must not exceed the application's sandbox quota, defaults to the platform default |
-| memory | number | No | Memory limit (GB), must not exceed the application's sandbox quota, defaults to the platform default |
+| cpu | number | No | CPU limit (cores), must not exceed the application's sandbox quota, defaults to the default value |
+| memory | number | No | Memory limit (GB), must not exceed the application's sandbox quota, defaults to the default value |
 
 ### Request Example
 
@@ -68,7 +68,7 @@ Status: Created
 | cpu | string | CPU limit (cores) |
 | memory | string | Memory limit (GB) |
 | workload_type | string | Workload type: default (plain Pod) / sandbox_instance |
-| status | string | Lifecycle status recorded by the platform: pending, running, stopped, deleted, err_creating, err_deleting |
+| status | string | Lifecycle status: pending, running, stopped, deleted, err_creating, err_deleting |
 | created | string | Creation time |
 | expired_at | string | Expiration time (expected deletion time), postponed with the last active time in idle recycle mode |
 | last_active_at | string | Last active time |
@@ -78,7 +78,7 @@ Status: Created
 
 | Error Code | HTTP Status | Description |
 | ------ | ------ | ------ |
-| SYSAPI_CLIENT_PERM_DENIED | 403 | The caller is not registered as an own-app manager role, was not authenticated as an application through the API Gateway, the authenticated client does not match the gateway application binding, or the caller does not match the path app_code |
+| SYSAPI_CLIENT_PERM_DENIED | 403 | The caller is not registered with the NON_SYSTEM_APP_SCOPED_MAINTAINER role, was not authenticated as an application through the API Gateway, the authenticated client does not match the gateway application binding, or the caller does not match the path app_code |
 | AGENT_SANDBOX_ALREADY_EXISTS | 409 | A sandbox with the same name already exists |
 | AGENT_SANDBOX_CREATE_FAILED | 400 | Failed to create the sandbox, data.logs contains the failure logs |
 | AGENT_SANDBOX_ACTIVE_COUNT_LIMIT_EXCEEDED | 400 | The application has reached its active sandbox limit |

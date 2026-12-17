@@ -223,8 +223,8 @@ class TestSysDestroyAgentSandbox:
         assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"
 
 
-class TestSysPlatformCreateAgentSandbox:
-    """平台级应用态创建沙箱接口测试 (仅 NON_SYSTEM_APP_SCOPED_MAINTAINER 可调用, 且只能为自己创建)"""
+class TestSysAppScopedCreateAgentSandbox:
+    """应用身份角色创建沙箱接口测试 (仅 NON_SYSTEM_APP_SCOPED_MAINTAINER 可调用, 且只能为自身应用创建)"""
 
     def _create(self, client, app: Application, data: dict | None = None, *, caller_app_code: str | None = None):
         """请求创建接口并 mock 底层创建, 返回响应与 create_sandbox 的 mock.

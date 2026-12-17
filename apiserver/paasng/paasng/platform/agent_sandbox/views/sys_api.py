@@ -126,13 +126,13 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
 
     @swagger_auto_schema(
         tags=["agent_sandbox"],
-        operation_id="sys_platform_create_agent_sandbox",
+        operation_id="sys_app_scoped_create_agent_sandbox",
         request_body=SandboxCreateInputSLZ(),
         responses={status.HTTP_201_CREATED: SandboxCreateOutputSLZ()},
     )
     @record_sandbox_request(SandboxOperation.CREATE)
     def create(self, request, code):
-        """平台级应用态创建一个 Agent Sandbox, 接口在沙箱就绪后才返回."""
+        """应用身份角色 (NON_SYSTEM_APP_SCOPED_MAINTAINER) 创建一个 Agent Sandbox, 接口在沙箱就绪后才返回."""
         application = self.get_managed_application_via_path()
         slz = SandboxCreateInputSLZ(data=request.data)
         slz.is_valid(raise_exception=True)

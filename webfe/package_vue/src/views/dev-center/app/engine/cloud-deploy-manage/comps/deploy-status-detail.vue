@@ -65,7 +65,7 @@
         <deploy-ai-button
           v-if="canDiagnoseDeployment"
           slot="before-actions"
-          @click="openAiAdvisor()"
+          @click="$refs.deployAiAdvisor.open()"
         />
         <template
           slot="actions"
@@ -126,7 +126,6 @@
             disabled
           />
         </div>
-        <!-- 仅失败部署逐行展示「问小鲸」 -->
         <deploy-log
           v-if="isWatchDeploying || isDeploySuccess || isDeployFail || isDeployInterrupted || isDeployInterrupting"
           ref="deployLogRef"
@@ -138,7 +137,6 @@
           :process-loading="processLoading"
           :environment="environment"
           :interactive="canDiagnoseDeployment"
-          @diagnose="openAiAdvisor"
         />
       </div>
     </div>
@@ -154,7 +152,7 @@
       :has-logs="hasDeployLogs"
       @open="$emit('advisor-visibility-change', true)"
       @close="$emit('advisor-visibility-change', false)"
-      @locate="$refs.deployLogRef.locate($event)"
+      @locate="$refs.deployLogRef.locate()"
     />
 
     <bk-dialog
@@ -410,10 +408,6 @@ export default {
     this.serverLogEvent && this.serverLogEvent.close();
   },
   methods: {
-    openAiAdvisor(line) {
-      this.$refs.deployAiAdvisor.open(line);
-    },
-
     init() {
       this.getPreDeployDetail();
       // this.getModuleProcessList();

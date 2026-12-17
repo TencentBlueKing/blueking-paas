@@ -26,20 +26,13 @@
       src="@static/images/deploy-ai-avatar.png"
       alt=""
     >
-    {{ label || $t('AI 诊断') }}
+    {{ $t('AI 诊断') }}
   </button>
 </template>
 
 <script>
 export default {
   name: 'DeployAiButton',
-  props: {
-    // 默认文案为「AI 诊断」，报错行入口传入「问小鲸」
-    label: {
-      type: String,
-      default: '',
-    },
-  },
 };
 </script>
 

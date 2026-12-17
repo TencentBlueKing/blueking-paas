@@ -18,10 +18,8 @@
           v-if="interactive"
           ref="logDisplay"
           :ansi-content="ansiContent"
-          line-prefix="release"
           class="stage-log-display"
           interactive
-          @diagnose="$emit('diagnose', $event)"
         />
         <template v-else>
           <pre
@@ -131,8 +129,8 @@ export default {
     },
   },
   methods: {
-    locate(lineId) {
-      return this.$refs.logDisplay?.locate(lineId);
+    locate() {
+      return this.$refs.logDisplay?.locate();
     },
     handleProcessData(payload) {
       if (!payload || payload.length < 1) {

@@ -61,8 +61,8 @@
         :error-toast="false"
         :execution-tab-visible="false"
         always-create-new-session
-        @send-message="handleSend"
-        @receive-end="handleReceiveEnd"
+        @send-message="isSending = true"
+        @receive-end="finishRequest"
         @stop="finishRequest"
         @error="handleError"
         @agent-action="handleAgentAction"
@@ -106,10 +106,6 @@ export default {
       messageTools: [],
       isStartingDiagnosis: false, // 正在准备并发送本次诊断
       isSending: false, // SDK 已开始生成，尚未结束或停止
-      diagnosisLine: null, // 本次自动发送对应的报错行，整次诊断时为空
-      draftLine: null, // 生成过程中点击「问小鲸」时暂存，供稍后手动发送
-      sentLineId: null, // 当前提问对应的日志行，用于结果定位
-      lineIdsByMessage: {}, // 回复消息 ID 到日志行 ID，供定位使用
     };
   },
   computed: {
@@ -119,31 +115,20 @@ export default {
     },
   },
   methods: {
-    /**
-     * 打开顾问并发送诊断。line 为空时诊断整次部署。
-     * 生成中再次发起整次诊断只提示等待；此时点击报错行则保留引用。
-     */
-    async open(line = null) {
+    async open() {
       if (!this.visible) {
         this.visible = true;
         this.$emit('open');
       }
       if (this.isStartingDiagnosis || this.isSending) {
-        if (line) {
-          this.draftLine = line;
-          this.$refs.chat?.setCiteText(line.text);
-        }
         this.$paasMessage({
           theme: 'warning',
-          message: line
-            ? this.$t('正在处理上一条诊断请求，已将该报错行添加到输入框引用，可稍后发送')
-            : this.$t('当前正在生成诊断结果，请等待完成或先停止当前任务'),
+          message: this.$t('当前正在生成诊断结果，请等待完成或先停止当前任务'),
         });
         return;
       }
 
       this.isStartingDiagnosis = true;
-      this.diagnosisLine = line;
       let chat;
 
       try {
@@ -167,10 +152,7 @@ export default {
         await chat.whenReady();
         if (!this.visible || !this.hasLogs) return; // 空日志只展示提示，不自动发送
 
-        chat.setCiteText(line ? line.text : '');
-        const question = line
-          ? this.$t('请分析这条报错日志的原因，并给出具体的修复步骤。')
-          : this.$t('请结合本次部署日志和阶段状态，诊断部署失败根因并给出修复方案。');
+        const question = this.$t('请结合本次部署日志和阶段状态，诊断部署失败根因并给出修复方案。');
         const deployment = `app_code: ${this.appCode}, module_name: ${this.moduleId}, deployment_id: ${this.deploymentId}`;
         await chat.sendMessage(`${deployment}  ${question}`);
       } catch (error) {
@@ -178,51 +160,22 @@ export default {
         if (!chat) this.handleError(error);
       } finally {
         this.isStartingDiagnosis = false;
-        this.diagnosisLine = null;
       }
     },
     close() {
       this.visible = false;
       this.$emit('close');
     },
-    /**
-     * 在 SDK 发送消息时记下日志行，供诊断结果定位。
-     * 本次诊断尚未发出时，把生成中暂存的引用写回输入框。
-     */
-    handleSend() {
-      this.isSending = true;
-      const line = this.isStartingDiagnosis ? this.diagnosisLine : this.draftLine;
-      this.sentLineId = line ? line.id : null;
-      if (this.isStartingDiagnosis && this.draftLine) {
-        this.$refs.chat.setCiteText(this.draftLine.text);
-      } else {
-        this.draftLine = null;
-      }
-    },
-    handleReceiveEnd() {
-      // 本轮用户消息之后的回复，对应同一次诊断的日志行
-      const messages = this.$refs.chat.getChatHelper().message.list.value;
-      for (let index = messages.length - 1; index >= 0 && messages[index].role !== 'user'; index--) {
-        const message = messages[index];
-        if (message.messageId) {
-          this.lineIdsByMessage[message.messageId] = this.sentLineId;
-        }
-      }
-      this.finishRequest();
-    },
     finishRequest() {
       this.isSending = false;
-      this.sentLineId = null;
     },
     handleError(error) {
       this.finishRequest();
       this.catchErrorHandler(error);
     },
-    handleAgentAction(tool, messages) {
-      // 没有关联到具体报错行时，由日志组件定位到第一条报错
+    handleAgentAction(tool) {
       if (tool.id === LOCATE_LOG_TOOL) {
-        const message = messages.find(message => message.messageId in this.lineIdsByMessage);
-        this.$emit('locate', message ? this.lineIdsByMessage[message.messageId] : null);
+        this.$emit('locate');
       }
     },
   },

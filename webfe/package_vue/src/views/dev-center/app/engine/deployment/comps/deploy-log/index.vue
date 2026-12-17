@@ -6,8 +6,6 @@
       :title="$t('准备阶段')"
       :data="readyList"
       :interactive="interactive"
-      line-prefix="preparation"
-      @diagnose="$emit('diagnose', $event)"
     />
     <stage-item
       v-if="isShowBuild"
@@ -16,9 +14,7 @@
       can-full-screen
       :data="buildList"
       :interactive="interactive"
-      line-prefix="build"
       style="margin-top: 8px;"
-      @diagnose="$emit('diagnose', $event)"
     />
     <deploy-stage-item
       v-if="isShowRelease"
@@ -105,9 +101,9 @@ export default {
         this.$refs.buildStageRef?.handleScrollToBottom();
       });
     },
-    locate(lineId) {
+    locate() {
       const { readyStageRef, buildStageRef } = this.$refs;
-      return [readyStageRef, buildStageRef].some(stage => stage?.locate(lineId));
+      return [readyStageRef, buildStageRef].some(stage => stage?.locate());
     },
     handleScrollToLocation(type) {
       const $dom = document.querySelector('.paas-deploy-log-wrapper');

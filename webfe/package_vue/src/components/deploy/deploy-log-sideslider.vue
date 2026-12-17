@@ -54,7 +54,7 @@
           <deploy-ai-button
             v-if="canDiagnoseDeployment"
             slot="before-actions"
-            @click="openAiAdvisor()"
+            @click="$refs.deployAiAdvisor.open()"
           />
         </deploy-status-bar>
         <div class="deploy-log-content">
@@ -93,13 +93,11 @@
               type="warning"
               :title="$t('仅展示准备阶段、构建阶段日志')"
             />
-            <!-- 有可分析日志时才逐行展示「问小鲸」 -->
             <log-display
               ref="logDisplay"
               :content="curDeployLog"
               :ansi-content="rawDeployLog || ''"
               :interactive="canDiagnoseDeployment && hasDeployLogs"
-              @diagnose="openAiAdvisor"
             />
           </div>
         </div>
@@ -116,7 +114,7 @@
         :has-logs="hasDeployLogs"
         @open="isAiAdvisorOpen = true"
         @close="isAiAdvisorOpen = false"
-        @locate="$refs.logDisplay.locate($event)"
+        @locate="$refs.logDisplay.locate()"
       />
     </div>
   </bk-sideslider>
@@ -413,10 +411,6 @@ export default {
 
     handleBack() {
       this.historySideslider.isShow = false;
-    },
-
-    openAiAdvisor(line) {
-      this.$refs.deployAiAdvisor.open(line);
     },
 
     handleSidesliderHidden() {

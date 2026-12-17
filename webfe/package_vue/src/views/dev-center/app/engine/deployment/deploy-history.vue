@@ -212,7 +212,7 @@
                 <deploy-ai-button
                   v-if="canDiagnose"
                   :disabled="logLoadFailed"
-                  @click="openDeployDiagnosis()"
+                  @click="openDeployDiagnosis"
                 />
               </section>
             </div>
@@ -222,14 +222,12 @@
               type="warning"
               :title="$t('仅展示准备阶段、构建阶段日志')"
             />
-            <!-- 失败部署才逐行展示「问小鲸」，其它记录保持原日志 -->
             <log-display
               v-if="canDiagnose"
               ref="deployLog"
               :content="curDeployLog"
               :ansi-content="rawDeployLog"
               interactive
-              @diagnose="openDeployDiagnosis"
             />
             <pre
               v-else
@@ -588,12 +586,12 @@ export default {
       this.showAiAdvisor = false;
     },
 
-    openDeployDiagnosis(line) {
-      this.$refs.deployAiAdvisor?.open(line);
+    openDeployDiagnosis() {
+      this.$refs.deployAiAdvisor?.open();
     },
 
-    locateLogLine(id) {
-      this.$refs.deployLog?.locate(id);
+    locateLogLine() {
+      this.$refs.deployLog?.locate();
     },
 
     async getDeployTimeline(params) {

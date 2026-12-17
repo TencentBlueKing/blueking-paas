@@ -128,7 +128,7 @@
               <deploy-ai-button
                 v-if="canDiagnoseDeployment"
                 class="vm mr8"
-                @click="openAiAdvisor()"
+                @click="$refs.deployAiAdvisor.open()"
               />
               <bk-button
                 theme="danger"
@@ -632,7 +632,6 @@
         :process-loading="processLoading"
         :environment="environment"
         :interactive="canDiagnoseDeployment"
-        @diagnose="openAiAdvisor"
       />
       <div
         v-else-if="curTimeline"
@@ -769,7 +768,7 @@
         :environment="environment"
         :deployment-id="deploymentId"
         :has-logs="hasDeployLogs"
-        @locate="$refs.deployLogRef.locate($event)"
+        @locate="$refs.deployLogRef.locate()"
       />
     </div>
 
@@ -2155,10 +2154,6 @@ export default {
           true,
         );
       }
-    },
-
-    openAiAdvisor(line) {
-      this.$refs.deployAiAdvisor.open(line);
     },
 
     /**

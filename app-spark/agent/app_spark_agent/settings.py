@@ -291,6 +291,27 @@ COMPACTION_KEEP_TOOL_RESULT_PAIRS = env.int("COMPACTION_KEEP_TOOL_RESULT_PAIRS",
 ATTACHMENT_IMAGE_TURNS = env.int("ATTACHMENT_IMAGE_TURNS", 2, validate=Range(min=0))
 
 # -----------------------------------------------------------------------
+# 单轮运行限制与死循环防护
+# -----------------------------------------------------------------------
+
+# 单次 POST /runs 内允许向模型发起的最大请求次数（含工具调用循环、重试与摘要压缩调用）。
+# pydantic-ai 默认的 request_limit 只有 50，编码任务单轮很容易触顶；缺省放宽到 500 兼顾长任务与
+# 跑飞兜底。设为 0 关闭上限（对应 UsageLimits(request_limit=None)）。
+RUN_MAX_REQUESTS = env.int("RUN_MAX_REQUESTS", 500, validate=Range(min=0))
+
+# 达到单轮请求上限的该比例时开始向模型注入收尾提醒（500 轮时第 450 轮开始提醒，留 50 轮收尾，
+# 避免 WarnNearLimits 默认 0.7 在第 350 轮就过早催模型结束）。
+RUN_LIMIT_WARNING_THRESHOLD = 0.9
+
+# 剩余请求次数不超过该值时，提醒升级为 CRITICAL。
+RUN_LIMIT_CRITICAL_REMAINING = 10
+
+# DetectLoops 的滑动窗口和重复调用阈值：比 harness 默认的 10/5 略宽松，避免编码任务在排查 bug 时
+# 反复执行同一条测试命令或 read_app_log 被频繁误提醒；action 保持 nudge 只提醒不强杀。
+LOOP_DETECT_WINDOW = 16
+LOOP_DETECT_REPEATED_CALL_THRESHOLD = 8
+
+# -----------------------------------------------------------------------
 # 状态回写（复制到控制面）
 # -----------------------------------------------------------------------
 
@@ -457,6 +478,11 @@ def is_model_ready() -> bool:
 def is_git_configured() -> bool:
     """是否给了远端仓库地址和凭据。为假时 workspace 只存在于本地磁盘。"""
     return bool(GIT_REMOTE_URL and GIT_TOKEN)
+
+
+def run_request_limit() -> int | None:
+    """Return the per-run model request limit, or None when the limit is disabled."""
+    return RUN_MAX_REQUESTS or None
 
 
 def _tokens_match(expected: str, actual: str) -> bool:

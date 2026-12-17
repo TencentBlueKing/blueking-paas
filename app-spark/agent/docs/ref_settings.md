@@ -172,6 +172,14 @@ DeepSeek V4 Flash 的上下文窗口是 1,000,000 token，但输入和生成共�
 
 清空工具结果时，最近多少组「工具调用 / 工具结果」保持完整。刚发生的工具结果往往正是模型下一步要用的，清掉它们省下的 token 换不回这个代价。
 
+## 单轮运行限制与死循环防护
+
+### `APP_SPARK_AGENT_RUN_MAX_REQUESTS`
+
+缺省 `500`，`>= 0`。
+
+单次 `POST /runs` 允许向模型发起的最大请求次数（包含工具调用循环、重试与摘要压缩调用）。pydantic-ai 缺省的 `request_limit` 只有 `50`，编码任务单轮很容易触顶；缺省放宽到 `500` 并配合 `WarnNearLimits` 在接近上限（`RUN_LIMIT_WARNING_THRESHOLD = 0.9`）时提前提醒模型收尾。设为 `0` 关闭请求次数上限（同时关闭 `WarnNearLimits`）。
+
 ## 状态回写（复制到控制面）
 
 ### `APP_SPARK_AGENT_CONTROL_PLANE_URL`
@@ -332,6 +340,14 @@ uvicorn 掐连接的秒数（`timeout_graceful_shutdown`），计入关停预算
 ### `APP_LOG_MAX_BYTES`
 
 `read_app_log` 单次返回正文的字节上限，`8192`。按需求锁定，不是部署旋钮。
+
+### `RUN_LIMIT_WARNING_THRESHOLD` / `RUN_LIMIT_CRITICAL_REMAINING`
+
+`WarnNearLimits` 的提醒阈值：`0.9` 与 `10`。单轮请求达到上限的 90% 时注入 `URGENT` 收尾提醒，剩余不超过 10 次时升为 `CRITICAL`。
+
+### `LOOP_DETECT_WINDOW` / `LOOP_DETECT_REPEATED_CALL_THRESHOLD`
+
+`DetectLoops` 的滑动窗口与重复调用阈值：`16` 与 `8`，动作固定为 `nudge`（仅提醒模型换思路，不抛错中断运行）。
 
 ### `INSTRUCTIONS`
 

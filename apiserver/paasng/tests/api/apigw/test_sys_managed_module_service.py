@@ -37,7 +37,7 @@ pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
 
 
 def _url(app_code: str, module_name: str, service_name: str) -> str:
-    return f"/sys/api/bkapps/applications/{app_code}/modules/{module_name}/services/{service_name}/"
+    return f"/sys/api/bkapps/applications/{app_code}/modules/{module_name}/service_bindings/{service_name}/"
 
 
 @pytest.fixture()
@@ -112,6 +112,19 @@ class TestBindManagedModuleService:
 
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
         assert resp.json()["code"] == "CANNOT_BIND_SERVICE"
+
+    def test_uuid_shaped_service_name_reaches_bind(self, sys_app_spark_api_client, app_spark_app, bk_module: Module):
+        """服务名即使是 UUID 形态，也走 /service_bindings/，不会撞上 AIDEV 的 /services/{service_id}/。"""
+        uuid_shaped_name = "deadbeefdeadbeefdeadbeefdeadbeefdead"
+        service = G(Service, name=uuid_shaped_name, category=G(ServiceCategory), logo_b64="dummy")
+        G(Plan, name="plan-1", service=service)
+        svc = mixed_service_mgr.get(service.uuid)
+        SvcBindingPolicyManager(svc, app_spark_app.tenant_id).set_uniform(plans=[svc.get_plans()[0].uuid])
+
+        resp = sys_app_spark_api_client.post(_url(app_spark_app.code, bk_module.name, uuid_shaped_name))
+
+        assert resp.status_code == status.HTTP_200_OK
+        assert mixed_service_mgr.module_is_bound_with(svc, bk_module)
 
     @pytest.mark.parametrize(
         "error",

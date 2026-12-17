@@ -231,7 +231,7 @@ class BkPaaSClient:
 
         :param service_name: 增强服务在开发者中心注册的名字，如 mysql。
         """
-        response = await self._client.post(f"{self._build_module_path(code, module)}/services/{service_name}/")
+        response = await self._client.post(f"{self._build_module_path(code, module)}/service_bindings/{service_name}/")
         # 成功时没有响应体，不能按 JSON 读。
         if not response.is_success:
             raise _build_api_error(response)

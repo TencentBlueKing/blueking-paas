@@ -23,7 +23,7 @@ None.
 ### Request Example
 
 ```
-curl -X POST -H 'x-bkapi-authorization: {"bk_app_code": "bk-app-spark", "bk_app_secret": "***"}' --insecure https://bkapi.example.com/api/bkpaas3/prod/system/bkapps/applications/spark-demo/modules/default/services/mysql/
+curl -X POST -H 'x-bkapi-authorization: {"bk_app_code": "bk-app-spark", "bk_app_secret": "***"}' --insecure https://bkapi.example.com/api/bkpaas3/prod/system/bkapps/applications/spark-demo/modules/default/service_bindings/mysql/
 ```
 
 ### Response Example

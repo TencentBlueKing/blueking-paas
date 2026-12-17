@@ -223,7 +223,7 @@ async def test_binding_a_service_posts_to_the_module_and_accepts_an_empty_body()
 
     assert (requests[0].method, requests[0].url.path) == (
         "POST",
-        "/api/bkpaas3/prod/system/bkapps/applications/demo/modules/default/services/mysql/",
+        "/api/bkpaas3/prod/system/bkapps/applications/demo/modules/default/service_bindings/mysql/",
     )
 
 

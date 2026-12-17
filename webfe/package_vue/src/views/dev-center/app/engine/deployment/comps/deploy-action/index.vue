@@ -125,6 +125,11 @@
               </template>
             </p>
             <section class="action-wrapper">
+              <deploy-ai-button
+                v-if="canDiagnoseDeployment"
+                class="vm mr8"
+                @click="openAiAdvisor()"
+              />
               <bk-button
                 theme="danger"
                 ext-cls="paas-deploy-failed-btn"
@@ -626,6 +631,8 @@
         :state-process="appearDeployState"
         :process-loading="processLoading"
         :environment="environment"
+        :interactive="canDiagnoseDeployment"
+        @diagnose="openAiAdvisor"
       />
       <div
         v-else-if="curTimeline"
@@ -753,6 +760,17 @@
           </ul>
         </div>
       </div>
+      <deploy-ai-advisor
+        v-if="canDiagnoseDeployment"
+        :key="deploymentId"
+        ref="deployAiAdvisor"
+        :app-code="appCode"
+        :module-id="curModuleId"
+        :environment="environment"
+        :deployment-id="deploymentId"
+        :has-logs="hasDeployLogs"
+        @locate="$refs.deployLogRef.locate($event)"
+      />
     </div>
 
     <bk-dialog
@@ -1139,6 +1157,7 @@ import deployLog from '../deploy-log';
 import { bus } from '@/common/bus';
 import { fileDownload } from '@/common/utils';
 import { deployAiAgentUrl } from '@/common/deploy-ai';
+import DeployAiAdvisor from '@/components/deploy/deploy-ai-advisor.vue';
 import DeployAiButton from '@/components/deploy/deploy-ai-button.vue';
 
 export default {
@@ -1146,6 +1165,7 @@ export default {
   components: {
     deployTimeline,
     deployLog,
+    DeployAiAdvisor,
     DeployAiButton,
   },
   mixins: [appBaseMixin],
@@ -1347,6 +1367,12 @@ export default {
     },
     envName() {
       return this.environment === 'stag' ? this.$t('预发布环境') : this.$t('生产环境');
+    },
+    canDiagnoseDeployment() {
+      return !!deployAiAgentUrl && !!this.deploymentId && this.isDeployFail;
+    },
+    hasDeployLogs() {
+      return [this.readyLogs, this.streamLogs].some(logs => logs.some(log => log.line.trim()));
     },
     // 只在预发布页、最近一次部署失败且已配置 Agent 时展示
     showDeployAi() {
@@ -1986,7 +2012,7 @@ export default {
 
       clearInterval(this.watchTimer);
       if (this.serverLogEvent === null || this.serverLogEvent.readyState === this.eventSourceState.CLOSED) {
-        this.serverLogEvent = new EventSource(`${BACKEND_URL}/streams/${deployId}`, {
+        this.serverLogEvent = new EventSource(`${BACKEND_URL}/streams/${deployId}?include_ansi_codes=true`, {
           withCredentials: true,
         });
         this.serverLogEvent.onmessage = (event) => {
@@ -1997,14 +2023,15 @@ export default {
             // streamLogItems = []
           }
           const item = JSON.parse(event.data);
+          const log = { line: item.line, html: this.ansiUp.ansi_to_html(item.line) };
           if (this.isDeployReady) {
             this.appearDeployState.push('preparation');
             this.$nextTick(() => {
               this.$refs.deployTimelineRef && this.$refs.deployTimelineRef.editNodeStatus('preparation', 'pending', '');
             });
-            this.readyLogs.push(this.ansiUp.ansi_to_html(item.line));
+            this.readyLogs.push(log);
           } else {
-            this.streamLogs.push(this.ansiUp.ansi_to_html(item.line));
+            this.streamLogs.push(log);
           }
         };
 
@@ -2128,6 +2155,10 @@ export default {
           true,
         );
       }
+    },
+
+    openAiAdvisor(line) {
+      this.$refs.deployAiAdvisor.open(line);
     },
 
     /**
@@ -3372,6 +3403,18 @@ export default {
 </script>
 
 <style lang="scss" scoped>
+.deploy-view {
+  .paas-deploy-log-wrapper {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .deploy-ai-advisor {
+    // 由日志区决定高度，长对话在顾问内部滚动。
+    contain: size;
+  }
+}
+
 .dropdown-trigger-btn-branch {
   display: flex;
   align-items: center;

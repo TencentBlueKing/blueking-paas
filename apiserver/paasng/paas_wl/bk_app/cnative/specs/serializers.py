@@ -147,8 +147,16 @@ class UpsertMountSLZ(serializers.Serializer):
         if mount_id := self.context.get("mount_id", None):
             filtered_mounts = filtered_mounts.exclude(id=mount_id)
 
-        if filtered_mounts.exists():
-            raise serializers.ValidationError(_("该环境 (包括 [所有环境]) 中已存在同名挂载卷"))
+        conflict_envs = set(filtered_mounts.values_list("environment_name", flat=True))
+        if conflict_envs:
+            # 全局挂载会与所有环境冲突, 此时优先提示所有环境
+            conflict_env = (
+                MountEnvName.GLOBAL.value if MountEnvName.GLOBAL.value in conflict_envs else environment_name
+            )
+            env_label = MountEnvName.get_choice_label(conflict_env)
+            raise serializers.ValidationError(
+                _("[{env_label}]已经存在名为 {name} 的挂载卷").format(env_label=env_label, name=name)
+            )
 
         # 根据 source_type 验证 source_config_data
         source_type = attrs["source_type"]

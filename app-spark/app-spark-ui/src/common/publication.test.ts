@@ -1,12 +1,37 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import type { PublicationResponse } from '../http/types.ts';
+import type {
+  PublicationFailure,
+  PublicationOnlineVersion,
+  PublicationResponse,
+  PublicationTask,
+} from '../http/types.ts';
 import {
+  createInterruptIntent,
   createLatestPublishRequest,
+  getBackgroundFinishNotice,
+  getFailureBarLabel,
+  getFailureViewCopy,
+  getInterruptConfirmText,
   getPublicationLinks,
+  getPublicationTriggerLabel,
   hasNewPublicationVersion,
+  resolvePublicationView,
+  resolveTaskSettlement,
 } from './publication.ts';
+
+const onlineV1: PublicationOnlineVersion = {
+  version_id: 'app-spark/checkpoint/run-1',
+  url: 'https://spark-demo.example.com/',
+  published_at: '2026-12-15T03:13:40.756Z',
+};
+
+const onlineV2: PublicationOnlineVersion = {
+  version_id: 'app-spark/checkpoint/run-2',
+  url: 'https://spark-demo.example.com/',
+  published_at: '2026-12-15T03:30:00.000Z',
+};
 
 const state = (patch: Partial<PublicationResponse> = {}): PublicationResponse => ({
   online: null,
@@ -20,6 +45,34 @@ const state = (patch: Partial<PublicationResponse> = {}): PublicationResponse =>
   ...patch,
 });
 
+const publishTask = (patch: Partial<PublicationTask> = {}): PublicationTask => ({
+  kind: 'publish',
+  version_id: 'app-spark/checkpoint/run-2',
+  is_update: false,
+  stage: 'deploying',
+  started_at: '2026-12-15T03:26:44.000Z',
+  ...patch,
+});
+
+const unpublishTask = (patch: Partial<PublicationTask> = {}): PublicationTask => ({
+  kind: 'unpublish',
+  version_id: onlineV1.version_id,
+  is_update: true,
+  stage: 'archiving',
+  started_at: '2026-12-15T03:40:00.000Z',
+  ...patch,
+});
+
+const failure = (patch: Partial<PublicationFailure> = {}): PublicationFailure => ({
+  kind: 'publish',
+  version_id: 'app-spark/checkpoint/run-2',
+  is_update: false,
+  error: 'Deployment failed',
+  failed_at: '2026-12-15T03:20:00.000Z',
+  detail_url: 'https://example.com/deployments/1',
+  ...patch,
+});
+
 test('first publish sends only the trimmed application name', () => {
   assert.deepEqual(
     createLatestPublishRequest(state(), '  SparkDemo  '),
@@ -27,22 +80,17 @@ test('first publish sends only the trimmed application name', () => {
   );
 });
 
-test('an existing application ignores app_name and never sends version_id', () => {
-  const request = createLatestPublishRequest(state({ app_code: 'spark-demo' }), 'AnotherName');
+test('an existing application or republished project ignores app_name and never sends version_id', () => {
+  const request = createLatestPublishRequest(state({ online: null, app_code: 'spark-demo' }), 'AnotherName');
   assert.deepEqual(request, {});
   assert.equal('version_id' in request, false);
 });
 
 test('update is available only when workspace latest differs from online', () => {
-  const online = {
-    version_id: 'app-spark/checkpoint/run-1',
-    url: 'https://spark-demo.example.com/',
-    published_at: null,
-  };
-  assert.equal(hasNewPublicationVersion(state({ online })), true);
+  assert.equal(hasNewPublicationVersion(state({ online: onlineV1 })), true);
   assert.equal(hasNewPublicationVersion(state({
-    online,
-    latest_version_id: online.version_id,
+    online: onlineV1,
+    latest_version_id: onlineV1.version_id,
   })), false);
   assert.equal(hasNewPublicationVersion(state({ online: null })), false);
 });
@@ -59,4 +107,229 @@ test('publication links support both current and deployed response field names',
     dev_center_links: undefined,
     bkpaas_links: links,
   })), links);
+});
+
+test('trigger label distinguishes publishing, unpublishing, online and idle states', () => {
+  assert.equal(getPublicationTriggerLabel(null), '发布');
+  assert.equal(getPublicationTriggerLabel(state()), '发布');
+  assert.equal(getPublicationTriggerLabel(state({ online: onlineV1 })), '已发布');
+  assert.equal(getPublicationTriggerLabel(state({ task: publishTask() })), '发布中…');
+  assert.equal(getPublicationTriggerLabel(state({ online: onlineV1, task: unpublishTask() })), '下架中…');
+});
+
+test('resolvePublicationView checks task.kind and unseen_result.kind before online', () => {
+  const baseOpts = { loading: false, loadError: '', manualPage: null } as const;
+
+  assert.equal(
+    resolvePublicationView(state({ online: onlineV1, task: unpublishTask() }), baseOpts),
+    'unpublishing',
+  );
+  assert.equal(
+    resolvePublicationView(state({ online: onlineV1, task: publishTask({ is_update: true }) }), baseOpts),
+    'publishing',
+  );
+  // 下架成功后 online 为 null，但必须先展示一次性下架成功页，不能跳过结果页直接回表单。
+  assert.equal(
+    resolvePublicationView(state({
+      online: null,
+      app_code: 'p-1',
+      unseen_result: { kind: 'unpublish', status: 'successful' },
+    }), baseOpts),
+    'unpublished',
+  );
+  // 点击「重新发布」后手动切回表单页。
+  assert.equal(
+    resolvePublicationView(state({
+      online: null,
+      app_code: 'p-1',
+      unseen_result: { kind: 'unpublish', status: 'successful' },
+    }), { loading: false, loadError: '', manualPage: 'form' }),
+    'form',
+  );
+  // 下架失败保留 online 与 last_failure，先展示失败结果页。
+  assert.equal(
+    resolvePublicationView(state({
+      online: onlineV1,
+      last_failure: failure({ kind: 'unpublish', is_update: true }),
+      unseen_result: { kind: 'unpublish', status: 'failed' },
+    }), baseOpts),
+    'failed',
+  );
+  // 已读后回到已发布页，点击提示条「查看」进入 failure-detail。
+  assert.equal(
+    resolvePublicationView(state({
+      online: onlineV1,
+      last_failure: failure({ kind: 'unpublish', is_update: true }),
+    }), { loading: false, loadError: '', manualPage: 'failure' }),
+    'failure-detail',
+  );
+});
+
+test('failure labels and view copy check kind before is_update', () => {
+  const unpublishFailure = failure({ kind: 'unpublish', is_update: true });
+  assert.equal(getFailureBarLabel(unpublishFailure), '最近一次下架');
+  assert.deepEqual(getFailureViewCopy(unpublishFailure, true), {
+    title: '下架失败',
+    note: '项目仍在线上，其他人可以继续访问',
+  });
+
+  const updateFailure = failure({ kind: 'publish', is_update: true });
+  assert.equal(getFailureBarLabel(updateFailure), '最近一次更新版本');
+  assert.deepEqual(getFailureViewCopy(updateFailure, true), {
+    title: '更新版本失败',
+    note: '线上旧版本仍可正常访问',
+  });
+
+  const firstFailure = failure({ kind: 'publish', is_update: false });
+  assert.equal(getFailureBarLabel(firstFailure), '上次发布');
+  assert.deepEqual(getFailureViewCopy(firstFailure, false), {
+    title: '发布失败',
+    note: '',
+  });
+});
+
+test('interrupt confirmation copy uses current online version on update', () => {
+  assert.equal(
+    getInterruptConfirmText(publishTask({ is_update: false }), null),
+    '确认中断本次发布？',
+  );
+  assert.equal(
+    getInterruptConfirmText(publishTask({ is_update: true, version_id: 'v3' }), {
+      ...onlineV1,
+      version_id: 'v2',
+    }),
+    '确认中断本次发布？线上会继续保持 v2。',
+  );
+});
+
+test('resolveTaskSettlement confirms interruption only for accepted local intent with unchanged baseline', () => {
+  const historicalFailure = failure({
+    kind: 'publish',
+    version_id: 'app-spark/checkpoint/run-0',
+    is_update: true,
+    failed_at: '2026-12-15T01:00:00.000Z',
+  });
+  const runningUpdate = state({
+    online: onlineV1,
+    task: publishTask({ is_update: true }),
+    last_failure: historicalFailure,
+  });
+  const intent = createInterruptIntent('p-1', runningUpdate);
+  assert.ok(intent);
+  intent.accepted = true;
+
+  // 中断生效：task 清空、online 保持原版本、历史失败不变且无 unseen_result → 认定为中断成功。
+  assert.deepEqual(
+    resolveTaskSettlement('p-1', runningUpdate, state({
+      online: onlineV1,
+      task: null,
+      last_failure: historicalFailure,
+      unseen_result: null,
+    }), intent),
+    { type: 'interrupted' },
+  );
+
+  // 发布抢先成功：不能提示已中断，应按真实成功结果结算。
+  const raceWon = resolveTaskSettlement('p-1', runningUpdate, state({
+    online: onlineV2,
+    task: null,
+    last_failure: null,
+    unseen_result: { kind: 'publish', status: 'successful' },
+  }), intent);
+  assert.equal(raceWon?.type, 'result');
+  if (raceWon?.type === 'result') {
+    assert.deepEqual(raceWon.unseen, { kind: 'publish', status: 'successful' });
+  }
+
+  // 发布抢先成功但 unseen_result 已被其他标签页消费：online 已变化，绝不误报已中断。
+  assert.equal(
+    resolveTaskSettlement('p-1', runningUpdate, state({
+      online: onlineV2,
+      task: null,
+      last_failure: null,
+      unseen_result: null,
+    }), intent),
+    null,
+  );
+
+  // 未受理中断（例如 409）或刷新后无本地意图：不补弹中断成功。
+  assert.equal(
+    resolveTaskSettlement('p-1', runningUpdate, state({
+      online: onlineV1,
+      task: null,
+      last_failure: historicalFailure,
+      unseen_result: null,
+    }), { ...intent, accepted: false }),
+    null,
+  );
+  assert.equal(
+    resolveTaskSettlement('p-1', runningUpdate, state({
+      online: onlineV1,
+      task: null,
+      last_failure: historicalFailure,
+      unseen_result: null,
+    }), null),
+    null,
+  );
+
+  // 切项目后不跨项目误报。
+  assert.equal(
+    resolveTaskSettlement('p-2', runningUpdate, state({
+      online: onlineV1,
+      task: null,
+      last_failure: historicalFailure,
+      unseen_result: null,
+    }), intent),
+    null,
+  );
+});
+
+test('resolveTaskSettlement emits result settlement for unpublish completion and failure', () => {
+  const runningUnpublish = state({
+    online: onlineV1,
+    task: unpublishTask(),
+    app_code: 'p-1',
+  });
+
+  const ok = resolveTaskSettlement('p-1', runningUnpublish, state({
+    online: null,
+    task: null,
+    app_code: 'p-1',
+    unseen_result: { kind: 'unpublish', status: 'successful' },
+  }), null);
+  assert.equal(ok?.type, 'result');
+  if (ok?.type === 'result') {
+    assert.deepEqual(ok.unseen, { kind: 'unpublish', status: 'successful' });
+  }
+
+  const failed = resolveTaskSettlement('p-1', runningUnpublish, state({
+    online: onlineV1,
+    task: null,
+    app_code: 'p-1',
+    last_failure: failure({ kind: 'unpublish', is_update: true }),
+    unseen_result: { kind: 'unpublish', status: 'failed' },
+  }), null);
+  assert.equal(failed?.type, 'result');
+  if (failed?.type === 'result') {
+    assert.deepEqual(failed.unseen, { kind: 'unpublish', status: 'failed' });
+  }
+});
+
+test('background finish notices match task kind and status', () => {
+  assert.deepEqual(
+    getBackgroundFinishNotice({ kind: 'publish', status: 'successful' }),
+    { theme: 'success', message: '发布成功，点击「已发布」查看访问地址' },
+  );
+  assert.deepEqual(
+    getBackgroundFinishNotice({ kind: 'publish', status: 'failed' }),
+    { theme: 'error', message: '发布失败，打开发布面板查看原因' },
+  );
+  assert.deepEqual(
+    getBackgroundFinishNotice({ kind: 'unpublish', status: 'successful' }),
+    { theme: 'success', message: '下架成功' },
+  );
+  assert.deepEqual(
+    getBackgroundFinishNotice({ kind: 'unpublish', status: 'failed' }),
+    { theme: 'error', message: '下架失败，打开发布面板查看原因' },
+  );
 });

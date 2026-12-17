@@ -35,6 +35,13 @@ const allMethods = [...methodsWithoutData, ...methodsWithData];
 
 // 拼装发送请求配置
 const getFetchConfig = (method: string, payload: any, config: IFetchConfig) => {
+  const hasBody = methodsWithData.includes(method) && payload !== undefined;
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'fetch',
+  };
+  if (hasBody || !methodsWithData.includes(method)) {
+    headers['Content-Type'] = contentTypeMap[config.responseType] || 'application/json';
+  }
   // 合并配置
   let fetchConfig: IFetchConfig = deepMerge(
     {
@@ -42,10 +49,7 @@ const getFetchConfig = (method: string, payload: any, config: IFetchConfig) => {
       mode: 'cors',
       cache: 'default',
       credentials: 'include',
-      headers: {
-        'X-Requested-With': 'fetch',
-        'Content-Type': contentTypeMap[config.responseType] || 'application/json',
-      },
+      headers,
       redirect: 'follow',
       referrerPolicy: 'no-referrer-when-downgrade',
       responseType: 'json',
@@ -53,7 +57,7 @@ const getFetchConfig = (method: string, payload: any, config: IFetchConfig) => {
     },
     config,
   );
-  if (methodsWithData.includes(method)) {
+  if (hasBody) {
     fetchConfig = deepMerge(fetchConfig, { body: JSON.stringify(payload) });
   }
   return fetchConfig;

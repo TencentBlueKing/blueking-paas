@@ -8,6 +8,10 @@ import RequestError from './fetch/request-error';
  * 「是哪一种错」必须比对这里的常量，而不是状态码。
  */
 export const ApiErrorCode = {
+  /** 登录态失效，需重新登录。 */
+  AUTHENTICATION_REQUIRED: 'AUTHENTICATION_REQUIRED',
+  /** 目标资源不存在或当前用户不可见。 */
+  RESOURCE_NOT_FOUND: 'RESOURCE_NOT_FOUND',
   /** 会话已结束：既不能再推进，也不能再被结束一次。 */
   CONVERSATION_CLOSED: 'CONVERSATION_CLOSED',
   /** 同项目里已有别的会话占着 workspace，新会话拉不起自己的 Agent Runtime。 */
@@ -44,6 +48,12 @@ export const ApiErrorCode = {
   PUBLICATION_SUBMIT_FAILED: 'PUBLICATION_SUBMIT_FAILED',
   /** 当前项目已经有发布任务进行中，需要重新查询任务状态。 */
   PUBLICATION_TASK_IN_PROGRESS: 'PUBLICATION_TASK_IN_PROGRESS',
+  /** 当前没有可中断的发布任务（无任务或正在下架）。 */
+  PUBLICATION_NOT_INTERRUPTIBLE: 'PUBLICATION_NOT_INTERRUPTIBLE',
+  /** 当前无法中断发布（如正在创建应用、部署提交中、已请求中断或下游拒绝），原任务仍在继续。 */
+  PUBLICATION_INTERRUPT_CONFLICT: 'PUBLICATION_INTERRUPT_CONFLICT',
+  /** 当前项目没有线上版本（未发布或已下架），无法下架。 */
+  PUBLICATION_NOT_ONLINE: 'PUBLICATION_NOT_ONLINE',
 } as const;
 
 /** 判断一个异常是否为指定业务错误码的接口错误。 */

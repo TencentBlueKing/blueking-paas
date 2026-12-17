@@ -66,7 +66,11 @@
             </button>
             <h3>发布项目</h3>
             <span
-              v-bk-tooltips="{ content: PUBLISH_HELP, placement: 'bottom-end' }"
+              v-bk-tooltips="{
+                content: PUBLISH_HELP,
+                placement: 'bottom-end',
+                extCls: 'publish-help-tooltip',
+              }"
               class="publish-panel__help"
             >
               <AppIcon name="help" />
@@ -78,7 +82,7 @@
             <FailureBar
               v-if="publication.last_failure"
               :failure="publication.last_failure"
-              @view="manualPage = 'failure'"
+              @view="openFailureDetail"
             />
             <PublicationAppNameField
               v-if="isFirstPublication"
@@ -111,7 +115,7 @@
               :disabled="!canSubmit"
               @click="submitDeployment"
             >
-              {{ submitting ? '正在提交…' : '发布' }}
+              {{ submittingAction === 'publish' ? '正在提交…' : '发布' }}
             </button>
           </template>
 
@@ -131,6 +135,67 @@
                 <AppIcon name="external-link" />
               </a>
             </div>
+            <p v-if="actionError" class="publish-panel__error" role="alert">{{ actionError }}</p>
+            <template v-if="publication.task?.kind === 'publish'">
+              <button
+                v-if="interruptPending || submittingAction === 'interrupt'"
+                type="button"
+                class="publish-panel__secondary"
+                disabled
+              >
+                正在中断…
+              </button>
+              <PublicationInlineConfirm
+                v-else-if="inlineConfirm === 'interrupt'"
+                :text="interruptConfirmText"
+                confirm-label="中断发布"
+                :pending="submitting"
+                @cancel="inlineConfirm = null"
+                @confirm="confirmInterrupt"
+              />
+              <button
+                v-else
+                type="button"
+                class="publish-panel__secondary"
+                :disabled="submitting"
+                @click="openInlineConfirm('interrupt')"
+              >
+                中断
+              </button>
+            </template>
+          </template>
+
+          <template v-else-if="view === 'unpublishing'">
+            <div class="publish-panel__status" role="status">
+              <span class="publish-panel__spinner" aria-hidden="true" />
+              <h4>下架进行中</h4>
+              <p>预计耗时 1 分钟，请耐心等待</p>
+              <a
+                v-if="publicationLinks?.deployments"
+                class="publish-panel__link"
+                :href="publicationLinks.deployments"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                查看进度（跳转开发者中心）
+                <AppIcon name="external-link" />
+              </a>
+            </div>
+          </template>
+
+          <template v-else-if="view === 'unpublished'">
+            <div class="publish-panel__status" role="status">
+              <span class="publish-panel__status-mark is-success"><AppIcon name="check" /></span>
+              <h4>下架成功</h4>
+              <p>访问地址已失效，其他人将无法继续访问</p>
+            </div>
+            <button
+              type="button"
+              class="publish-panel__primary"
+              @click="republishFromResult"
+            >
+              重新发布
+            </button>
           </template>
 
           <template v-else-if="view === 'success'">
@@ -154,13 +219,23 @@
             <FailureBar
               v-if="publication.last_failure"
               :failure="publication.last_failure"
-              @view="manualPage = 'failure'"
+              @view="openFailureDetail"
             />
             <OnlineDetails
               v-if="publication.online"
               :online="publication.online"
               :copied="copyDone"
+              :show-unpublish="inlineConfirm !== 'unpublish' && !publication.task"
               @copy="copyOnlineUrl"
+              @unpublish="openInlineConfirm('unpublish')"
+            />
+            <PublicationInlineConfirm
+              v-if="inlineConfirm === 'unpublish'"
+              text="确认下架？其他人将无法继续访问"
+              confirm-label="下架"
+              :pending="submittingAction === 'unpublish'"
+              @cancel="inlineConfirm = null"
+              @confirm="confirmUnpublish"
             />
             <ManagedLinks :links="publicationLinks" />
             <p v-if="actionError" class="publish-panel__error" role="alert">{{ actionError }}</p>
@@ -177,7 +252,7 @@
                 :disabled="!hasNewVersion || submitting"
                 @click="submitDeployment"
               >
-                {{ submitting ? '正在提交…' : '更新版本' }}
+                {{ submittingAction === 'publish' ? '正在提交…' : '更新版本' }}
               </button>
             </span>
           </template>
@@ -185,12 +260,12 @@
           <template v-else>
             <div class="publish-panel__status is-error" role="alert">
               <span class="publish-panel__status-mark"><AppIcon name="x" /></span>
-              <h4>{{ publication.last_failure?.is_update ? '更新版本失败' : '发布失败' }}</h4>
+              <h4>{{ failureCopy.title }}</h4>
               <p
-                v-if="publication.last_failure?.is_update && publication.online"
+                v-if="failureCopy.note"
                 class="publish-panel__status-note"
               >
-                线上旧版本仍可正常访问
+                {{ failureCopy.note }}
               </p>
               <p class="publish-panel__failure-message">{{ publication.last_failure?.error }}</p>
               <a
@@ -217,8 +292,8 @@
               <button
                 type="button"
                 class="publish-panel__primary"
-                :disabled="submitting || !publication.latest_version_id"
-                @click="submitDeployment"
+                :disabled="retryDisabled"
+                @click="retryFailedAction"
               >
                 {{ submitting ? '正在提交…' : '重试' }}
               </button>
@@ -234,7 +309,19 @@
 import { computed, onScopeDispose, ref, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import Message from '@/common/message';
-import { getPublicationLinks } from '@/common/publication';
+import {
+  getBackgroundFinishNotice,
+  getFailureViewCopy,
+  getInterruptConfirmText,
+  getPublicationLinks,
+  getPublicationTriggerLabel,
+  resolvePublicationView,
+} from '@/common/publication';
+import type {
+  PublicationManualPage,
+  PublicationSettlement,
+  PublicationView,
+} from '@/common/publication';
 import AppIcon from '@/components/AppIcon.vue';
 import { useAppNameValidate } from '@/composables/use-app-name-validate';
 import { usePopoverVisible } from '@/composables/use-popover-visible';
@@ -242,38 +329,13 @@ import { usePublication } from '@/composables/use-publication';
 import { useProjectStore } from '@/store/project';
 import PublicationAppNameField from './PublicationAppNameField.vue';
 import FailureBar from './PublicationFailureBar.vue';
+import PublicationInlineConfirm from './PublicationInlineConfirm.vue';
 import ManagedLinks from './PublicationManagedLinks.vue';
 import OnlineDetails from './PublicationOnlineDetails.vue';
 
-type PublicationView =
-  | 'loading'
-  | 'load-error'
-  | 'form'
-  | 'publishing'
-  | 'success'
-  | 'online'
-  | 'failed'
-  | 'failure-detail';
+const PUBLISH_HELP = '发布会把当前工作区最新版本部署到蓝鲸开发者中心并生成公开访问地址，有新版本时可以继续更新或下架。';
 
-const PUBLISH_HELP = '发布会把当前工作区最新版本部署到蓝鲸开发者中心并生成公开访问地址，有新版本时可以继续更新。';
-
-const { projectId } = storeToRefs(useProjectStore());
-const {
-  publication,
-  loading,
-  refreshing,
-  submitting,
-  loadError,
-  actionError,
-  conflictedAppName,
-  isFirstPublication,
-  hasNewVersion,
-  pull,
-  deployLatest,
-  acknowledgeResult,
-  clearActionError,
-} = usePublication(projectId);
-const appNameValidation = useAppNameValidate(projectId);
+const { projectId, status: projectStatus, replicationPending } = storeToRefs(useProjectStore());
 const {
   popoverRef,
   visible,
@@ -282,7 +344,42 @@ const {
   close,
 } = usePopoverVisible();
 
-const manualPage = ref<'failure' | null>(null);
+let lastNotifiedFingerprint = '';
+
+const handleSettlement = (settlement: PublicationSettlement) => {
+  if (settlement.type === 'interrupted') {
+    Message({ theme: 'success', message: '已中断发布' });
+    return;
+  }
+  if (visible.value || lastNotifiedFingerprint === settlement.fingerprint) return;
+  lastNotifiedFingerprint = settlement.fingerprint;
+  const notice = getBackgroundFinishNotice(settlement.unseen);
+  Message({ theme: notice.theme, message: notice.message });
+};
+
+const {
+  publication,
+  loading,
+  refreshing,
+  submitting,
+  submittingAction,
+  interruptPending,
+  loadError,
+  actionError,
+  conflictedAppName,
+  isFirstPublication,
+  hasNewVersion,
+  pull,
+  deployLatest,
+  interruptPublish,
+  unpublish,
+  acknowledgeResult,
+  clearActionError,
+} = usePublication(projectId, { onSettlement: handleSettlement });
+const appNameValidation = useAppNameValidate(projectId);
+
+const manualPage = ref<PublicationManualPage>(null);
+const inlineConfirm = ref<'interrupt' | 'unpublish' | null>(null);
 const appName = ref('');
 const copyDone = ref(false);
 let appNameTouched = false;
@@ -294,23 +391,23 @@ const appNamePending = computed(() => appNameValidation.isPending(appName.value)
 const appNameResult = computed(() => appNameValidation.resultFor(appName.value));
 const appNameSuggestion = computed(() => appNameValidation.suggestionFor(appName.value));
 
-const view = computed<PublicationView>(() => {
-  const state = publication.value;
-  if (!state) return loadError.value && !loading.value ? 'load-error' : 'loading';
-  if (state.task) return 'publishing';
-  if (state.unseen_result?.status === 'successful' && state.online) return 'success';
-  if (state.unseen_result?.status === 'failed' && state.last_failure) return 'failed';
-  if (manualPage.value === 'failure' && state.last_failure) return 'failure-detail';
-  if (state.online) return 'online';
-  return 'form';
-});
+const view = computed<PublicationView>(() => resolvePublicationView(publication.value, {
+  loading: loading.value,
+  loadError: loadError.value,
+  manualPage: manualPage.value,
+}));
 
-const triggerLabel = computed(() => {
-  const state = publication.value;
-  if (state?.task) return '发布中…';
-  if (state?.online) return '已发布';
-  return '发布';
-});
+const triggerLabel = computed(() => getPublicationTriggerLabel(publication.value));
+
+const failureCopy = computed(() => getFailureViewCopy(
+  publication.value?.last_failure ?? null,
+  Boolean(publication.value?.online),
+));
+
+const interruptConfirmText = computed(() => getInterruptConfirmText(
+  publication.value?.task,
+  publication.value?.online,
+));
 
 const canSubmit = computed(() => {
   const state = publication.value;
@@ -322,12 +419,30 @@ const canSubmit = computed(() => {
   return appNameResult.value?.is_available !== false;
 });
 
+const retryDisabled = computed(() => {
+  const state = publication.value;
+  if (!state || submitting.value) return true;
+  if (state.last_failure?.kind === 'unpublish') return !state.online;
+  return !state.latest_version_id;
+});
+
 const progressText = computed(() => {
   if (publication.value?.task?.stage === 'binding') {
     return '正在创建蓝鲸开发者中心应用，预计耗时 2 分钟，请耐心等待';
   }
   return '正在发布当前工作区最新版本，预计耗时 2 分钟，请耐心等待';
 });
+
+const openInlineConfirm = (kind: 'interrupt' | 'unpublish') => {
+  clearActionError();
+  inlineConfirm.value = kind;
+};
+
+const openFailureDetail = () => {
+  inlineConfirm.value = null;
+  clearActionError();
+  manualPage.value = 'failure';
+};
 
 const handleAppNameInput = (name: string) => {
   appName.value = name;
@@ -343,8 +458,46 @@ const acceptSuggestedAppName = (name: string) => {
 };
 
 const submitDeployment = async () => {
-  const started = await deployLatest(isFirstPublication.value ? appName.value : undefined);
-  if (started) manualPage.value = null;
+  inlineConfirm.value = null;
+  const result = await deployLatest(isFirstPublication.value ? appName.value : undefined);
+  if (result.ok) {
+    manualPage.value = null;
+  } else if (result.transientMessage) {
+    Message({ theme: 'warning', message: result.transientMessage });
+  }
+};
+
+const confirmInterrupt = async () => {
+  const result = await interruptPublish();
+  inlineConfirm.value = null;
+  if (result.transientMessage) {
+    Message({ theme: 'warning', message: result.transientMessage });
+  }
+};
+
+const confirmUnpublish = async () => {
+  const result = await unpublish();
+  inlineConfirm.value = null;
+  if (result.ok) {
+    manualPage.value = null;
+  } else if (result.transientMessage) {
+    Message({ theme: 'warning', message: result.transientMessage });
+  }
+};
+
+const retryFailedAction = () => {
+  if (publication.value?.last_failure?.kind === 'unpublish') {
+    void confirmUnpublish();
+    return;
+  }
+  void submitDeployment();
+};
+
+const republishFromResult = () => {
+  manualPage.value = 'form';
+  resultWasDisplayed = false;
+  clearActionError();
+  void acknowledgeResult();
 };
 
 const copyText = async (text: string) => {
@@ -380,14 +533,18 @@ const copyOnlineUrl = async () => {
 
 const handlePopoverShow = () => {
   manualPage.value = null;
+  inlineConfirm.value = null;
+  clearActionError();
   resultWasDisplayed = Boolean(publication.value?.unseen_result);
   onAfterShow();
-  void pull(true);
+  void pull(true, { force: true });
 };
 
 const handlePopoverHidden = () => {
   onAfterHidden();
   manualPage.value = null;
+  inlineConfirm.value = null;
+  clearActionError();
   if (resultWasDisplayed) void acknowledgeResult();
   resultWasDisplayed = false;
 };
@@ -395,7 +552,31 @@ const handlePopoverHidden = () => {
 watch(projectId, () => {
   appName.value = '';
   appNameTouched = false;
+  manualPage.value = null;
+  inlineConfirm.value = null;
   resultWasDisplayed = false;
+  lastNotifiedFingerprint = '';
+});
+
+watch(view, () => {
+  inlineConfirm.value = null;
+});
+
+watch(() => publication.value?.task, (task) => {
+  if (task) lastNotifiedFingerprint = '';
+});
+
+// 每轮对话结束或异步回写完成后可能产生新的代码检查点，及时刷新 latest_version_id 以便开放「发布 / 更新版本」。
+watch(projectStatus, (next, prev) => {
+  if (prev && prev !== 'idle' && next === 'idle' && projectId.value) {
+    void pull(true, { preserveActionError: true });
+  }
+});
+
+watch(replicationPending, (pending, prev) => {
+  if (prev && !pending && projectId.value) {
+    void pull(true, { preserveActionError: true });
+  }
 });
 
 watch(() => publication.value?.default_app_name, (name) => {
@@ -516,6 +697,14 @@ onScopeDispose(() => window.clearTimeout(copyResetTimer));
 
 :global(.publish-demo-popover) {
   box-shadow: 0 12px 32px rgba(16, 22, 34, 0.14), 0 0 0 1px rgba(16, 22, 34, 0.05);
+}
+
+:global(.publish-help-tooltip) {
+  box-sizing: border-box;
+  max-width: 248px;
+  line-height: 1.6;
+  white-space: normal;
+  word-break: break-word;
 }
 
 .publish-panel__head {
@@ -730,6 +919,11 @@ onScopeDispose(() => window.clearTimeout(copyResetTimer));
   font-size: 22px;
   background: var(--danger-soft);
   border-radius: 50%;
+}
+
+.publish-panel__status-mark.is-success {
+  color: #14a568;
+  background: #e4faf0;
 }
 
 .publish-panel__status-mark :deep(svg) {

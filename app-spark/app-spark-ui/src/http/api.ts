@@ -142,7 +142,7 @@ export const deleteProject = (projectId: string): Promise<void> => (
   http.delete(`${apiPrefix}/projects/${projectId}/`, {}, { globalError: false })
 );
 
-/** 项目在开发者中心的发布状态；发布进行中时由调用方每 3 秒轮询。 */
+/** 项目在开发者中心的发布状态；任务进行中时由调用方每 6 秒轮询。 */
 export const getPublication = (projectId: string): Promise<PublicationResponse> => (
   http.get(`${apiPrefix}/projects/${projectId}/publication/`, {}, { globalError: false })
 );
@@ -155,6 +155,24 @@ export const publishProject = (
   http.post(
     `${apiPrefix}/projects/${projectId}/publication/publish/`,
     payload,
+    { globalError: false },
+  )
+);
+
+/** 中断进行中的发布或更新版本；不传请求体，202 返回完整状态快照。 */
+export const interruptPublication = (projectId: string): Promise<PublicationResponse> => (
+  http.post(
+    `${apiPrefix}/projects/${projectId}/publication/interrupt/`,
+    undefined,
+    { globalError: false },
+  )
+);
+
+/** 下架线上版本；不传请求体，202 返回完整状态快照。 */
+export const unpublishProject = (projectId: string): Promise<PublicationResponse> => (
+  http.post(
+    `${apiPrefix}/projects/${projectId}/publication/unpublish/`,
+    undefined,
     { globalError: false },
   )
 );

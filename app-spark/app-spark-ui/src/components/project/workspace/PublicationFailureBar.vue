@@ -2,7 +2,7 @@
   <div class="publication-failure-bar">
     <AppIcon name="info" />
     <span>
-      {{ failure.is_update ? '最近一次更新版本' : '上次发布' }}
+      {{ getFailureBarLabel(failure) }}
       <template v-if="failure.failed_at">（{{ fromNowFormatter(failure.failed_at) }}）</template>
       · 失败
     </span>
@@ -11,6 +11,7 @@
 </template>
 
 <script setup lang="ts">
+import { getFailureBarLabel } from '@/common/publication';
 import { fromNowFormatter } from '@/common/util';
 import AppIcon from '@/components/AppIcon.vue';
 import type { PublicationFailure } from '@/http/types';

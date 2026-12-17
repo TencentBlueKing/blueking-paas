@@ -11,7 +11,7 @@ Only the app-identity role (`NON_SYSTEM_APP_SCOPED_MAINTAINER`) is allowed (the 
 | Parameter | Type | Required | Description |
 | --------- | ---- | -------- | ----------- |
 | app_code | string | Yes | Application ID, must equal the authenticated bk_app_code |
-| sandbox_id | string | Yes | Sandbox ID (UUID) |
+| sandbox_id | string | Yes | Sandbox ID (hyphenated UUID) |
 
 #### 2. Interface Parameters
 
@@ -20,7 +20,7 @@ None.
 ### Request Example
 
 ```
-curl -X DELETE -H 'x-bkapi-authorization: {"bk_app_code": "bk_dbm", "bk_app_secret": "***"}' --insecure https://bkapi.example.com/api/bkpaas3/prod/system/agent_sandbox/applications/bk_dbm/sandboxes/1a2b3c4d5e6f4a1b8c9d0e1f2a3b4c5d
+curl -X DELETE -H 'x-bkapi-authorization: {"bk_app_code": "bk_dbm", "bk_app_secret": "***"}' --insecure https://bkapi.example.com/api/bkpaas3/prod/system/agent_sandbox/applications/bk_dbm/sandboxes/1a2b3c4d-5e6f-4a1b-8c9d-0e1f2a3b4c5d
 ```
 
 ### Response Example

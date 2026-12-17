@@ -11,7 +11,7 @@
 | 参数名称 | 参数类型 | 必须 | 参数说明 |
 | -------- | -------- | --- | -------- |
 | app_code | string | 是 | 应用 ID，必须与鉴权用的 bk_app_code 一致 |
-| sandbox_id | string | 是 | 沙箱 ID（UUID） |
+| sandbox_id | string | 是 | 沙箱 ID（带连字符的 UUID） |
 
 #### 2、接口参数
 
@@ -20,7 +20,7 @@
 ### 请求示例
 
 ```
-curl -X DELETE -H 'x-bkapi-authorization: {"bk_app_code": "bk_dbm", "bk_app_secret": "***"}' --insecure https://bkapi.example.com/api/bkpaas3/prod/system/agent_sandbox/applications/bk_dbm/sandboxes/1a2b3c4d5e6f4a1b8c9d0e1f2a3b4c5d
+curl -X DELETE -H 'x-bkapi-authorization: {"bk_app_code": "bk_dbm", "bk_app_secret": "***"}' --insecure https://bkapi.example.com/api/bkpaas3/prod/system/agent_sandbox/applications/bk_dbm/sandboxes/1a2b3c4d-5e6f-4a1b-8c9d-0e1f2a3b4c5d
 ```
 
 ### 返回结果示例

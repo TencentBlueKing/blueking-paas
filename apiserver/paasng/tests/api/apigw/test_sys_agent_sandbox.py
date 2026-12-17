@@ -58,7 +58,9 @@ def _new_sandbox(app: Application, name: str, status_val: str) -> Sandbox:
 
 def _bind_client_to_app(app_code: str) -> None:
     """将当前测试用的角色 110 客户端通过 AuthenticatedAppAsClient 绑定到应用"""
-    client = SysAPIClient.objects.get(name="test_client")
+    client = SysAPIClient.objects.filter(
+        name="test_client", role=ClientRole.NON_SYSTEM_APP_SCOPED_MAINTAINER.value
+    ).get()
     AuthenticatedAppAsClient.objects.create(bk_app_code=app_code, client=client)
 
 

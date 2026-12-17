@@ -3938,7 +3938,32 @@ paths:
           userVerifiedRequired: false
           appVerifiedRequired: true
           resourcePermissionRequired: true
-        descriptionEn: Create an Agent sandbox for the path application itself with app-scoped maintainer role credentials; the caller can only create sandboxes for its own application
+        descriptionEn: Create an Agent sandbox for the path application itself with platform system credentials; the caller can only create sandboxes for its own application
+    delete:
+      operationId: sys_app_scoped_destroy_agent_sandbox
+      description: 应用身份角色销毁本应用名下的 Agent 沙箱（仅供 NON_SYSTEM_APP_SCOPED_MAINTAINER 使用，只能删除自己应用的沙箱）
+      tags:
+      - Agent沙箱相关接口
+      responses:
+        '200':
+          description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: delete
+          path: /backend/sys/api/agent_sandbox/applications/{app_code}/sandboxes/{sandbox_id}
+          matchSubpath: false
+          timeout: 30
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Destroy an Agent sandbox of the path application itself with app-scoped maintainer credentials; the caller can only delete sandboxes of its own application
   /system/agent_sandbox/sandboxes/{sandbox_id}:
     get:
       operationId: sys_get_agent_sandbox

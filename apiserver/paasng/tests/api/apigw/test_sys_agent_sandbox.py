@@ -43,6 +43,10 @@ def _base_url(sandbox_id: str) -> str:
     return f"/sys/api/agent_sandbox/sandboxes/{sandbox_id}"
 
 
+def _app_scoped_sandbox_url(app_code: str, sandbox_id: str) -> str:
+    return f"/sys/api/agent_sandbox/applications/{app_code}/sandboxes/{sandbox_id}"
+
+
 def _new_sandbox(app: Application, name: str, status_val: str) -> Sandbox:
     sandbox = Sandbox.objects.new(application=app, name=name, snapshot="python:3.11-alpine", creator="test-user")
     sandbox.status = status_val
@@ -50,6 +54,12 @@ def _new_sandbox(app: Application, name: str, status_val: str) -> Sandbox:
         sandbox.deleted_at = timezone.now()
     sandbox.save(update_fields=["status", "deleted_at"])
     return sandbox
+
+
+def _bind_client_to_app(app_code: str) -> None:
+    """将当前测试用的角色 110 客户端通过 AuthenticatedAppAsClient 绑定到应用"""
+    client = SysAPIClient.objects.get(name="test_client")
+    AuthenticatedAppAsClient.objects.create(bk_app_code=app_code, client=client)
 
 
 class TestSysListAgentSandboxes:
@@ -244,15 +254,10 @@ class TestSysAppScopedCreateAgentSandbox:
             resp = client.post(_collection_url(app.code), data=data or {}, format="json")
         return resp, mock_create
 
-    def _bind_current_client_to_app(self, app_code: str) -> None:
-        """将当前测试用的角色 110 客户端通过 AuthenticatedAppAsClient 绑定到应用"""
-        client = SysAPIClient.objects.get(name="test_client")
-        AuthenticatedAppAsClient.objects.create(bk_app_code=app_code, client=client)
-
     def test_create_success(self, sys_own_app_api_client, bk_app: Application):
         """自身应用管理角色 (应用身份, 经网关应用认证) 可以为自己 (路径 app_code == 鉴权 app) 创建沙箱"""
         assert bk_app.is_ai_agent_app is False
-        self._bind_current_client_to_app(bk_app.code)
+        _bind_client_to_app(bk_app.code)
 
         resp, mock_create = self._create(sys_own_app_api_client, bk_app, {"name": "dbm-sbx"})
 
@@ -275,7 +280,7 @@ class TestSysAppScopedCreateAgentSandbox:
         """应用 B 的网关身份 + 绑定到应用 A 的角色 110 客户端私有令牌, 主体不一致时拒绝"""
         app_a = create_app()
         # 应用 A 绑定了当前角色 110 客户端; 应用 B 仅绑定了自己的 BASIC_READER 客户端
-        self._bind_current_client_to_app(app_a.code)
+        _bind_client_to_app(app_a.code)
         other_client = SysAPIClient.objects.create(
             name=f"authed-app-{bk_app.code}", role=ClientRole.BASIC_READER.value
         )
@@ -307,3 +312,140 @@ class TestSysAppScopedCreateAgentSandbox:
 
         assert resp.status_code == status.HTTP_403_FORBIDDEN
         assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"
+
+
+class TestSysAppScopedDestroyAgentSandbox:
+    """应用身份角色销毁沙箱接口测试 (仅 NON_SYSTEM_APP_SCOPED_MAINTAINER 可调用, 且只能删除自己应用的沙箱)"""
+
+    def _destroy(self, client, sandbox: Sandbox, *, caller_app_code: str, app_code: str):
+        """请求平台销毁接口并 mock 底层删除, 返回响应与 delete_sandbox 的 mock.
+
+        :param caller_app_code: 模拟网关认证的来源应用 (request.app).
+        :param app_code: 路径中的应用 code.
+        """
+        with (
+            mock.patch("paasng.platform.agent_sandbox.views.sys_api.delete_sandbox") as mock_delete,
+            mock.patch(
+                "paasng.platform.applications.mixins.get_verified_app_code_from_request",
+                return_value=caller_app_code,
+            ),
+        ):
+            resp = client.delete(_app_scoped_sandbox_url(app_code, sandbox.uuid.hex))
+        return resp, mock_delete
+
+    def test_destroy_success(self, sys_own_app_api_client, bk_app: Application):
+        """自身应用管理角色 (应用身份, 经网关应用认证) 可以销毁自己应用名下的沙箱"""
+        _bind_client_to_app(bk_app.code)
+        sandbox = _new_sandbox(bk_app, "to-destroy", SandboxStatus.RUNNING.value)
+
+        resp, mock_delete = self._destroy(
+            sys_own_app_api_client, sandbox, caller_app_code=bk_app.code, app_code=bk_app.code
+        )
+
+        assert resp.status_code == status.HTTP_204_NO_CONTENT
+        mock_delete.assert_called_once_with(sandbox, delete_source=SandboxDeleteSource.SYSTEM)
+
+    def test_destroy_sandbox_of_other_app_denied(self, sys_own_app_api_client, bk_app: Application):
+        """沙箱不归属路径应用时返回 404, 即使网关应用身份与路径应用一致"""
+        _bind_client_to_app(bk_app.code)
+        app_a = create_app()
+        sandbox = _new_sandbox(app_a, "other-app-sbx", SandboxStatus.RUNNING.value)
+
+        resp, mock_delete = self._destroy(
+            sys_own_app_api_client, sandbox, caller_app_code=bk_app.code, app_code=bk_app.code
+        )
+
+        assert resp.status_code == status.HTTP_404_NOT_FOUND
+        mock_delete.assert_not_called()
+
+    def test_destroy_already_deleted_or_not_found(self, sys_own_app_api_client, bk_app: Application):
+        """已软删除的沙箱与不存在的 UUID 都返回 404"""
+        _bind_client_to_app(bk_app.code)
+        sandbox = _new_sandbox(bk_app, "already-deleted", SandboxStatus.DELETED.value)
+
+        with mock.patch(
+            "paasng.platform.applications.mixins.get_verified_app_code_from_request",
+            return_value=bk_app.code,
+        ):
+            resp = sys_own_app_api_client.delete(_app_scoped_sandbox_url(bk_app.code, sandbox.uuid.hex))
+            assert resp.status_code == status.HTTP_404_NOT_FOUND
+
+            resp = sys_own_app_api_client.delete(_app_scoped_sandbox_url(bk_app.code, "0" * 32))
+            assert resp.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_destroy_failed(self, sys_own_app_api_client, bk_app: Application):
+        """底层删除失败时返回统一的删除失败错误码"""
+        _bind_client_to_app(bk_app.code)
+        sandbox = _new_sandbox(bk_app, "destroy-fail", SandboxStatus.RUNNING.value)
+
+        with (
+            mock.patch(
+                "paasng.platform.agent_sandbox.views.sys_api.delete_sandbox",
+                side_effect=SandboxError("failed to delete sandbox"),
+            ),
+            mock.patch(
+                "paasng.platform.applications.mixins.get_verified_app_code_from_request",
+                return_value=bk_app.code,
+            ),
+        ):
+            resp = sys_own_app_api_client.delete(_app_scoped_sandbox_url(bk_app.code, sandbox.uuid.hex))
+
+        assert resp.status_code == status.HTTP_400_BAD_REQUEST
+        assert resp.json()["code"] == "AGENT_SANDBOX_DELETE_FAILED"
+
+    def test_destroy_requires_gateway_app_auth(self, sys_own_app_api_client, bk_app: Application):
+        """仅通过 SysAPIClient private token 认证 (无网关应用认证) 时返回 403"""
+        sandbox = _new_sandbox(bk_app, "no-gateway-auth", SandboxStatus.RUNNING.value)
+
+        with mock.patch("paasng.platform.agent_sandbox.views.sys_api.delete_sandbox") as mock_delete:
+            resp = sys_own_app_api_client.delete(_app_scoped_sandbox_url(bk_app.code, sandbox.uuid.hex))
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"
+        mock_delete.assert_not_called()
+
+    def test_destroy_for_other_caller_app_denied(self, sys_own_app_api_client, bk_app: Application):
+        """网关认证应用与路径 app_code 不一致时返回 403"""
+        _bind_client_to_app(bk_app.code)
+        sandbox = _new_sandbox(bk_app, "caller-mismatch", SandboxStatus.RUNNING.value)
+
+        resp, mock_delete = self._destroy(
+            sys_own_app_api_client, sandbox, caller_app_code="another-app", app_code=bk_app.code
+        )
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"
+        mock_delete.assert_not_called()
+
+    def test_destroy_rejects_borrowed_private_token(self, sys_own_app_api_client, bk_app: Application):
+        """应用 B 的网关身份 + 绑定到应用 A 的角色 110 客户端私有令牌, 主体不一致时拒绝"""
+        app_a = create_app()
+        _bind_client_to_app(app_a.code)
+        other_client = SysAPIClient.objects.create(
+            name=f"authed-app-{bk_app.code}", role=ClientRole.BASIC_READER.value
+        )
+        AuthenticatedAppAsClient.objects.create(bk_app_code=bk_app.code, client=other_client)
+        sandbox = _new_sandbox(bk_app, "borrowed-token", SandboxStatus.RUNNING.value)
+
+        resp, mock_delete = self._destroy(
+            sys_own_app_api_client, sandbox, caller_app_code=bk_app.code, app_code=bk_app.code
+        )
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"
+        mock_delete.assert_not_called()
+
+    @pytest.mark.parametrize("client_fixture", NON_APP_SCOPED_MAINTAINER_CLIENTS)
+    def test_non_app_scoped_maintainer_client_denied(
+        self, client_fixture: str, request: pytest.FixtureRequest, bk_app: Application
+    ):
+        """非 NON_SYSTEM_APP_SCOPED_MAINTAINER 调用方 (含 AIDEV / BASIC_MAINTAINER / LESSCODE) 返回 403"""
+        client = request.getfixturevalue(client_fixture)
+        sandbox = _new_sandbox(bk_app, "perm-denied", SandboxStatus.RUNNING.value)
+
+        with mock.patch("paasng.platform.agent_sandbox.views.sys_api.delete_sandbox") as mock_delete:
+            resp = client.delete(_app_scoped_sandbox_url(bk_app.code, sandbox.uuid.hex))
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"
+        mock_delete.assert_not_called()

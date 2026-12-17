@@ -148,8 +148,14 @@ urlpatterns += [
     # 查询应用下的沙箱列表与创建沙箱
     path(
         "sys/api/agent_sandbox/applications/<slug:code>/sandboxes/",
-        SysAgentSandboxViewSet.as_view({"get": "list", "post": "create"}),
+        SysAgentSandboxViewSet.as_view({"get": "list", "post": "app_scoped_create"}),
         name="sys.api.agent_sandbox.sandboxes.list_create",
+    ),
+    # 应用身份应用态销毁本应用名下的单个沙箱
+    path(
+        "sys/api/agent_sandbox/applications/<slug:code>/sandboxes/<str:sandbox_id>",
+        SysAgentSandboxViewSet.as_view({"delete": "app_scoped_destroy"}),
+        name="sys.api.agent_sandbox.sandboxes.app_scoped_destroy",
     ),
     # 按 UUID 查询/删除 单个沙箱
     path(

@@ -18,14 +18,16 @@
 from unittest import mock
 
 import pytest
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
 from rest_framework import status
 
 from paasng.infras.sysapi_client.constants import ClientRole
 from paasng.infras.sysapi_client.models import AuthenticatedAppAsClient, SysAPIClient
 from paasng.platform.agent_sandbox.constants import SandboxDeleteSource, SandboxStatus
-from paasng.platform.agent_sandbox.exceptions import SandboxError
-from paasng.platform.agent_sandbox.models import Sandbox
+from paasng.platform.agent_sandbox.entities import ExecResult
+from paasng.platform.agent_sandbox.exceptions import SandboxError, SandboxExecTimeout
+from paasng.platform.agent_sandbox.models import Sandbox, Volume
 from paasng.platform.applications.models import Application
 from tests.utils.helpers import create_app
 
@@ -45,6 +47,14 @@ def _base_url(sandbox_id: str) -> str:
 
 def _app_scoped_sandbox_url(app_code: str, sandbox_id: str) -> str:
     return f"/sys/api/agent_sandbox/applications/{app_code}/sandboxes/{sandbox_id}"
+
+
+def _app_scoped_volumes_url(app_code: str) -> str:
+    return f"/sys/api/agent_sandbox/applications/{app_code}/volumes/"
+
+
+def _app_scoped_volume_url(app_code: str, volume_id) -> str:
+    return f"/sys/api/agent_sandbox/applications/{app_code}/volumes/{volume_id}"
 
 
 def _new_sandbox(app: Application, name: str, status_val: str) -> Sandbox:
@@ -451,3 +461,275 @@ class TestSysAppScopedDestroyAgentSandbox:
         assert resp.status_code == status.HTTP_403_FORBIDDEN
         assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"
         mock_delete.assert_not_called()
+
+
+class TestSysAppScopedExecAgentSandbox:
+    """应用身份角色在沙箱内执行命令接口测试"""
+
+    def _exec(self, client, sandbox: Sandbox, data: dict, *, caller_app_code: str | None = None):
+        """请求命令执行接口并 mock 沙箱客户端, 返回响应与 mock_exec."""
+        with (
+            mock.patch("paasng.platform.agent_sandbox.views.sys_api.get_sandbox_client") as mock_client,
+            mock.patch(
+                "paasng.platform.applications.mixins.get_verified_app_code_from_request",
+                return_value=caller_app_code or sandbox.application.code,
+            ),
+        ):
+            mock_client.return_value.exec.return_value = ExecResult(stdout="hello\n", stderr="", exit_code=0)
+            resp = client.post(
+                f"{_app_scoped_sandbox_url(sandbox.application.code, sandbox.uuid.hex)}/processes/exec",
+                data=data,
+                format="json",
+            )
+        return resp, mock_client
+
+    def test_exec_success(self, sys_own_app_api_client, bk_app: Application):
+        """自身应用管理角色可以在自己应用的运行中沙箱内执行命令"""
+        _bind_client_to_app(bk_app.code)
+        sandbox = _new_sandbox(bk_app, "exec-sbx", SandboxStatus.RUNNING.value)
+
+        resp, mock_client = self._exec(
+            sys_own_app_api_client, sandbox, {"cmd": ["echo", "hello"], "cwd": "/workspace", "timeout": 30}
+        )
+
+        assert resp.status_code == status.HTTP_200_OK, resp.json()
+        assert resp.json() == {"stdout": "hello\n", "stderr": "", "exit_code": 0}
+        mock_client.return_value.exec.assert_called_once()
+        kwargs = mock_client.return_value.exec.call_args.kwargs
+        assert kwargs["cmd"] == ["echo", "hello"]
+        assert kwargs["cwd"] == "/workspace"
+        assert kwargs["timeout"] == 30
+
+    def test_exec_timeout_mapped(self, sys_own_app_api_client, bk_app: Application):
+        """命令执行超时映射为 AGENT_SANDBOX_PROCESS_EXEC_TIMEOUT"""
+        _bind_client_to_app(bk_app.code)
+        sandbox = _new_sandbox(bk_app, "exec-timeout", SandboxStatus.RUNNING.value)
+
+        with (
+            mock.patch("paasng.platform.agent_sandbox.views.sys_api.get_sandbox_client") as mock_client,
+            mock.patch(
+                "paasng.platform.applications.mixins.get_verified_app_code_from_request",
+                return_value=bk_app.code,
+            ),
+        ):
+            mock_client.return_value.exec.side_effect = SandboxExecTimeout("timeout")
+            resp = sys_own_app_api_client.post(
+                f"{_app_scoped_sandbox_url(bk_app.code, sandbox.uuid.hex)}/processes/exec",
+                data={"cmd": "echo hi", "timeout": 5},
+                format="json",
+            )
+
+        assert resp.status_code == status.HTTP_408_REQUEST_TIMEOUT
+        assert resp.json()["code"] == "AGENT_SANDBOX_PROCESS_EXEC_TIMEOUT"
+
+    def test_exec_requires_gateway_app_auth(self, sys_own_app_api_client, bk_app: Application):
+        """无网关应用认证时返回 403"""
+        sandbox = _new_sandbox(bk_app, "exec-no-auth", SandboxStatus.RUNNING.value)
+
+        with mock.patch("paasng.platform.agent_sandbox.views.sys_api.get_sandbox_client") as mock_client:
+            resp = sys_own_app_api_client.post(
+                f"{_app_scoped_sandbox_url(bk_app.code, sandbox.uuid.hex)}/processes/exec",
+                data={"cmd": "echo hi"},
+                format="json",
+            )
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"
+        mock_client.assert_not_called()
+
+    def test_exec_sandbox_of_other_app_denied(self, sys_own_app_api_client, bk_app: Application):
+        """沙箱不归属路径应用时返回 404"""
+        _bind_client_to_app(bk_app.code)
+        other_app = create_app()
+        sandbox = _new_sandbox(other_app, "exec-other", SandboxStatus.RUNNING.value)
+
+        with (
+            mock.patch("paasng.platform.agent_sandbox.views.sys_api.get_sandbox_client") as mock_client,
+            mock.patch(
+                "paasng.platform.applications.mixins.get_verified_app_code_from_request",
+                return_value=bk_app.code,
+            ),
+        ):
+            resp = sys_own_app_api_client.post(
+                f"{_app_scoped_sandbox_url(bk_app.code, sandbox.uuid.hex)}/processes/exec",
+                data={"cmd": "echo hi"},
+                format="json",
+            )
+
+        assert resp.status_code == status.HTTP_404_NOT_FOUND
+        mock_client.assert_not_called()
+
+    @pytest.mark.parametrize("client_fixture", NON_APP_SCOPED_MAINTAINER_CLIENTS)
+    def test_exec_non_app_scoped_maintainer_denied(
+        self, client_fixture: str, request: pytest.FixtureRequest, bk_app: Application
+    ):
+        """非 NON_SYSTEM_APP_SCOPED_MAINTAINER 调用方返回 403"""
+        client = request.getfixturevalue(client_fixture)
+        sandbox = _new_sandbox(bk_app, "exec-perm-denied", SandboxStatus.RUNNING.value)
+
+        resp = client.post(
+            f"{_app_scoped_sandbox_url(bk_app.code, sandbox.uuid.hex)}/processes/exec",
+            data={"cmd": "echo hi"},
+            format="json",
+        )
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"
+
+
+class TestSysAppScopedUploadDownloadAgentSandbox:
+    """应用身份角色上传/下载沙箱文件接口测试"""
+
+    def test_upload_file_success(self, sys_own_app_api_client, bk_app: Application):
+        """自身应用管理角色可以上传文件到自己应用的沙箱"""
+        _bind_client_to_app(bk_app.code)
+        sandbox = _new_sandbox(bk_app, "upload-sbx", SandboxStatus.RUNNING.value)
+
+        with (
+            mock.patch("paasng.platform.agent_sandbox.views.sys_api.get_sandbox_client") as mock_client,
+            mock.patch(
+                "paasng.platform.applications.mixins.get_verified_app_code_from_request",
+                return_value=bk_app.code,
+            ),
+        ):
+            resp = sys_own_app_api_client.post(
+                f"{_app_scoped_sandbox_url(bk_app.code, sandbox.uuid.hex)}/files/upload",
+                data={"path": "/workspace/hello.txt", "file": SimpleUploadedFile("hello.txt", b"hello")},
+                format="multipart",
+            )
+
+        assert resp.status_code == status.HTTP_204_NO_CONTENT
+        mock_client.return_value.upload_file.assert_called_once_with(file=b"hello", remote_path="/workspace/hello.txt")
+
+    def test_download_file_success(self, sys_own_app_api_client, bk_app: Application):
+        """自身应用管理角色可以从自己应用的沙箱下载文件"""
+        _bind_client_to_app(bk_app.code)
+        sandbox = _new_sandbox(bk_app, "download-sbx", SandboxStatus.RUNNING.value)
+
+        with (
+            mock.patch("paasng.platform.agent_sandbox.views.sys_api.get_sandbox_client") as mock_client,
+            mock.patch(
+                "paasng.platform.applications.mixins.get_verified_app_code_from_request",
+                return_value=bk_app.code,
+            ),
+        ):
+            mock_client.return_value.download_file.return_value = b"hello"
+            resp = sys_own_app_api_client.get(
+                f"{_app_scoped_sandbox_url(bk_app.code, sandbox.uuid.hex)}/files/download",
+                data={"path": "/workspace/hello.txt"},
+            )
+
+        assert resp.status_code == status.HTTP_200_OK
+        assert resp.content == b"hello"
+        assert resp["Content-Disposition"] == 'attachment; filename="hello.txt"'
+
+    def test_download_requires_gateway_app_auth(self, sys_own_app_api_client, bk_app: Application):
+        """无网关应用认证时下载返回 403"""
+        sandbox = _new_sandbox(bk_app, "download-no-auth", SandboxStatus.RUNNING.value)
+
+        with mock.patch("paasng.platform.agent_sandbox.views.sys_api.get_sandbox_client") as mock_client:
+            resp = sys_own_app_api_client.get(
+                f"{_app_scoped_sandbox_url(bk_app.code, sandbox.uuid.hex)}/files/download",
+                data={"path": "/workspace/hello.txt"},
+            )
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"
+        mock_client.assert_not_called()
+
+
+class TestSysAppScopedVolume:
+    """应用身份角色 Volume 增删查接口测试"""
+
+    def _volume(self, app: Application, name: str = "vol-demo") -> Volume:
+        return Volume.objects.create(application=app, name=name, tenant_id=app.tenant_id)
+
+    def test_create_and_list_volume(self, sys_own_app_api_client, bk_app: Application):
+        """自身应用管理角色可以为自己应用创建/列出 Volume"""
+        _bind_client_to_app(bk_app.code)
+
+        with mock.patch(
+            "paasng.platform.applications.mixins.get_verified_app_code_from_request",
+            return_value=bk_app.code,
+        ):
+            resp = sys_own_app_api_client.post(
+                _app_scoped_volumes_url(bk_app.code),
+                data={"name": "vol-demo", "display_name": "Demo"},
+                format="json",
+            )
+            assert resp.status_code == status.HTTP_201_CREATED, resp.json()
+            assert resp.json()["name"] == "vol-demo"
+
+            list_resp = sys_own_app_api_client.get(_app_scoped_volumes_url(bk_app.code))
+
+        assert list_resp.status_code == status.HTTP_200_OK
+        assert [item["name"] for item in list_resp.json()] == ["vol-demo"]
+
+    def test_create_volume_duplicate(self, sys_own_app_api_client, bk_app: Application):
+        """同名 Volume 已存在时返回 409"""
+        _bind_client_to_app(bk_app.code)
+        self._volume(bk_app, "dup-vol")
+
+        with mock.patch(
+            "paasng.platform.applications.mixins.get_verified_app_code_from_request",
+            return_value=bk_app.code,
+        ):
+            resp = sys_own_app_api_client.post(
+                _app_scoped_volumes_url(bk_app.code), data={"name": "dup-vol"}, format="json"
+            )
+
+        assert resp.status_code == status.HTTP_409_CONFLICT
+        assert resp.json()["code"] == "AGENT_SANDBOX_VOLUME_ALREADY_EXISTS"
+
+    def test_delete_volume_success(self, sys_own_app_api_client, bk_app: Application):
+        """自身应用管理角色可以删除自己应用的 Volume"""
+        _bind_client_to_app(bk_app.code)
+        volume = self._volume(bk_app, "del-vol")
+
+        with (
+            mock.patch("paasng.platform.agent_sandbox.views.operations.delete_volume") as mock_delete,
+            mock.patch(
+                "paasng.platform.applications.mixins.get_verified_app_code_from_request",
+                return_value=bk_app.code,
+            ),
+        ):
+            resp = sys_own_app_api_client.delete(_app_scoped_volume_url(bk_app.code, volume.uuid))
+
+        assert resp.status_code == status.HTTP_204_NO_CONTENT
+        mock_delete.assert_called_once_with(volume)
+
+    def test_delete_volume_of_other_app_denied(self, sys_own_app_api_client, bk_app: Application):
+        """Volume 不归属路径应用时返回 404"""
+        _bind_client_to_app(bk_app.code)
+        other_app = create_app()
+        volume = self._volume(other_app, "other-vol")
+
+        with (
+            mock.patch("paasng.platform.agent_sandbox.views.operations.delete_volume") as mock_delete,
+            mock.patch(
+                "paasng.platform.applications.mixins.get_verified_app_code_from_request",
+                return_value=bk_app.code,
+            ),
+        ):
+            resp = sys_own_app_api_client.delete(_app_scoped_volume_url(bk_app.code, volume.uuid))
+        assert resp.status_code == status.HTTP_404_NOT_FOUND
+        mock_delete.assert_not_called()
+
+    def test_volume_requires_gateway_app_auth(self, sys_own_app_api_client, bk_app: Application):
+        """无网关应用认证时返回 403"""
+        resp = sys_own_app_api_client.get(_app_scoped_volumes_url(bk_app.code))
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"
+
+    @pytest.mark.parametrize("client_fixture", NON_APP_SCOPED_MAINTAINER_CLIENTS)
+    def test_volume_non_app_scoped_maintainer_denied(
+        self, client_fixture: str, request: pytest.FixtureRequest, bk_app: Application
+    ):
+        """非 NON_SYSTEM_APP_SCOPED_MAINTAINER 调用方返回 403"""
+        client = request.getfixturevalue(client_fixture)
+
+        resp = client.get(_app_scoped_volumes_url(bk_app.code))
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"

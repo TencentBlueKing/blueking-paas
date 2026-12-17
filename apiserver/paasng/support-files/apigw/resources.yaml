@@ -4013,6 +4013,221 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn: Destroy an Agent sandbox of the path application itself with app-scoped maintainer credentials; the caller can only delete sandboxes of its own application
+  /system/agent_sandbox/applications/{app_code}/sandboxes/{sandbox_id}/processes/exec:
+    post:
+      operationId: sys_app_scoped_exec_in_agent_sandbox
+      description: 应用身份角色在自身应用名下的 Agent 沙箱内执行命令（仅供 NON_SYSTEM_APP_SCOPED_MAINTAINER 使用）
+      tags:
+      - Agent沙箱相关接口
+      responses:
+        '200':
+          description: ''
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - cmd
+              properties:
+                cmd:
+                  description: 待执行命令，支持字符串或字符串列表
+                cwd:
+                  type: string
+                  description: 工作目录，不提供时使用沙箱默认工作目录
+                env_vars:
+                  type: object
+                  description: 命令执行环境变量
+                timeout:
+                  type: integer
+                  default: 296
+                  description: 执行超时时间（秒），需小于网关最大超时 300s
+        required: true
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /backend/sys/api/agent_sandbox/applications/{app_code}/sandboxes/{sandbox_id}/processes/exec
+          matchSubpath: false
+          timeout: 300
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Execute a command inside the path application's Agent sandbox with app-scoped maintainer credentials
+  /system/agent_sandbox/applications/{app_code}/sandboxes/{sandbox_id}/files/upload:
+    post:
+      operationId: sys_app_scoped_upload_to_agent_sandbox
+      description: 应用身份角色上传文件到自身应用名下的 Agent 沙箱（仅供 NON_SYSTEM_APP_SCOPED_MAINTAINER 使用）
+      tags:
+      - Agent沙箱相关接口
+      responses:
+        '204':
+          description: No Content
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+              - path
+              - file
+              properties:
+                path:
+                  type: string
+                  description: 文件在沙箱中的目标路径
+                file:
+                  type: string
+                  format: binary
+                  description: 待上传文件内容
+        required: true
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /backend/sys/api/agent_sandbox/applications/{app_code}/sandboxes/{sandbox_id}/files/upload
+          matchSubpath: false
+          timeout: 300
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Upload a file to the path application's Agent sandbox with app-scoped maintainer credentials
+  /system/agent_sandbox/applications/{app_code}/sandboxes/{sandbox_id}/files/download:
+    get:
+      operationId: sys_app_scoped_download_from_agent_sandbox
+      description: 应用身份角色从自身应用名下的 Agent 沙箱下载文件（仅供 NON_SYSTEM_APP_SCOPED_MAINTAINER 使用）
+      tags:
+      - Agent沙箱相关接口
+      parameters:
+      - in: query
+        name: path
+        schema:
+          type: string
+        required: true
+        description: 待下载文件路径
+      responses:
+        '200':
+          description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /backend/sys/api/agent_sandbox/applications/{app_code}/sandboxes/{sandbox_id}/files/download
+          matchSubpath: false
+          timeout: 300
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Download a file from the path application's Agent sandbox with app-scoped maintainer credentials
+  /system/agent_sandbox/applications/{app_code}/volumes/:
+    get:
+      operationId: sys_app_scoped_list_agent_sandbox_volumes
+      description: 应用身份角色查询自身应用下的 Agent 沙箱 Volume 列表（仅供 NON_SYSTEM_APP_SCOPED_MAINTAINER 使用）
+      tags:
+      - Agent沙箱相关接口
+      responses:
+        '200':
+          description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /backend/sys/api/agent_sandbox/applications/{app_code}/volumes/
+          matchSubpath: false
+          timeout: 30
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: List the Agent sandbox volumes owned by the path application with app-scoped maintainer credentials
+    post:
+      operationId: sys_app_scoped_create_agent_sandbox_volume
+      description: 应用身份角色为自身应用创建 Agent 沙箱 Volume（仅供 NON_SYSTEM_APP_SCOPED_MAINTAINER 使用）
+      tags:
+      - Agent沙箱相关接口
+      responses:
+        '201':
+          description: Created
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - name
+              properties:
+                name:
+                  type: string
+                  default: volume 名称，应用下唯一
+                display_name:
+                  type: string
+                  default: 展示名称
+        required: true
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /backend/sys/api/agent_sandbox/applications/{app_code}/volumes/
+          matchSubpath: false
+          timeout: 30
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Create an Agent sandbox volume for the path application with app-scoped maintainer credentials
+  /system/agent_sandbox/applications/{app_code}/volumes/{volume_id}:
+    delete:
+      operationId: sys_app_scoped_delete_agent_sandbox_volume
+      description: 应用身份角色删除自身应用下的 Agent 沙箱 Volume（仅供 NON_SYSTEM_APP_SCOPED_MAINTAINER 使用）
+      tags:
+      - Agent沙箱相关接口
+      responses:
+        '204':
+          description: No Content
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: delete
+          path: /backend/sys/api/agent_sandbox/applications/{app_code}/volumes/{volume_id}
+          matchSubpath: false
+          timeout: 30
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Delete an Agent sandbox volume owned by the path application with app-scoped maintainer credentials
   /agent_sandbox/applications/{app_code}/volumes/:
     post:
       operationId: create_agent_sandbox_volume

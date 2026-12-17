@@ -12,9 +12,9 @@ apigateway:
 
 # 更新了 resource.yaml 后必须修改 title
 release:
-  version: 1.4.26
-  title: "Add sys_app_scoped_destroy_agent_sandbox for app-scoped maintainer role."
-  comment: "Add a system API for app-scoped maintainers (NON_SYSTEM_APP_SCOPED_MAINTAINER) to destroy Agent sandboxes of their own applications."
+  version: 1.4.27
+  title: "Add app-scoped Agent Sandbox process/file/volume APIs for app-scoped maintainer role."
+  comment: "Add system APIs for app-scoped maintainers (NON_SYSTEM_APP_SCOPED_MAINTAINER) to exec/upload/download files and manage volumes of their own Agent sandboxes."
 
 stages:
   - name: "prod"
@@ -186,6 +186,12 @@ grant_permissions:
     resource_names:
       - "sys_app_scoped_create_agent_sandbox"
       - "sys_app_scoped_destroy_agent_sandbox"
+      - "sys_app_scoped_exec_in_agent_sandbox"
+      - "sys_app_scoped_upload_to_agent_sandbox"
+      - "sys_app_scoped_download_from_agent_sandbox"
+      - "sys_app_scoped_list_agent_sandbox_volumes"
+      - "sys_app_scoped_create_agent_sandbox_volume"
+      - "sys_app_scoped_delete_agent_sandbox_volume"
       - "create_agent_sandbox"
       - "destroy_agent_sandbox"
       - "exec_in_agent_sandbox"

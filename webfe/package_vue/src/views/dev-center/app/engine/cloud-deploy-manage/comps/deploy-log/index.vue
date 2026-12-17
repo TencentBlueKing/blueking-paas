@@ -7,8 +7,6 @@
       :title="$t('准备阶段')"
       :data="readyList"
       :interactive="interactive"
-      line-prefix="preparation"
-      @diagnose="$emit('diagnose', $event)"
     />
     <stage-item
       v-if="isShowBuild"
@@ -18,9 +16,7 @@
       can-full-screen
       :data="buildList"
       :interactive="interactive"
-      line-prefix="build"
       style="margin-top: 8px"
-      @diagnose="$emit('diagnose', $event)"
     />
     <deploy-stage-item
       v-if="isShowRelease"
@@ -31,7 +27,6 @@
       :interactive="interactive"
       style="margin-top: 8px"
       :environment="environment"
-      @diagnose="$emit('diagnose', $event)"
     />
     <skip-stage-item
       v-if="isShowSkip"
@@ -115,10 +110,10 @@ export default {
     },
   },
   methods: {
-    // 日志行 id 带阶段前缀，落在对应阶段内滚动
-    locate(lineId) {
+    // 按部署阶段顺序定位首条报错
+    locate() {
       const { readyStageRef, buildStageRef, nowStageRef } = this.$refs;
-      return [readyStageRef, buildStageRef, nowStageRef].some(stage => stage?.locate(lineId));
+      return [readyStageRef, buildStageRef, nowStageRef].some(stage => stage?.locate());
     },
     handleScrollToLocation(type) {
       const $dom = document.querySelector('.paas-deploy-log-wrapper');

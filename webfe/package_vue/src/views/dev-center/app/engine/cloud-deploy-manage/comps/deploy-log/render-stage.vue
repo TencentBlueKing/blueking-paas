@@ -13,10 +13,8 @@
           v-if="interactive"
           ref="logDisplay"
           :ansi-content="ansiContent"
-          :line-prefix="linePrefix"
           class="stage-log-display"
           interactive
-          @diagnose="$emit('diagnose', $event)"
         />
         <template v-else>
           <pre
@@ -92,10 +90,6 @@ export default {
       type: Boolean,
       default: false,
     },
-    linePrefix: {
-      type: String,
-      default: '',
-    },
   },
   data() {
     return {
@@ -115,8 +109,8 @@ export default {
     },
   },
   methods: {
-    locate(lineId) {
-      return this.$refs.logDisplay?.locate(lineId);
+    locate() {
+      return this.$refs.logDisplay?.locate();
     },
     handleScrollToBottom() {
       this.$refs.content.scrollTop = this.$refs.content.scrollHeight;

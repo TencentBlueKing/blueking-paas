@@ -56,6 +56,9 @@ class FakeBkPaaSClient:
     async def validate_app_basic_info(self, name: str, **kwargs: Any) -> AppBasicInfoValidation:
         return self._answer("validate_app_basic_info", {"name": name, **kwargs}, AppBasicInfoValidation(None, None))
 
+    async def bind_service(self, **kwargs: Any) -> None:
+        return self._answer("bind_service", kwargs, None)
+
     async def upload_package_via_link(self, **kwargs: Any) -> None:
         return self._answer("upload_package_via_link", kwargs, None)
 

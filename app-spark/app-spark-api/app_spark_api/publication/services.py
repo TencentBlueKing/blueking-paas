@@ -149,7 +149,7 @@ async def start_publish(
     :raises PublicationAppNameConflictError: 首次发布时应用名称已被开发者中心的其他应用使用。
     :raises PublicationTaskInProgressError: 项目已有发布任务在进行。
     :raises PublicationProjectGoneError: 项目刚被删除。
-    :raises PublicationSubmitError: 开发者中心提前拒绝了应用 ID 或名称（不建任务），或创建应用失败（任务已记为失败）。
+    :raises PublicationSubmitError: 开发者中心提前拒绝了应用 ID 或名称（不建任务），或创建应用、绑定增强服务失败（任务已记为失败）。
     """
     # 发布暂不支持选版本，前端不传版本时发最新的；任务里记下实际发的版本，线上版本和失败记录据此展示。
     if version_id is None:

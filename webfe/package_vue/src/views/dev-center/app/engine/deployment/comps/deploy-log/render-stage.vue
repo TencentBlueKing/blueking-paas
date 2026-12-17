@@ -9,12 +9,23 @@
         ref="content"
         class="content"
       >
-        <pre
-          v-for="(item, index) in data"
-          :key="index"
-          class="log-item"
-          v-dompurify-html="item"
+        <log-display
+          v-if="interactive"
+          ref="logDisplay"
+          class="stage-log-display"
+          :ansi-content="ansiContent"
+          :line-prefix="linePrefix"
+          interactive
+          @diagnose="$emit('diagnose', $event)"
         />
+        <template v-else>
+          <pre
+            v-for="(item, index) in data"
+            :key="index"
+            class="log-item"
+            v-dompurify-html="item.html"
+          />
+        </template>
       </section>
       <div
         v-if="isShowFullScreen"
@@ -46,15 +57,18 @@
           v-for="(item, index) in data"
           :key="index"
           class="log-item"
-          v-dompurify-html="item"
+          v-dompurify-html="item.html"
         />
       </div>
     </bk-dialog>
   </div>
 </template>
 <script>
+import LogDisplay from '@/components/log-display';
+
 export default {
   name: '',
+  components: { LogDisplay },
   props: {
     title: {
       type: String,
@@ -72,6 +86,11 @@ export default {
       type: String,
       default: '',
     },
+    interactive: Boolean,
+    linePrefix: {
+      type: String,
+      default: '',
+    },
   },
   data() {
     return {
@@ -79,6 +98,9 @@ export default {
     };
   },
   computed: {
+    ansiContent() {
+      return this.data.map(log => log.line.replace(/\r?\n$/, '')).join('\n');
+    },
     isShowFullScreen() {
       return this.canFullScreen && this.data.length > 0;
     },
@@ -87,6 +109,9 @@ export default {
     },
   },
   methods: {
+    locate(lineId) {
+      return this.$refs.logDisplay?.locate(lineId);
+    },
     handleScrollToBottom() {
       this.$refs.content.scrollTop = this.$refs.content.scrollHeight;
       if (this.fullDialogVisiable) {
@@ -130,6 +155,10 @@ export default {
             width: 100%;
             max-height: 500px;
             overflow-y: auto;
+            .stage-log-display {
+                padding: 0 20px 0 0;
+                color: #c4c6cc;
+            }
             &::-webkit-scrollbar {
                 width: 4px;
                 background-color: lighten(transparent, 80%);

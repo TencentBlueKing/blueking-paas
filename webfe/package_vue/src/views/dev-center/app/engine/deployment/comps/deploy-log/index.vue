@@ -5,6 +5,9 @@
       ref="readyStageRef"
       :title="$t('准备阶段')"
       :data="readyList"
+      :interactive="interactive"
+      line-prefix="preparation"
+      @diagnose="$emit('diagnose', $event)"
     />
     <stage-item
       v-if="isShowBuild"
@@ -12,7 +15,10 @@
       :title="$t('构建阶段')"
       can-full-screen
       :data="buildList"
+      :interactive="interactive"
+      line-prefix="build"
       style="margin-top: 8px;"
+      @diagnose="$emit('diagnose', $event)"
     />
     <deploy-stage-item
       v-if="isShowRelease"
@@ -69,6 +75,7 @@ export default {
       type: String,
       default: 'stag',
     },
+    interactive: Boolean,
   },
   data() {
     return {};
@@ -86,15 +93,22 @@ export default {
   },
   watch: {
     buildList: {
-      handler() {
-        this.$nextTick(() => {
-          this.$refs.buildStageRef && this.$refs.buildStageRef.handleScrollToBottom();
-        });
-      },
+      handler: 'scrollBuildLogToBottom',
       immediate: true,
     },
+    // 失败时切换为逐行展示，行高变化后仍保持构建日志滚动到底部。
+    interactive: 'scrollBuildLogToBottom',
   },
   methods: {
+    scrollBuildLogToBottom() {
+      this.$nextTick(() => {
+        this.$refs.buildStageRef?.handleScrollToBottom();
+      });
+    },
+    locate(lineId) {
+      const { readyStageRef, buildStageRef } = this.$refs;
+      return [readyStageRef, buildStageRef].some(stage => stage?.locate(lineId));
+    },
     handleScrollToLocation(type) {
       const $dom = document.querySelector('.paas-deploy-log-wrapper');
       if (type === 'preparation') {

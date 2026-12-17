@@ -16,6 +16,7 @@ import {
   getInterruptConfirmText,
   getPublicationLinks,
   getPublicationTriggerLabel,
+  getUnseenResultFingerprint,
   hasNewPublicationVersion,
   resolvePublicationView,
   resolveTaskSettlement,
@@ -332,4 +333,17 @@ test('background finish notices match task kind and status', () => {
     getBackgroundFinishNotice({ kind: 'unpublish', status: 'failed' }),
     { theme: 'error', message: '下架失败，打开发布面板查看原因' },
   );
+});
+
+test('getUnseenResultFingerprint is deterministic for unpublish success snapshots', () => {
+  const unpublished = state({
+    online: null,
+    app_code: 'p-1',
+    latest_version_id: 'v2',
+    unseen_result: { kind: 'unpublish', status: 'successful' },
+  });
+  const first = getUnseenResultFingerprint(unpublished);
+  const second = getUnseenResultFingerprint(unpublished);
+  assert.equal(first, 'unpublish:successful:p-1:v2');
+  assert.equal(first, second);
 });

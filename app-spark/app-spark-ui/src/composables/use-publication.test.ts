@@ -305,3 +305,142 @@ test('forced pull waits for in-flight GET and issues a fresh request to detect n
   assert.equal(callsOf('getPublication').length, 3);
   assert.equal(api.hasNewVersion.value, true);
 });
+
+test('multiple forced pulls during an in-flight GET coalesce into a single fresh follow-up GET', async () => {
+  let resolveInFlight!: (data: PublicationResponse) => void;
+  let callIndex = 0;
+  handlers.getPublication = () => {
+    callIndex += 1;
+    if (callIndex === 1) {
+      return Promise.resolve(snapshot({ online: onlineV1, latest_version_id: 'v1' }));
+    }
+    if (callIndex === 2) {
+      return new Promise((resolve) => {
+        resolveInFlight = resolve;
+      });
+    }
+    return Promise.resolve(snapshot({ online: onlineV1, latest_version_id: 'v2' }));
+  };
+
+  const { api } = mountPublication();
+  await settle();
+
+  const inFlight = api.pull(true);
+  const forcedA = api.pull(true, { preserveActionError: true, force: true });
+  const forcedB = api.pull(true, { preserveActionError: true, force: true });
+  resolveInFlight(snapshot({ online: onlineV1, latest_version_id: 'v1' }));
+  await Promise.all([inFlight, forcedA, forcedB]);
+
+  assert.equal(callsOf('getPublication').length, 3);
+  assert.equal(api.hasNewVersion.value, true);
+});
+
+test('unpublish 202 terminal snapshot emits settlement only once even if a concurrent GET saw task=unpublish', async () => {
+  const initialOnline = snapshot({ online: onlineV1 });
+  const runningUnpublish = snapshot({ online: onlineV1, task: unpublishTask() });
+  const failedTerminal = snapshot({
+    online: onlineV1,
+    task: null,
+    last_failure: {
+      kind: 'unpublish',
+      version_id: 'v1',
+      is_update: true,
+      error: '下架失败',
+      failed_at: '2026-12-15T03:45:00.000Z',
+      detail_url: null,
+    },
+    unseen_result: { kind: 'unpublish', status: 'failed' },
+  });
+
+  let getCount = 0;
+  handlers.getPublication = async () => {
+    getCount += 1;
+    return getCount === 1 ? initialOnline : runningUnpublish;
+  };
+
+  let resolveUnpublish!: (data: PublicationResponse) => void;
+  handlers.unpublishProject = () => new Promise((resolve) => {
+    resolveUnpublish = resolve;
+  });
+
+  const { api, settlements } = mountPublication();
+  await settle();
+
+  const pendingUnpublish = api.unpublish();
+  // 在 POST unpublish/ 在途期间，一次新 GET 先拿到了 task=unpublish。
+  await api.pull(true, { preserveActionError: true });
+  assert.equal(api.publication.value?.task?.kind, 'unpublish');
+
+  resolveUnpublish(failedTerminal);
+  await pendingUnpublish;
+
+  assert.equal(settlements.length, 1);
+  assert.equal(settlements[0].type, 'result');
+});
+
+test('concurrent GET seeing interrupted task=null before POST interrupt 202 still emits interrupted once', async () => {
+  const running = snapshot({ online: onlineV1, task: publishTask() });
+  const interrupted = snapshot({ online: onlineV1, task: null });
+
+  let getCount = 0;
+  handlers.getPublication = async () => {
+    getCount += 1;
+    return getCount === 1 ? running : interrupted;
+  };
+
+  let resolveInterrupt!: (data: PublicationResponse) => void;
+  handlers.interruptPublication = () => new Promise((resolve) => {
+    resolveInterrupt = resolve;
+  });
+
+  const { api, settlements } = mountPublication();
+  await settle();
+
+  const pendingInterrupt = api.interruptPublish();
+  // 并发 GET 在 POST 返回前先把本地 task 清空；此时尚未收到 202，不会误报。
+  await api.pull(true, { preserveActionError: true });
+  assert.equal(api.publication.value?.task, null);
+  assert.deepEqual(settlements, []);
+
+  // POST 202 回来确认中断已被受理，基于发起前基线补发一次 interrupted。
+  resolveInterrupt(interrupted);
+  await pendingInterrupt;
+
+  assert.deepEqual(settlements, [{ type: 'interrupted' }]);
+});
+
+test('concurrent GET seeing publish win before POST interrupt 202 emits real result once without interrupted', async () => {
+  const running = snapshot({ online: onlineV1, task: publishTask() });
+  const wonPublish = snapshot({
+    online: onlineV2,
+    task: null,
+    unseen_result: { kind: 'publish', status: 'successful' },
+  });
+
+  let getCount = 0;
+  handlers.getPublication = async () => {
+    getCount += 1;
+    return getCount === 1 ? running : wonPublish;
+  };
+
+  let resolveInterrupt!: (data: PublicationResponse) => void;
+  handlers.interruptPublication = () => new Promise((resolve) => {
+    resolveInterrupt = resolve;
+  });
+
+  const { api, settlements } = mountPublication();
+  await settle();
+
+  const pendingInterrupt = api.interruptPublish();
+  // 并发 GET 在 POST 返回前已经观察到发布抢先成功，先按真实结果结算一次。
+  await api.pull(true, { preserveActionError: true });
+  assert.equal(settlements.length, 1);
+  assert.equal(settlements[0].type, 'result');
+
+  // POST 202 返回后不能误报 interrupted，也不能重复触发 result 结算。
+  resolveInterrupt(wonPublish);
+  await pendingInterrupt;
+
+  assert.equal(settlements.length, 1);
+  assert.equal(settlements[0].type, 'result');
+});

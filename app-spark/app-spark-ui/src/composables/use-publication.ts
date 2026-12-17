@@ -47,6 +47,14 @@ export interface UsePublicationOptions {
   onSettlement?: (settlement: PublicationSettlement) => void;
 }
 
+interface ApplyResponseOptions {
+  preserveActionError?: boolean;
+  /** POST 202 当场返回 task=null + unseen_result（如提交即失败）时，允许无前置任务也结算一次。 */
+  settleUnseenWithoutPrevTask?: boolean;
+  /** 中断 POST 202 在途期间若并发 GET 已清空本地 task，用发起前基线补一次中断归因。 */
+  fallbackPrevForSettlement?: PublicationResponse | null;
+}
+
 const isStopPollingError = (error: unknown): boolean => (
   isApiError(error, ApiErrorCode.RESOURCE_NOT_FOUND)
   || isApiError(error, ApiErrorCode.AUTHENTICATION_REQUIRED)
@@ -82,6 +90,9 @@ export const usePublication = (
   let requestSequence = 0;
   let appliedSequence = 0;
   let pullPromise: Promise<PublicationResponse | null> | null = null;
+  // 在途 GET 期间收到的多次强制刷新（如对话结束 + 回写完成）合并为一次紧随其后的新 GET。
+  let queuedForcedPull: Promise<PublicationResponse | null> | null = null;
+  let queuedPreserveActionError = true;
 
   const stopPolling = () => {
     if (timer == null) return;
@@ -102,7 +113,7 @@ export const usePublication = (
     data: PublicationResponse,
     requestGeneration: number,
     sequence: number,
-    applyOptions: { preserveActionError?: boolean } = {},
+    applyOptions: ApplyResponseOptions = {},
   ) => {
     if (requestGeneration !== generation || sequence < appliedSequence) return false;
     appliedSequence = sequence;
@@ -130,12 +141,37 @@ export const usePublication = (
       return true;
     }
 
-    const settlement = resolveTaskSettlement(
+    let settlement = resolveTaskSettlement(
       projectId.value,
       prev,
       data,
       interruptIntent.value,
     );
+
+    // 竞态补偿：中断 POST 在途期间若有并发 GET 先观察到 task=null，此时本地尚无已受理意图。
+    // POST 确认受理后用发起前基线补判一次；只补发 interrupted，避免对并发 GET 已结算的真实结果重复通知。
+    if (!settlement && !prev?.task && applyOptions.fallbackPrevForSettlement?.task) {
+      const fallback = resolveTaskSettlement(
+        projectId.value,
+        applyOptions.fallbackPrevForSettlement,
+        data,
+        interruptIntent.value,
+      );
+      if (fallback?.type === 'interrupted') settlement = fallback;
+    }
+
+    // 202 立即失败快照（如提交下架当场失败）没有经过运行态，统一由这里唯一出口结算一次。
+    if (!settlement && applyOptions.settleUnseenWithoutPrevTask && data.unseen_result) {
+      const fingerprint = getUnseenResultFingerprint(data);
+      if (fingerprint) {
+        settlement = {
+          type: 'result',
+          unseen: data.unseen_result,
+          fingerprint,
+        };
+      }
+    }
+
     interruptIntent.value = null;
     schedulePolling();
     if (settlement) options.onSettlement?.(settlement);
@@ -150,12 +186,21 @@ export const usePublication = (
     if (!id || !pageVisible.value) return null;
     if (pullPromise) {
       if (!pullOptions.force) return pullPromise;
-      const pendingGeneration = generation;
-      await pullPromise;
-      if (pendingGeneration !== generation || projectId.value !== id || !pageVisible.value) {
-        return null;
+      if (queuedForcedPull) {
+        if (!pullOptions.preserveActionError) queuedPreserveActionError = false;
+        return queuedForcedPull;
       }
-      if (pullPromise) return pullPromise;
+      const pendingGeneration = generation;
+      queuedPreserveActionError = Boolean(pullOptions.preserveActionError);
+      const nextPull = pullPromise.then(() => {
+        if (queuedForcedPull === nextPull) queuedForcedPull = null;
+        if (pendingGeneration !== generation || projectId.value !== id || !pageVisible.value) {
+          return null;
+        }
+        return pull(true, { preserveActionError: queuedPreserveActionError });
+      });
+      queuedForcedPull = nextPull;
+      return nextPull;
     }
 
     const requestGeneration = generation;
@@ -201,49 +246,47 @@ export const usePublication = (
     await pull(true, { preserveActionError });
   };
 
-  const deployLatest = async (appName?: string): Promise<PublicationActionResult> => {
+  /** 统一写操作的请求序号屏障、状态复位与错误分流，避免三个动作各自维护一份样板代码。 */
+  const runPublicationAction = async (
+    action: Exclude<PublicationSubmittingAction, null>,
+    config: {
+      fallbackError: string;
+      syncErrorCodes: readonly string[];
+      run: () => Promise<PublicationResponse>;
+      onSuccess: (
+        data: PublicationResponse,
+        requestGeneration: number,
+        responseSequence: number,
+        id: string,
+      ) => Promise<boolean> | boolean;
+      onError?: (error: unknown, detail: string) => boolean;
+      beforeSubmit?: () => void;
+      onErrorCleanup?: () => void;
+    },
+  ): Promise<PublicationActionResult> => {
     const id = projectId.value;
-    const current = publication.value;
-    if (!id || !current?.latest_version_id || current.task || submitting.value) {
-      return { ok: false };
-    }
-
     const requestGeneration = generation;
     const barrierSequence = ++requestSequence;
-    // 这一刻之后，发得更早的状态查询即使晚回来，也不能把即将开始的任务覆盖掉。
+    // 这一刻之后，发得更早的状态查询即使晚回来，也不能把本次写操作的新快照覆盖掉。
     appliedSequence = barrierSequence;
-    const name = appName?.trim();
     actionError.value = '';
-    conflictedAppName.value = null;
-    submittingAction.value = 'publish';
+    submittingAction.value = action;
     stopPolling();
+    config.beforeSubmit?.();
 
     try {
-      const data = await publishProject(
-        id,
-        createLatestPublishRequest(current, name),
-      );
-      // POST 进行期间可能因面板打开或页面恢复触发了 GET。发布响应是本次操作的权威结果，
-      // 在返回时重新取序号，确保这些中途发出的旧快照不能盖掉已经创建好的任务。
+      const data = await config.run();
+      // POST 进行期间可能因面板打开或页面恢复触发了 GET。写操作响应是本次动作的权威结果，
+      // 在返回时重新取序号，确保中途发出的旧快照不能覆盖新状态。
       if (requestGeneration !== generation || projectId.value !== id) return { ok: false };
       const responseSequence = ++requestSequence;
-      if (!applyResponse(data, requestGeneration, responseSequence)) return { ok: false };
-
-      // 等掉 POST 之前已经在路上的 GET，再主动取一次完整快照。这样即使发布响应与「确认已读」
-      // 同时发生，任务状态和后续轮询也会按服务端最新结果恢复。
-      if (pullPromise) await pullPromise;
-      if (
-        requestGeneration === generation
-        && projectId.value === id
-        && pageVisible.value
-      ) {
-        await pull(true);
-      }
-      return { ok: true };
+      const ok = await config.onSuccess(data, requestGeneration, responseSequence, id);
+      return { ok };
     } catch (error) {
       if (requestGeneration !== generation) return { ok: false };
-      const detail = readableErrorMessage(error, '发布失败，请稍后重试');
-      if (isApiError(error, ApiErrorCode.PUBLICATION_TASK_IN_PROGRESS)) {
+      config.onErrorCleanup?.();
+      const detail = readableErrorMessage(error, config.fallbackError);
+      if (config.syncErrorCodes.some(code => isApiError(error, code))) {
         await refreshAfterActionError(requestGeneration, id, false);
         return { ok: false, transientMessage: detail };
       }
@@ -252,22 +295,62 @@ export const usePublication = (
         actionError.value = detail;
         return { ok: false };
       }
-      if (isApiError(error, ApiErrorCode.PUBLICATION_NO_VERSION) && publication.value) {
-        publication.value = { ...publication.value, latest_version_id: null };
-      } else if (isApiError(error, ApiErrorCode.PUBLICATION_APP_NAME_CONFLICT) && name) {
-        // 重名时后端没有建任务，用户改个名字再发即可，提示交给名称输入框。
-        conflictedAppName.value = name;
-      } else {
+      if (!config.onError?.(error, detail)) {
         actionError.value = detail;
         void refreshAfterActionError(requestGeneration, id, true);
       }
       schedulePolling();
       return { ok: false };
     } finally {
-      if (requestGeneration === generation && submittingAction.value === 'publish') {
+      if (requestGeneration === generation && submittingAction.value === action) {
         submittingAction.value = null;
       }
     }
+  };
+
+  const deployLatest = async (appName?: string): Promise<PublicationActionResult> => {
+    const id = projectId.value;
+    const current = publication.value;
+    if (!id || !current?.latest_version_id || current.task || submitting.value) {
+      return { ok: false };
+    }
+
+    const name = appName?.trim();
+    return runPublicationAction('publish', {
+      fallbackError: '发布失败，请稍后重试',
+      syncErrorCodes: [ApiErrorCode.PUBLICATION_TASK_IN_PROGRESS],
+      beforeSubmit: () => {
+        conflictedAppName.value = null;
+      },
+      run: () => publishProject(id, createLatestPublishRequest(current, name)),
+      onSuccess: async (data, requestGeneration, responseSequence, targetId) => {
+        if (!applyResponse(data, requestGeneration, responseSequence)) return false;
+
+        // 等掉 POST 之前已经在路上的 GET，再主动取一次完整快照。这样即使发布响应与「确认已读」
+        // 同时发生，任务状态和后续轮询也会按服务端最新结果恢复。
+        if (pullPromise) await pullPromise;
+        if (
+          requestGeneration === generation
+          && projectId.value === targetId
+          && pageVisible.value
+        ) {
+          await pull(true);
+        }
+        return true;
+      },
+      onError: (error) => {
+        if (isApiError(error, ApiErrorCode.PUBLICATION_NO_VERSION) && publication.value) {
+          publication.value = { ...publication.value, latest_version_id: null };
+          return true;
+        }
+        if (isApiError(error, ApiErrorCode.PUBLICATION_APP_NAME_CONFLICT) && name) {
+          // 重名时后端没有建任务，用户改个名字再发即可，提示交给名称输入框。
+          conflictedAppName.value = name;
+          return true;
+        }
+        return false;
+      },
+    });
   };
 
   const interruptPublish = async (): Promise<PublicationActionResult> => {
@@ -285,44 +368,22 @@ export const usePublication = (
     const intent = createInterruptIntent(id, current);
     if (!intent) return { ok: false };
 
-    const requestGeneration = generation;
-    const barrierSequence = ++requestSequence;
-    appliedSequence = barrierSequence;
-    actionError.value = '';
-    submittingAction.value = 'interrupt';
-    stopPolling();
-
-    try {
-      const data = await interruptPublication(id);
-      if (requestGeneration !== generation || projectId.value !== id) return { ok: false };
-      intent.accepted = true;
-      interruptIntent.value = intent;
-      const responseSequence = ++requestSequence;
-      applyResponse(data, requestGeneration, responseSequence);
-      return { ok: true };
-    } catch (error) {
-      if (requestGeneration !== generation) return { ok: false };
-      if (interruptIntent.value === intent) interruptIntent.value = null;
-      const detail = readableErrorMessage(error, '中断发布失败，请稍后重试');
-      if (isApiError(error, ApiErrorCode.PUBLICATION_NOT_INTERRUPTIBLE)) {
-        await refreshAfterActionError(requestGeneration, id, false);
-        return { ok: false, transientMessage: detail };
-      }
-      if (isStopPollingError(error)) {
-        stopPolling();
-        actionError.value = detail;
-        return { ok: false };
-      }
-      // 409 PUBLICATION_INTERRUPT_CONFLICT 或 5xx / 网络异常：展示原因、恢复可操作态、同步状态并继续轮询。
-      actionError.value = detail;
-      schedulePolling();
-      void refreshAfterActionError(requestGeneration, id, true);
-      return { ok: false };
-    } finally {
-      if (requestGeneration === generation && submittingAction.value === 'interrupt') {
-        submittingAction.value = null;
-      }
-    }
+    return runPublicationAction('interrupt', {
+      fallbackError: '中断发布失败，请稍后重试',
+      syncErrorCodes: [ApiErrorCode.PUBLICATION_NOT_INTERRUPTIBLE],
+      run: () => interruptPublication(id),
+      onSuccess: (data, requestGeneration, responseSequence) => {
+        intent.accepted = true;
+        interruptIntent.value = intent;
+        applyResponse(data, requestGeneration, responseSequence, {
+          fallbackPrevForSettlement: current,
+        });
+        return true;
+      },
+      onErrorCleanup: () => {
+        if (interruptIntent.value === intent) interruptIntent.value = null;
+      },
+    });
   };
 
   const unpublish = async (): Promise<PublicationActionResult> => {
@@ -332,54 +393,20 @@ export const usePublication = (
       return { ok: false };
     }
 
-    const requestGeneration = generation;
-    const barrierSequence = ++requestSequence;
-    appliedSequence = barrierSequence;
-    actionError.value = '';
-    submittingAction.value = 'unpublish';
-    stopPolling();
-
-    try {
-      const data = await unpublishProject(id);
-      if (requestGeneration !== generation || projectId.value !== id) return { ok: false };
-      const responseSequence = ++requestSequence;
-      const applied = applyResponse(data, requestGeneration, responseSequence);
-      // 若下架提交当场失败，后端仍可能返回 202 + task=null + last_failure + unseen_result。
-      // 此时 prev.task 为空，补发一次 result 结算以便浮层已关闭时也能提醒用户。
-      if (applied && !data.task && data.unseen_result) {
-        const fingerprint = getUnseenResultFingerprint(data);
-        if (fingerprint) {
-          options.onSettlement?.({
-            type: 'result',
-            unseen: data.unseen_result,
-            fingerprint,
-          });
-        }
-      }
-      return { ok: true };
-    } catch (error) {
-      if (requestGeneration !== generation) return { ok: false };
-      const detail = readableErrorMessage(error, '下架失败，请稍后重试');
-      if (
-        isApiError(error, ApiErrorCode.PUBLICATION_NOT_ONLINE)
-        || isApiError(error, ApiErrorCode.PUBLICATION_TASK_IN_PROGRESS)
-      ) {
-        await refreshAfterActionError(requestGeneration, id, false);
-        return { ok: false, transientMessage: detail };
-      }
-      if (isStopPollingError(error)) {
-        stopPolling();
-        actionError.value = detail;
-        return { ok: false };
-      }
-      actionError.value = detail;
-      void refreshAfterActionError(requestGeneration, id, true);
-      return { ok: false };
-    } finally {
-      if (requestGeneration === generation && submittingAction.value === 'unpublish') {
-        submittingAction.value = null;
-      }
-    }
+    return runPublicationAction('unpublish', {
+      fallbackError: '下架失败，请稍后重试',
+      syncErrorCodes: [
+        ApiErrorCode.PUBLICATION_NOT_ONLINE,
+        ApiErrorCode.PUBLICATION_TASK_IN_PROGRESS,
+      ],
+      run: () => unpublishProject(id),
+      onSuccess: (data, requestGeneration, responseSequence) => {
+        applyResponse(data, requestGeneration, responseSequence, {
+          settleUnseenWithoutPrevTask: true,
+        });
+        return true;
+      },
+    });
   };
 
   const acknowledgeResult = async () => {
@@ -407,6 +434,7 @@ export const usePublication = (
     requestSequence = 0;
     appliedSequence = 0;
     pullPromise = null;
+    queuedForcedPull = null;
     stopPolling();
     publication.value = null;
     loadError.value = '';

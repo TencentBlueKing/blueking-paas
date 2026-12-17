@@ -106,18 +106,17 @@ const isSameOnlineVersion = (
 /** 构造一次未读结果的去重指纹，避免浮层关闭期间重复弹提醒。 */
 export const getUnseenResultFingerprint = (
   publication: PublicationResponse,
-  previousTaskKey: string | null = null,
 ): string | null => {
   const unseen = publication.unseen_result;
   if (!unseen) return null;
   if (unseen.status === 'failed') {
     const failureKey = getPublicationFailureKey(publication.last_failure);
-    return `${unseen.kind}:failed:${failureKey ?? previousTaskKey ?? ''}`;
+    return `${unseen.kind}:failed:${failureKey ?? ''}`;
   }
   if (unseen.kind === 'publish') {
     return `publish:successful:${publication.online?.version_id ?? ''}:${publication.online?.published_at ?? ''}`;
   }
-  return `unpublish:successful:${previousTaskKey ?? ''}:${publication.latest_version_id ?? ''}`;
+  return `unpublish:successful:${publication.app_code ?? ''}:${publication.latest_version_id ?? ''}`;
 };
 
 /**
@@ -134,7 +133,7 @@ export const resolveTaskSettlement = (
 ): PublicationSettlement | null => {
   if (!prev?.task || next.task) return null;
   const prevTaskKey = getPublicationTaskKey(prev.task);
-  const fingerprint = getUnseenResultFingerprint(next, prevTaskKey);
+  const fingerprint = getUnseenResultFingerprint(next);
 
   const matchedAcceptedInterrupt = Boolean(
     interruptIntent

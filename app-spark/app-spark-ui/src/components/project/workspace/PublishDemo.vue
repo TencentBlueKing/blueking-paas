@@ -566,16 +566,17 @@ watch(() => publication.value?.task, (task) => {
   if (task) lastNotifiedFingerprint = '';
 });
 
-// 每轮对话结束或异步回写完成后可能产生新的代码检查点，及时刷新 latest_version_id 以便开放「发布 / 更新版本」。
+// 每轮对话结束或异步回写完成后可能产生新的代码检查点，强制刷新 latest_version_id 以便开放「发布 / 更新版本」。
+// 同一轮内多个完成事件若撞上在途 GET，会在 usePublication 内部自动合并为一次新查询。
 watch(projectStatus, (next, prev) => {
   if (prev && prev !== 'idle' && next === 'idle' && projectId.value) {
-    void pull(true, { preserveActionError: true });
+    void pull(true, { preserveActionError: true, force: true });
   }
 });
 
 watch(replicationPending, (pending, prev) => {
   if (prev && !pending && projectId.value) {
-    void pull(true, { preserveActionError: true });
+    void pull(true, { preserveActionError: true, force: true });
   }
 });
 

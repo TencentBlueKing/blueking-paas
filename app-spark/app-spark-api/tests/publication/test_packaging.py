@@ -20,8 +20,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from app_spark_api.agent.conversations import checkpoints
 from app_spark_api.agent.conversations.models import Conversation
-from app_spark_api.agent.conversations.state_models import ConversationCheckpoint
 from app_spark_api.core.projects.models import Project
 from app_spark_api.publication.packaging import (
     PACKAGE_URL_EXPIRES_IN,
@@ -39,39 +39,44 @@ TAG = "app-spark/checkpoint/run-1"
 COMMIT = "3f2a1bc" + "0" * 33
 
 
+async def report_checkpoint(conversation: Conversation, tag: str, commit: str, *, completed: bool = True):
+    await checkpoints.arecord(
+        conversation.id,
+        run_id=tag.rsplit("/", 1)[-1],
+        commit=commit,
+        tag=tag,
+        context_version=1,
+        completed=completed,
+        log_seq=0,
+        ui_event_seq=0,
+        state_epoch=conversation.state_epoch,
+    )
+
+
 async def test_only_checkpoints_of_the_project_are_versions(project, bk_user):
     other = await Project.objects.acreate(id="other", name="Other", owner=bk_user.pk, tenant_id=project.tenant_id)
     conversation = await Conversation.objects.acreate(
         project=other, number=1, owner=bk_user, tenant_id=other.tenant_id
     )
-    await ConversationCheckpoint.objects.acreate(
-        conversation=conversation, run_id="run-1", commit=COMMIT, tag=TAG, context_version=1
-    )
+    await report_checkpoint(conversation, TAG, COMMIT)
 
     assert await aversion_exists(other, TAG)
     assert not await aversion_exists(project, TAG)
 
 
-async def test_the_latest_version_is_the_last_checkpoint_recorded_in_the_project(project, bk_user):
+async def test_the_latest_recorded_complete_checkpoint_is_published(project, bk_user):
     assert await alatest_version(project) is None
 
     first = await Conversation.objects.acreate(project=project, number=1, owner=bk_user, tenant_id=project.tenant_id)
     second = await Conversation.objects.acreate(project=project, number=2, owner=bk_user, tenant_id=project.tenant_id)
-    # 上下文版本更高也不算新：只看登记先后，跨会话也一样。
-    await ConversationCheckpoint.objects.acreate(
-        conversation=second, run_id="run-1", commit="a" * 40, tag="app-spark/checkpoint/run-1", context_version=9
-    )
-    await ConversationCheckpoint.objects.acreate(
-        conversation=first, run_id="run-2", commit="b" * 40, tag="app-spark/checkpoint/run-2", context_version=1
-    )
+    # 后登记的完整检查点就是最新版本，不从标签名推断时间。中断的检查点不能发布。
+    await report_checkpoint(second, "v20261125-123456", "a" * 40)
+    await report_checkpoint(first, "v20261125-123455", "b" * 40)
+    await report_checkpoint(first, "v20261125-123457", "c" * 40, completed=False)
 
-    other = await Project.objects.acreate(id="other", name="Other", owner=bk_user.pk, tenant_id=project.tenant_id)
-    elsewhere = await Conversation.objects.acreate(project=other, number=1, owner=bk_user, tenant_id=other.tenant_id)
-    await ConversationCheckpoint.objects.acreate(
-        conversation=elsewhere, run_id="run-3", commit="c" * 40, tag="app-spark/checkpoint/run-3", context_version=1
-    )
-
-    assert await alatest_version(project) == "app-spark/checkpoint/run-2"
+    assert await alatest_version(project) == "v20261125-123455"
+    assert await aversion_exists(project, "v20261125-123455")
+    assert not await aversion_exists(project, "v20261125-123457")
 
 
 async def test_packing_uploads_the_tag_and_signs_a_short_lived_link(project, monkeypatch):

@@ -43,16 +43,6 @@ from app_spark_agent.git.workspace import GitWorkspace
 logger = logging.getLogger(__name__)
 
 
-# Namespaced so a checkpoint tag can never collide with a tag the project itself created, and
-# so every tag this platform owns can be recognised -- and reclaimed -- by prefix alone.
-CHECKPOINT_TAG_PREFIX = "app-spark/checkpoint/"
-
-
-def checkpoint_tag(run_id: str) -> str:
-    """Name the immovable tag that pins one turn's commit."""
-    return f"{CHECKPOINT_TAG_PREFIX}{run_id}"
-
-
 @dataclass(frozen=True)
 class Checkpoint:
     """One restore point: which commit, pinned under which tag, produced by which turn.
@@ -518,26 +508,24 @@ class WorkspaceSaver:
             await self._report(unreported)
 
     async def _push_and_pin(self) -> bool:
-        """Push the branch and pin the new tip under its checkpoint tag.
+        """推送工作分支并为本轮提交打上检查点标签，返回远端是否已确认保存。"""
 
-        :return: Whether the work reached the remote.
-        """
+        # 提交和推送共用一把锁，避免打标签时分支已指向下一轮提交。
         async with self._git_lock:
-            # Re-checked under the lock: a commit may have landed since the caller looked.
+            # 等锁期间其他推送可能已完成，拿到锁后再确认一次。
             if self._status.local_sha == self._status.pushed_sha:
                 return True
+
             turn = self._pending_turn
             self._status = replace(self._status, state=SaveState.PUSHING, detail="")
             try:
                 pushed = await asyncio.to_thread(self.workspace.push)
-                # Pinned after the push, never before: a tag on a commit the remote does not
-                # have would be a checkpoint pointing at nothing.
-                tag = checkpoint_tag(turn.run_id) if turn is not None else ""
-                if tag:
-                    await asyncio.to_thread(self.workspace.tag_checkpoint, tag, pushed)
+
+                # 标签重名时会换名，上报检查点必须用远端最终确认的名字。
+                tag = await asyncio.to_thread(self.workspace.tag_checkpoint, pushed) if turn is not None else ""
             except _NEEDS_ATTENTION as exc:
                 self._fail(str(exc), retriable=False)
-                # With the traceback, because this one is going to need somebody to read it.
+                # 这类错误需要人工处理，保留调用栈方便排查。
                 logger.exception("the workspace could not be pushed and retrying will not help")
                 return False
             except GitError as exc:

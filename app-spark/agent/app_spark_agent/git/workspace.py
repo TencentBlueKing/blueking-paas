@@ -1,18 +1,9 @@
-"""The workspace as a Git working tree: attach it to a remote, commit it, push it, restore it.
+"""管理工作区的 Git 操作，包括关联远端仓库、提交、推送和恢复。
 
-Nothing here knows about runs, conversations, or HTTP. That separation is the point of the stage
-this module lands in: the end-of-run barrier is a bad place to discover that Git behaves
-differently than assumed, so every Git behaviour worth relying on is settled and tested here
-first, against real ``git`` processes and a real remote.
+这里不依赖对话、运行状态或 HTTP，便于用真实的 Git 进程和远端仓库独立验证保存行为。
 
-Two invariants hold throughout and are not configurable:
-
-- **One remote, one branch.** Every push targets ``refs/heads/<branch>`` on ``origin``. Nothing
-  in this module names another ref, so "which branch did that turn land on" has one answer.
-- **No force, ever.** A rejected push is reported as :class:`GitDivergedError` and left for a
-  human or a higher layer to resolve. The remote refuses non-fast-forward pushes for the same
-  reason, and that refusal is what stops a stale Runtime from overwriting live work -- a force
-  flag here would be a way around the only defence there is.
+工作分支推送成功后，才用检查点标签固定该提交。分支和标签都不强制推送：
+分支历史分叉时需要人工处理，标签已指向其他提交时则换一个名字。
 """
 
 from __future__ import annotations
@@ -20,11 +11,13 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
 from app_spark_agent import settings
 from app_spark_agent.git.errors import (
+    GitAuthError,
     GitCommandError,
     GitDivergedError,
     GitNotConfiguredError,
@@ -46,6 +39,8 @@ _DIVERGED_MARKERS = (
     "non-fast-forward",
     "fetch first",
 )
+
+_TAG_TIME_FORMAT = "v%Y%m%d-%H%M%S"
 
 
 @dataclass(frozen=True)
@@ -117,6 +112,8 @@ class GitWorkspace:
         self.path = path
         self.runner = runner
         self.policy = policy or WorkspacePolicy()
+        # 换名后若推送回执丢失，重试须沿用新标签，避免同一提交产生多个版本。
+        self._replacement_tag: tuple[str, str] | None = None
 
     @classmethod
     def from_settings(cls, path: Path) -> GitWorkspace:
@@ -275,40 +272,56 @@ class GitWorkspace:
         logger.info("pushed %s to %s", head, remote.branch)
         return head
 
-    def tag_checkpoint(self, name: str, commit: str) -> None:
-        """Pin ``commit`` under an immovable remote tag, so it can never be collected.
+    def tag_checkpoint(self, commit: str) -> str:
+        """为已推送的提交打上检查点标签，返回远端确认的标签名。"""
 
-        A checkpoint that recorded only a SHA would rot: once the commit stops being reachable
-        from any ref, the server is free to garbage-collect it, and the checkpoint silently stops
-        being restorable. Branch protection does not help -- it forbids rewriting history, not
-        an object becoming unreachable.
+        self._require_remote()
 
-        Immovable in both directions: the tag is created without ``--force``, and pushed without
-        it, so an existing tag of the same name is never repointed. Re-tagging the same commit
-        under the same name is therefore a no-op rather than an error, which is what makes this
-        safe to retry.
+        # 上次换名后可能只是没收到回执，同一提交重试时先用原来选定的标签。
+        if self._replacement_tag is not None and self._replacement_tag[0] == commit:
+            tag = self._replacement_tag[1]
+        else:
+            # 推送可能延迟，首次命名用 Git 提交时间。进程时区由镜像固定为北京时间。
+            timestamp = self.runner.run("log", "-1", "--format=%ct", commit, "--").stdout
+            tag = datetime.fromtimestamp(int(timestamp)).strftime(_TAG_TIME_FORMAT)
 
-        :param name: Tag name, unique per checkpoint.
-        :param commit: The commit to pin.
-        :raises GitNotConfiguredError: No remote is configured.
-        :raises GitCommandError: The tag exists on the remote pointing at a different commit.
-        """
-        remote = self._require_remote()
-        existing = self.runner.run("rev-parse", "--verify", "--quiet", f"refs/tags/{name}", check=False)
-        if not existing.ok:
-            self.runner.run("tag", name, commit)
-        result = self.runner.run(
-            "push",
-            "--no-verify",
-            "origin",
-            f"refs/tags/{name}:refs/tags/{name}",
-            check=False,
-        )
-        if not result.ok:
-            # Either somebody else already pinned this name to a different commit, or the
-            # transport failed. Both need the caller to know; neither is fixed by forcing.
-            raise classify_failure(result)
-        logger.info("pinned checkpoint %s at %s on %s", name, commit, remote.branch)
+        # 只有远端同名标签指向其他提交时，才用当前时间换名。
+        if not self._push_checkpoint_tag(commit, tag):
+            replacement = datetime.now().strftime(_TAG_TIME_FORMAT)
+            self._replacement_tag = (commit, replacement)
+
+            # 还在同一秒或新标签也被占用时，交给保存任务释放 Git 锁后再重试。
+            if replacement == tag or not self._push_checkpoint_tag(commit, replacement):
+                raise GitCommandError(f"checkpoint tag {replacement} is already in use")
+
+            tag = replacement
+
+        return tag
+
+    def _push_checkpoint_tag(self, commit: str, tag: str) -> bool:
+        """推送检查点标签，仅在远端同名标签指向其他提交时返回 False。"""
+
+        ref = f"refs/tags/{tag}"
+
+        # 直接按提交 SHA 推送，正常路径无需预查远端，也不会覆盖已有标签。
+        try:
+            self.runner.run("push", "--no-verify", "origin", f"{commit}:{ref}")
+        except GitAuthError:
+            raise
+        except GitCommandError:
+            # 连接断开前远端可能已接受推送。查不到标签就保留原错误，不能把网络故障当成重名。
+            remote = self.runner.run("ls-remote", "--refs", "origin", ref).stdout
+            if not remote:
+                raise
+
+            if remote.split()[0] != commit:
+                return False
+
+        # 远端确认后只补建本地缺少的标签，不能移动已有标签。
+        if not self.runner.run("rev-parse", "--verify", "--quiet", ref, check=False).ok:
+            self.runner.run("update-ref", ref, commit, "")
+
+        return True
 
     def is_ancestor(self, commit: str, descendant: str) -> bool:
         """Whether ``commit`` is reachable from ``descendant``.

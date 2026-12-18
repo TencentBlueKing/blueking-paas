@@ -195,8 +195,8 @@ class ConversationCheckpoint(TimestampedModel):
     ``state_epoch`` 一并记下，是为了后续阶段校验写入者租约。这里复用既有的代次概念，不另起一个
     并行的计数器。
 
-    冷启动只用最新的那一个，所以只留最近若干个，见 :mod:`app_spark_api.agent.conversations.
-    checkpoints` 的回收逻辑。
+    冷启动只用最新的一个。每个会话默认再多留最近 9 个，供发布选择；更早的会被回收。
+    只有 completed 为真的检查点可以发布。
     """
 
     conversation = models.ForeignKey(

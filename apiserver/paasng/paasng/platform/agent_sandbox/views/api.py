@@ -18,13 +18,11 @@
 import functools
 import logging
 from datetime import timedelta
-from pathlib import PurePosixPath
 from urllib.parse import urlencode, urlparse
 
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from django.utils.translation import gettext as _
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status, viewsets
 from rest_framework.permissions import IsAuthenticated
@@ -50,8 +48,6 @@ from paasng.platform.agent_sandbox.exceptions import (
     SandboxNotRunning,
     SandboxServiceNotReady,
     VolumeGranteeNotFound,
-    VolumeInUse,
-    VolumeNotFound,
     VolumeShareLimitExceeded,
 )
 from paasng.platform.agent_sandbox.mixins import SandboxViewMixin, record_sandbox_request
@@ -92,7 +88,15 @@ from paasng.platform.agent_sandbox.serializers import (
 )
 from paasng.platform.agent_sandbox.utils import public_detail
 from paasng.platform.agent_sandbox.views.creation import assemble_create_sandbox_params, create_sandbox_or_raise
-from paasng.platform.agent_sandbox.volume import delete_volume, share_volume, unshare_volume
+from paasng.platform.agent_sandbox.views.operations import (
+    build_download_file_response,
+    create_volume_or_raise,
+    delete_volume_or_raise,
+    download_file_from_sandbox_or_raise,
+    exec_in_sandbox_or_raise,
+    upload_file_to_sandbox_or_raise,
+)
+from paasng.platform.agent_sandbox.volume import share_volume, unshare_volume
 from paasng.platform.applications.mixins import ApplicationCodeInPathMixin
 from paasng.utils.error_codes import error_codes
 
@@ -116,19 +120,7 @@ class VolumeViewSet(viewsets.GenericViewSet, ApplicationCodeInPathMixin):
         slz.is_valid(raise_exception=True)
         data = slz.validated_data
 
-        if Volume.objects.filter(application=application, name=data["name"], deleted_at__isnull=True).exists():
-            raise error_codes.AGENT_SANDBOX_VOLUME_ALREADY_EXISTS
-
-        try:
-            volume = Volume.objects.create(
-                application=application,
-                name=data["name"],
-                display_name=data.get("display_name", ""),
-                tenant_id=application.tenant_id,
-            )
-        except Exception:
-            logger.exception("Failed to create volume for app %s", application.code)
-            raise error_codes.AGENT_SANDBOX_VOLUME_CREATE_FAILED
+        volume = create_volume_or_raise(application, data)
         return Response(VolumeOutputSLZ(volume).data, status=status.HTTP_201_CREATED)
 
     @swagger_auto_schema(tags=["agent_sandbox"], responses={status.HTTP_204_NO_CONTENT: ""})
@@ -139,17 +131,7 @@ class VolumeViewSet(viewsets.GenericViewSet, ApplicationCodeInPathMixin):
         """
         application = self.get_application()
         volume = get_object_or_404(Volume, uuid=volume_id, application=application, deleted_at__isnull=True)
-        try:
-            delete_volume(volume)
-        except VolumeNotFound:
-            raise error_codes.AGENT_SANDBOX_VOLUME_NOT_FOUND
-        except VolumeInUse:
-            raise error_codes.AGENT_SANDBOX_VOLUME_IN_USE
-        except SandboxServiceNotReady:
-            raise error_codes.AGENT_SANDBOX_SERVICE_NOT_READY
-        except SandboxError:
-            logger.exception("Failed to delete volume: %s", volume_id)
-            raise error_codes.AGENT_SANDBOX_VOLUME_DELETE_FAILED
+        delete_volume_or_raise(volume)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @swagger_auto_schema(
@@ -490,13 +472,7 @@ class AgentSandboxFSViewSet(SandboxViewMixin, viewsets.GenericViewSet):
         slz.is_valid(raise_exception=True)
         data = slz.validated_data
 
-        try:
-            get_sandbox_client(sandbox).upload_file(file=data["file"].read(), remote_path=data["path"])
-        except SandboxServiceNotReady:
-            raise error_codes.AGENT_SANDBOX_SERVICE_NOT_READY
-        except SandboxError as exc:
-            logger.exception("Failed to upload file to sandbox: %s", sandbox.uuid)
-            raise error_codes.AGENT_SANDBOX_FILE_OPERATION_FAILED.f(public_detail(exc))
+        upload_file_to_sandbox_or_raise(sandbox, get_sandbox_client(sandbox), data)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @swagger_auto_schema(tags=["agent_sandbox"], request_body=SandboxDeleteFileInputSLZ(), responses={204: ""})
@@ -526,19 +502,8 @@ class AgentSandboxFSViewSet(SandboxViewMixin, viewsets.GenericViewSet):
         slz.is_valid(raise_exception=True)
         data = slz.validated_data
 
-        try:
-            content = get_sandbox_client(sandbox).download_file(remote_path=data["path"])
-        except SandboxServiceNotReady:
-            raise error_codes.AGENT_SANDBOX_SERVICE_NOT_READY
-        except SandboxError as exc:
-            logger.exception("Failed to download file from sandbox: %s", sandbox.uuid)
-            raise error_codes.AGENT_SANDBOX_FILE_OPERATION_FAILED.f(public_detail(exc))
-
-        filename = PurePosixPath(data["path"]).name or "sandbox-file"
-        response = HttpResponse(content, content_type="application/octet-stream")
-        response["Content-Disposition"] = f'attachment; filename="{filename}"'
-        response["Access-Control-Expose-Headers"] = "Content-Disposition"
-        return response
+        content = download_file_from_sandbox_or_raise(sandbox, get_sandbox_client(sandbox), data)
+        return build_download_file_response(content, data["path"])
 
 
 class AgentSandboxProcessViewSet(SandboxViewMixin, viewsets.GenericViewSet):
@@ -557,22 +522,7 @@ class AgentSandboxProcessViewSet(SandboxViewMixin, viewsets.GenericViewSet):
         slz.is_valid(raise_exception=True)
         data = slz.validated_data
 
-        try:
-            result = get_sandbox_client(sandbox).exec(
-                cmd=data["cmd"],
-                cwd=data.get("cwd"),
-                env_vars=data["env_vars"],
-                timeout=data["timeout"],
-            )
-        except SandboxExecTimeout:
-            raise error_codes.AGENT_SANDBOX_PROCESS_EXEC_TIMEOUT.f(
-                _("超时时间: {timeout}s").format(timeout=data["timeout"])
-            )
-        except SandboxServiceNotReady:
-            raise error_codes.AGENT_SANDBOX_SERVICE_NOT_READY
-        except SandboxError as exc:
-            logger.exception("Failed to execute command in sandbox: %s", sandbox.uuid)
-            raise error_codes.AGENT_SANDBOX_PROCESS_OPERATION_FAILED.f(public_detail(exc))
+        result = exec_in_sandbox_or_raise(sandbox, get_sandbox_client(sandbox), data)
         return Response(SandboxProcessOutputSLZ(result).data)
 
     @swagger_auto_schema(

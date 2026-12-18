@@ -80,7 +80,7 @@ class APILanguageMiddleware(MiddlewareMixin):
         # The current request for the system API authenticated by bk_paas's non-cookie middleware (# eg.
         # API gateway JWT Token) will obtain the language information from the request header
         full_path = request.get_full_path()
-        is_sys_url = full_path.startswith(settings.SITE_URL + "sys/api/")
+        is_sys_url = full_path.startswith((settings.SITE_URL + "sys/api/", settings.SITE_URL + "app_scoped/api/"))
 
         if is_sys_url and getattr(request, "_bkpaas_auth_authenticated_from_non_cookies", False):
             language = request.META.get("HTTP_BLUEKING_LANGUAGE", settings.LANGUAGE_CODE)

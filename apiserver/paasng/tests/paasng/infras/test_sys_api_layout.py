@@ -42,6 +42,12 @@ class SysDemoViewSet(viewsets.ViewSet):
     permission_classes = [sysapi_client_perm_class(ClientAction.READ_APPLICATIONS)]
 
 
+class AppScopedDemoViewSet(viewsets.ViewSet):
+    """A demo view set which follows the conventions with the `AppScoped` prefix."""
+
+    permission_classes = [sysapi_client_perm_class(ClientAction.MANAGE_OWN_APP_SANDBOX)]
+
+
 class DemoViewSet(viewsets.ViewSet):
     """A demo view set which serves the user-facing APIs, but mistakenly configures the
     sysapi client permission."""
@@ -86,6 +92,31 @@ class TestCheckSysApiViewLayout:
 
         assert {err.id for err in errors} == {"perm_insure.E101", "perm_insure.E102"}
 
+    def test_app_scoped_view_serves_sys_api(self, patch_entries):
+        """E101: an `AppScoped` view must serve the `app_scoped/api/` urls, not the `sys/api/` ones."""
+        entries = self._make_entries(AppScopedDemoViewSet, "sys/api/demo/", name="sys.demo")
+        with patch_entries(entries):
+            errors = check_sys_api_view_layout(None)
+
+        assert [err.id for err in errors] == ["perm_insure.E101"]
+
+    def test_app_scoped_view_serves_app_scoped_api(self, patch_entries):
+        """The `AppScoped` prefix is accepted for the `app_scoped/api/` urls."""
+        entries = self._make_entries(AppScopedDemoViewSet, "app_scoped/api/demo/", name="app_scoped.demo")
+        with patch_entries(entries):
+            errors = check_sys_api_view_layout(None)
+
+        assert errors == []
+
+    def test_app_scoped_view_serves_user_api(self, patch_entries):
+        """E101 & E102: the view has the `AppScoped` prefix and a sysapi client permission, but
+        it serves a user-facing url."""
+        entries = self._make_entries(AppScopedDemoViewSet, "api/demo/")
+        with patch_entries(entries):
+            errors = check_sys_api_view_layout(None)
+
+        assert {err.id for err in errors} == {"perm_insure.E101", "perm_insure.E102"}
+
     def test_sys_view_without_sysapi_perm(self, patch_entries):
         """E102: the view serves a system API url but configures no sysapi client permission."""
 
@@ -113,6 +144,14 @@ class TestCheckSysApiViewLayout:
             permission_classes = []
 
         entries = self._make_entries(DemoNoPermViewSet, "api/demo/", name="sys.demo")
+        with patch_entries(entries):
+            errors = check_sys_api_view_layout(None)
+
+        assert [err.id for err in errors] == ["perm_insure.E103"]
+
+    def test_app_scoped_url_name_with_sys_prefix(self, patch_entries):
+        """E103: the app-scoped url is named with the `sys.` prefix."""
+        entries = self._make_entries(AppScopedDemoViewSet, "app_scoped/api/demo/", name="sys.demo")
         with patch_entries(entries):
             errors = check_sys_api_view_layout(None)
 

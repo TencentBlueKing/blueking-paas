@@ -29,13 +29,20 @@ from .api import (
     VolumeFileViewSet,
     VolumeViewSet,
 )
-from .sys_api import SysAgentSandboxAPIPermissionViewSet, SysAgentSandboxViewSet
+from .sys_api import (
+    AppScopedAgentSandboxViewSet,
+    AppScopedVolumeViewSet,
+    SysAgentSandboxAPIPermissionViewSet,
+    SysAgentSandboxViewSet,
+)
 
 __all__ = [
     "AgentSandboxConsoleViewSet",
     "AgentSandboxFSViewSet",
     "AgentSandboxProcessViewSet",
     "AgentSandboxViewSet",
+    "AppScopedAgentSandboxViewSet",
+    "AppScopedVolumeViewSet",
     "SysAgentSandboxAPIPermissionViewSet",
     "SysAgentSandboxViewSet",
     "VolumeFileViewSet",

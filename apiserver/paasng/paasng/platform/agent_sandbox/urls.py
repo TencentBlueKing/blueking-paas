@@ -22,6 +22,8 @@ from .views import (
     AgentSandboxFSViewSet,
     AgentSandboxProcessViewSet,
     AgentSandboxViewSet,
+    AppScopedAgentSandboxViewSet,
+    AppScopedVolumeViewSet,
     SysAgentSandboxAPIPermissionViewSet,
     SysAgentSandboxViewSet,
     VolumeFileViewSet,
@@ -145,17 +147,11 @@ urlpatterns += [
         SysAgentSandboxAPIPermissionViewSet.as_view({"post": "grant_permissions"}),
         name="sys.api.agent_sandbox.permissions.grant",
     ),
-    # 查询应用下的沙箱列表与创建沙箱
+    # 查询应用下的沙箱列表
     path(
         "sys/api/agent_sandbox/applications/<slug:code>/sandboxes/",
-        SysAgentSandboxViewSet.as_view({"get": "list", "post": "app_scoped_create"}),
-        name="sys.api.agent_sandbox.sandboxes.list_create",
-    ),
-    # 应用身份应用态销毁本应用名下的单个沙箱
-    path(
-        "sys/api/agent_sandbox/applications/<slug:code>/sandboxes/<str:sandbox_id>",
-        SysAgentSandboxViewSet.as_view({"delete": "app_scoped_destroy"}),
-        name="sys.api.agent_sandbox.sandboxes.app_scoped_destroy",
+        SysAgentSandboxViewSet.as_view({"get": "list"}),
+        name="sys.api.agent_sandbox.sandboxes.list",
     ),
     # 按 UUID 查询/删除 单个沙箱
     path(
@@ -165,4 +161,47 @@ urlpatterns += [
     ),
     # 镜像构建 API
     path("sys/api/agent_sandbox/image_build/", include("paasng.platform.agent_sandbox.image_build.urls")),
+]
+
+# App-scoped APIs: 应用身份角色 (NON_SYSTEM_APP_SCOPED_MAINTAINER) 调用, 只能操作自身应用
+urlpatterns += [
+    # 应用身份应用态创建本应用名下的单个沙箱
+    path(
+        "app_scoped/api/agent_sandbox/applications/<slug:code>/sandboxes/",
+        AppScopedAgentSandboxViewSet.as_view({"post": "create"}),
+        name="app_scoped.api.agent_sandbox.sandboxes.create",
+    ),
+    # 应用身份应用态销毁本应用名下的单个沙箱
+    path(
+        "app_scoped/api/agent_sandbox/applications/<slug:code>/sandboxes/<str:sandbox_id>",
+        AppScopedAgentSandboxViewSet.as_view({"delete": "destroy"}),
+        name="app_scoped.api.agent_sandbox.sandboxes.destroy",
+    ),
+    # 应用身份应用态: 沙箱命令执行 / 文件上传下载
+    path(
+        "app_scoped/api/agent_sandbox/applications/<slug:code>/sandboxes/<str:sandbox_id>/processes/exec",
+        AppScopedAgentSandboxViewSet.as_view({"post": "exec"}),
+        name="app_scoped.api.agent_sandbox.sandboxes.exec",
+    ),
+    path(
+        "app_scoped/api/agent_sandbox/applications/<slug:code>/sandboxes/<str:sandbox_id>/files/upload",
+        AppScopedAgentSandboxViewSet.as_view({"post": "upload_file"}),
+        name="app_scoped.api.agent_sandbox.sandboxes.upload_file",
+    ),
+    path(
+        "app_scoped/api/agent_sandbox/applications/<slug:code>/sandboxes/<str:sandbox_id>/files/download",
+        AppScopedAgentSandboxViewSet.as_view({"get": "download_file"}),
+        name="app_scoped.api.agent_sandbox.sandboxes.download_file",
+    ),
+    # 应用身份应用态: 本应用下的 Volume 增删查
+    path(
+        "app_scoped/api/agent_sandbox/applications/<slug:code>/volumes/",
+        AppScopedVolumeViewSet.as_view({"get": "list", "post": "create"}),
+        name="app_scoped.api.agent_sandbox.volumes.list_create",
+    ),
+    path(
+        "app_scoped/api/agent_sandbox/applications/<slug:code>/volumes/<uuid:volume_id>",
+        AppScopedVolumeViewSet.as_view({"delete": "destroy"}),
+        name="app_scoped.api.agent_sandbox.volumes.destroy",
+    ),
 ]

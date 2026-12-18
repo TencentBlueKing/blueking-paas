@@ -17,7 +17,11 @@
 
 """应用态 (系统 API) Agent Sandbox 视图
 
-这些接口注册在 `sys/api/` 路径下, 仅供 AIDEV 等固定的系统调用, 鉴权依赖 sysapi_client.
+接口按调用方分两个前缀注册, 鉴权均依赖 sysapi_client:
+
+- `sys/api/`: 仅 AIDEV 等系统调用 (MANAGE_AI_AGENT_SANDBOX), 对应 `Sys*` 视图类.
+- `app_scoped/api/`: 仅应用身份角色 (NON_SYSTEM_APP_SCOPED_MAINTAINER, MANAGE_OWN_APP_SANDBOX) 调用,
+  只能操作自身应用, 对应 `AppScoped*` 视图类.
 """
 
 import logging
@@ -36,15 +40,29 @@ from paasng.infras.sysapi_client.roles import sysapi_client_perm_class
 from paasng.platform.agent_sandbox.constants import SandboxDeleteSource, SandboxOperation
 from paasng.platform.agent_sandbox.exceptions import SandboxError
 from paasng.platform.agent_sandbox.mixins import record_sandbox_request
-from paasng.platform.agent_sandbox.models import Sandbox
-from paasng.platform.agent_sandbox.sandbox import delete_sandbox, list_sandboxes
+from paasng.platform.agent_sandbox.models import Sandbox, Volume
+from paasng.platform.agent_sandbox.sandbox import delete_sandbox, get_sandbox_client, list_sandboxes
 from paasng.platform.agent_sandbox.serializers import (
     GrantAgentSandboxPermissionSLZ,
     SandboxCreateInputSLZ,
     SandboxCreateOutputSLZ,
+    SandboxDownloadFileInputSLZ,
+    SandboxExecInputSLZ,
     SandboxListQuerySLZ,
+    SandboxProcessOutputSLZ,
+    SandboxUploadFileInputSLZ,
+    VolumeCreateInputSLZ,
+    VolumeOutputSLZ,
 )
 from paasng.platform.agent_sandbox.views.creation import assemble_create_sandbox_params, create_sandbox_or_raise
+from paasng.platform.agent_sandbox.views.operations import (
+    build_download_file_response,
+    create_volume_or_raise,
+    delete_volume_or_raise,
+    download_file_from_sandbox_or_raise,
+    exec_in_sandbox_or_raise,
+    upload_file_to_sandbox_or_raise,
+)
 from paasng.platform.applications.mixins import SysManagedAppInPathMixin, ensure_app_managed_by_client
 from paasng.platform.applications.tenant import get_tenant_id_for_app
 from paasng.utils.error_codes import error_codes
@@ -92,20 +110,12 @@ class SysAgentSandboxAPIPermissionViewSet(viewsets.ViewSet):
 
 
 class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
-    """应用态 Agent Sandbox 接口.
+    """应用态 Agent Sandbox 核心接口.
 
     - list / retrieve / destroy: 仅 AIDEV 可调用 (MANAGE_AI_AGENT_SANDBOX)
-    - app_scoped_create / app_scoped_destroy: 仅 NON_SYSTEM_APP_SCOPED_MAINTAINER 角色可调用, 只能操作自己名下的应用
     """
 
     permission_classes = [sysapi_client_perm_class(ClientAction.MANAGE_AI_AGENT_SANDBOX)]
-
-    def get_permissions(self):
-        # app_scoped_create / app_scoped_destroy 仅自身应用管理角色可调用 (MANAGE_OWN_APP_SANDBOX);
-        # 其余动作默认 AIDEV (MANAGE_AI_AGENT_SANDBOX).
-        if self.action in ("app_scoped_create", "app_scoped_destroy"):
-            return [sysapi_client_perm_class(ClientAction.MANAGE_OWN_APP_SANDBOX)()]
-        return super().get_permissions()
 
     @swagger_auto_schema(
         tags=["agent_sandbox"],
@@ -127,12 +137,65 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
 
     @swagger_auto_schema(
         tags=["agent_sandbox"],
+        operation_id="sys_get_agent_sandbox",
+        responses={status.HTTP_200_OK: SandboxCreateOutputSLZ()},
+    )
+    def retrieve(self, request, sandbox_id):
+        """应用态按 UUID 查询单个 Agent Sandbox 的状态, 仅 AIDEV 可调用"""
+        sandbox = get_object_or_404(Sandbox, uuid=sandbox_id)
+        ensure_app_managed_by_client(sandbox.application, self._get_client_role())
+        return Response(SandboxCreateOutputSLZ(sandbox).data)
+
+    @swagger_auto_schema(
+        tags=["agent_sandbox"],
+        responses={status.HTTP_204_NO_CONTENT: ""},
+    )
+    @record_sandbox_request(SandboxOperation.DESTROY)
+    def destroy(self, request, sandbox_id):
+        """应用态停止并销毁一个 Agent Sandbox, 仅 AIDEV 可调用"""
+        sandbox = get_object_or_404(Sandbox, uuid=sandbox_id, deleted_at__isnull=True)
+
+        try:
+            delete_sandbox(sandbox, delete_source=SandboxDeleteSource.SYSTEM)
+        except SandboxError:
+            logger.exception("Failed to delete agent sandbox %s via sys api", sandbox.uuid)
+            raise error_codes.AGENT_SANDBOX_DELETE_FAILED
+        # 本接口可删除任意应用的沙箱, 成功时记录删除对象与调用方
+        logger.info(
+            "Agent sandbox %s of app %s deleted via sys api, caller: %s",
+            sandbox.uuid,
+            sandbox.application.code,
+            getattr(request, "sysapi_client", None) and request.sysapi_client.name,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AppScopedAgentSandboxViewSet(SysManagedAppInPathMixin, viewsets.ViewSet):
+    """应用身份角色 Agent Sandbox 接口, 仅 NON_SYSTEM_APP_SCOPED_MAINTAINER 可调用 (MANAGE_OWN_APP_SANDBOX).
+
+    只能操作路径 app_code 所标识的自身应用名下的沙箱.
+    """
+
+    permission_classes = [sysapi_client_perm_class(ClientAction.MANAGE_OWN_APP_SANDBOX)]
+
+    def _get_sandbox(self, sandbox_id: str) -> Sandbox:
+        """获取路径应用名下的未删除沙箱, 并将本次调用记为沙箱的一次活跃."""
+        application = self.get_managed_application_via_path()
+        sandbox = get_object_or_404(Sandbox, uuid=sandbox_id, application=application, deleted_at__isnull=True)
+        try:
+            sandbox.touch_active()
+        except Exception:  # noqa: BLE001
+            logger.warning("failed to touch sandbox %s last_active_at", sandbox.uuid, exc_info=True)
+        return sandbox
+
+    @swagger_auto_schema(
+        tags=["agent_sandbox"],
         operation_id="sys_app_scoped_create_agent_sandbox",
         request_body=SandboxCreateInputSLZ(),
         responses={status.HTTP_201_CREATED: SandboxCreateOutputSLZ()},
     )
     @record_sandbox_request(SandboxOperation.CREATE)
-    def app_scoped_create(self, request, code):
+    def create(self, request, code):
         """应用身份角色 (NON_SYSTEM_APP_SCOPED_MAINTAINER) 创建一个 Agent Sandbox, 接口在沙箱就绪后才返回."""
         application = self.get_managed_application_via_path()
         slz = SandboxCreateInputSLZ(data=request.data)
@@ -153,7 +216,7 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
         responses={status.HTTP_204_NO_CONTENT: ""},
     )
     @record_sandbox_request(SandboxOperation.DESTROY)
-    def app_scoped_destroy(self, request, code, sandbox_id):
+    def destroy(self, request, code, sandbox_id):
         """应用身份角色销毁本应用名下的一个 Agent Sandbox, 沙箱必须归属路径应用."""
         application = self.get_managed_application_via_path()
         sandbox = get_object_or_404(Sandbox, uuid=sandbox_id, application=application, deleted_at__isnull=True)
@@ -173,30 +236,99 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
 
     @swagger_auto_schema(
         tags=["agent_sandbox"],
-        operation_id="sys_get_agent_sandbox",
-        responses={status.HTTP_200_OK: SandboxCreateOutputSLZ()},
+        operation_id="sys_app_scoped_exec_in_agent_sandbox",
+        request_body=SandboxExecInputSLZ(),
+        responses={status.HTTP_200_OK: SandboxProcessOutputSLZ()},
     )
-    def retrieve(self, request, sandbox_id):
-        """应用态按 UUID 查询单个 Agent Sandbox 的状态, 仅 AIDEV 可调用"""
-        sandbox = get_object_or_404(Sandbox, uuid=sandbox_id)
-        ensure_app_managed_by_client(sandbox.application, self._get_client_role())
-        return Response(SandboxCreateOutputSLZ(sandbox).data)
+    @record_sandbox_request(SandboxOperation.EXEC)
+    def exec(self, request, code, sandbox_id):
+        """应用身份角色在自身应用名下的 Agent Sandbox 内执行命令."""
+        sandbox = self._get_sandbox(sandbox_id)
+        slz = SandboxExecInputSLZ(data=request.data)
+        slz.is_valid(raise_exception=True)
+        data = slz.validated_data
 
-    @record_sandbox_request(SandboxOperation.DESTROY)
-    def destroy(self, request, sandbox_id):
-        """应用态停止并销毁一个 Agent Sandbox, 仅 AIDEV 可调用"""
-        sandbox = get_object_or_404(Sandbox, uuid=sandbox_id, deleted_at__isnull=True)
+        result = exec_in_sandbox_or_raise(sandbox, get_sandbox_client(sandbox), data)
+        return Response(SandboxProcessOutputSLZ(result).data)
 
-        try:
-            delete_sandbox(sandbox, delete_source=SandboxDeleteSource.SYSTEM)
-        except SandboxError:
-            logger.exception("Failed to delete agent sandbox %s via sys api", sandbox.uuid)
-            raise error_codes.AGENT_SANDBOX_DELETE_FAILED
-        # 本接口可删除任意应用的沙箱, 成功时记录删除对象与调用方
-        logger.info(
-            "Agent sandbox %s of app %s deleted via sys api, caller: %s",
-            sandbox.uuid,
-            sandbox.application.code,
-            getattr(request, "sysapi_client", None) and request.sysapi_client.name,
-        )
+    @swagger_auto_schema(
+        tags=["agent_sandbox"],
+        operation_id="sys_app_scoped_upload_to_agent_sandbox",
+        request_body=SandboxUploadFileInputSLZ(),
+        responses={status.HTTP_204_NO_CONTENT: ""},
+    )
+    @record_sandbox_request(SandboxOperation.UPLOAD_FILE)
+    def upload_file(self, request, code, sandbox_id):
+        """应用身份角色上传文件到自身应用名下的 Agent Sandbox."""
+        sandbox = self._get_sandbox(sandbox_id)
+        slz = SandboxUploadFileInputSLZ(data=request.data)
+        slz.is_valid(raise_exception=True)
+        data = slz.validated_data
+
+        upload_file_to_sandbox_or_raise(sandbox, get_sandbox_client(sandbox), data)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @swagger_auto_schema(
+        tags=["agent_sandbox"],
+        operation_id="sys_app_scoped_download_from_agent_sandbox",
+        query_serializer=SandboxDownloadFileInputSLZ(),
+        responses={status.HTTP_200_OK: ""},
+    )
+    @record_sandbox_request(SandboxOperation.DOWNLOAD_FILE)
+    def download_file(self, request, code, sandbox_id):
+        """应用身份角色从自身应用名下的 Agent Sandbox 下载文件."""
+        sandbox = self._get_sandbox(sandbox_id)
+        slz = SandboxDownloadFileInputSLZ(data=request.query_params)
+        slz.is_valid(raise_exception=True)
+        data = slz.validated_data
+
+        content = download_file_from_sandbox_or_raise(sandbox, get_sandbox_client(sandbox), data)
+        return build_download_file_response(content, data["path"])
+
+
+class AppScopedVolumeViewSet(SysManagedAppInPathMixin, viewsets.ViewSet):
+    """应用身份角色 Volume 接口, 仅 NON_SYSTEM_APP_SCOPED_MAINTAINER 可调用 (MANAGE_OWN_APP_SANDBOX).
+
+    只能查询/创建/删除路径 app_code 所标识的自身应用名下的 Volume.
+    """
+
+    permission_classes = [sysapi_client_perm_class(ClientAction.MANAGE_OWN_APP_SANDBOX)]
+
+    @swagger_auto_schema(
+        tags=["agent_sandbox"],
+        operation_id="sys_app_scoped_list_agent_sandbox_volumes",
+        responses={status.HTTP_200_OK: VolumeOutputSLZ(many=True)},
+    )
+    def list(self, request, code):
+        """应用身份角色查询自身应用下的 Agent Sandbox Volume 列表."""
+        application = self.get_managed_application_via_path()
+        volumes = Volume.objects.filter(application=application, deleted_at__isnull=True).order_by("-created")
+        return Response(VolumeOutputSLZ(volumes, many=True).data)
+
+    @swagger_auto_schema(
+        tags=["agent_sandbox"],
+        operation_id="sys_app_scoped_create_agent_sandbox_volume",
+        request_body=VolumeCreateInputSLZ(),
+        responses={status.HTTP_201_CREATED: VolumeOutputSLZ()},
+    )
+    def create(self, request, code):
+        """应用身份角色为自身应用创建 Agent Sandbox Volume."""
+        application = self.get_managed_application_via_path()
+        slz = VolumeCreateInputSLZ(data=request.data)
+        slz.is_valid(raise_exception=True)
+
+        volume = create_volume_or_raise(application, slz.validated_data)
+        return Response(VolumeOutputSLZ(volume).data, status=status.HTTP_201_CREATED)
+
+    @swagger_auto_schema(
+        tags=["agent_sandbox"],
+        operation_id="sys_app_scoped_delete_agent_sandbox_volume",
+        responses={status.HTTP_204_NO_CONTENT: ""},
+    )
+    def destroy(self, request, code, volume_id):
+        """应用身份角色删除自身应用下的 Agent Sandbox Volume."""
+        application = self.get_managed_application_via_path()
+        volume = get_object_or_404(Volume, uuid=volume_id, application=application, deleted_at__isnull=True)
+
+        delete_volume_or_raise(volume)
         return Response(status=status.HTTP_204_NO_CONTENT)

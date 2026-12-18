@@ -41,20 +41,24 @@ def _collection_url(app_code: str) -> str:
     return f"/sys/api/agent_sandbox/applications/{app_code}/sandboxes/"
 
 
+def _app_scoped_collection_url(app_code: str) -> str:
+    return f"/app_scoped/api/agent_sandbox/applications/{app_code}/sandboxes/"
+
+
 def _base_url(sandbox_id: str) -> str:
     return f"/sys/api/agent_sandbox/sandboxes/{sandbox_id}"
 
 
 def _app_scoped_sandbox_url(app_code: str, sandbox_id: str) -> str:
-    return f"/sys/api/agent_sandbox/applications/{app_code}/sandboxes/{sandbox_id}"
+    return f"/app_scoped/api/agent_sandbox/applications/{app_code}/sandboxes/{sandbox_id}"
 
 
 def _app_scoped_volumes_url(app_code: str) -> str:
-    return f"/sys/api/agent_sandbox/applications/{app_code}/volumes/"
+    return f"/app_scoped/api/agent_sandbox/applications/{app_code}/volumes/"
 
 
 def _app_scoped_volume_url(app_code: str, volume_id) -> str:
-    return f"/sys/api/agent_sandbox/applications/{app_code}/volumes/{volume_id}"
+    return f"/app_scoped/api/agent_sandbox/applications/{app_code}/volumes/{volume_id}"
 
 
 def _new_sandbox(app: Application, name: str, status_val: str) -> Sandbox:
@@ -263,7 +267,7 @@ class TestSysAppScopedCreateAgentSandbox:
                 return_value=caller_app_code or app.code,
             ),
         ):
-            resp = client.post(_collection_url(app.code), data=data or {}, format="json")
+            resp = client.post(_app_scoped_collection_url(app.code), data=data or {}, format="json")
         return resp, mock_create
 
     def test_create_success(self, sys_own_app_api_client, bk_app: Application):
@@ -282,7 +286,7 @@ class TestSysAppScopedCreateAgentSandbox:
     def test_create_requires_gateway_app_auth(self, sys_own_app_api_client, bk_app: Application):
         """自身应用管理角色是应用身份角色; 仅通过 SysAPIClient private token 认证 (无网关应用认证) 时不成立."""
         with mock.patch("paasng.platform.agent_sandbox.views.creation.create_sandbox") as mock_create:
-            resp = sys_own_app_api_client.post(_collection_url(bk_app.code), data={}, format="json")
+            resp = sys_own_app_api_client.post(_app_scoped_collection_url(bk_app.code), data={}, format="json")
 
         assert resp.status_code == status.HTTP_403_FORBIDDEN
         assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"
@@ -320,7 +324,7 @@ class TestSysAppScopedCreateAgentSandbox:
         """非 NON_SYSTEM_APP_SCOPED_MAINTAINER 调用方 (含 AIDEV / BASIC_MAINTAINER / LESSCODE) 返回 403"""
         client = request.getfixturevalue(client_fixture)
 
-        resp = client.post(_collection_url(bk_app.code), data={}, format="json")
+        resp = client.post(_app_scoped_collection_url(bk_app.code), data={}, format="json")
 
         assert resp.status_code == status.HTTP_403_FORBIDDEN
         assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"

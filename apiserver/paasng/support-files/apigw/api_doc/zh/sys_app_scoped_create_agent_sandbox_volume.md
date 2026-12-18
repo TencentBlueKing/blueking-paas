@@ -22,7 +22,7 @@
 ### 请求示例
 
 ```
-curl -X POST -H 'x-bkapi-authorization: {"bk_app_code": "bk_dbm", "bk_app_secret": "***"}' -H 'Content-Type: application/json' -d '{"name": "vol-demo", "display_name": "Demo Volume"}' --insecure https://bkapi.example.com/api/bkpaas3/prod/system/agent_sandbox/applications/bk_dbm/volumes/
+curl -X POST -H 'x-bkapi-authorization: {"bk_app_code": "bk_dbm", "bk_app_secret": "***"}' -H 'Content-Type: application/json' -d '{"name": "vol-demo", "display_name": "Demo Volume"}' --insecure https://bkapi.example.com/api/bkpaas3/prod/app_scoped/agent_sandbox/applications/bk_dbm/volumes/
 ```
 
 ### 返回结果示例

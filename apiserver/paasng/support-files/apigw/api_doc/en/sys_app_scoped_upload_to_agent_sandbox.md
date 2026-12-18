@@ -21,7 +21,7 @@ Only the app-identity role (`NON_SYSTEM_APP_SCOPED_MAINTAINER`) is allowed (the 
 ### Request Example
 
 ```
-curl -X POST -H 'x-bkapi-authorization: {"bk_app_code": "bk_dbm", "bk_app_secret": "***"}' -F 'path=/workspace/hello.txt' -F 'file=@./hello.txt' --insecure https://bkapi.example.com/api/bkpaas3/prod/system/agent_sandbox/applications/bk_dbm/sandboxes/1a2b3c4d-5e6f-4a1b-8c9d-0e1f2a3b4c5d/files/upload
+curl -X POST -H 'x-bkapi-authorization: {"bk_app_code": "bk_dbm", "bk_app_secret": "***"}' -F 'path=/workspace/hello.txt' -F 'file=@./hello.txt' --insecure https://bkapi.example.com/api/bkpaas3/prod/app_scoped/agent_sandbox/applications/bk_dbm/sandboxes/1a2b3c4d-5e6f-4a1b-8c9d-0e1f2a3b4c5d/files/upload
 ```
 
 ### Response Example

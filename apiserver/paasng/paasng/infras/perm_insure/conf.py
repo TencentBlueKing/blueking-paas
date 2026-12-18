@@ -106,6 +106,10 @@ INSURE_CHECKING_EXCLUDED_VIEWS: Set[str] = {
 # The url prefix of the system APIs, which are called by other systems instead of the users.
 SYS_API_URL_PREFIX = "sys/api/"
 
+# The url prefix of the app-scoped system APIs, which are called by applications with the
+# `NON_SYSTEM_APP_SCOPED_MAINTAINER` role and can only operate their own application.
+APP_SCOPED_API_URL_PREFIX = "app_scoped/api/"
+
 # The module which provides the sysapi client permissions, used to tell a system API view
 # apart from the user-facing ones.
 SYSAPI_ROLE_MODULE = "paasng.infras.sysapi_client.roles"

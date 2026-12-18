@@ -17,8 +17,11 @@
 
 """应用态 (系统 API) Agent Sandbox 视图
 
-这些接口注册在 `sys/api/` 路径下, 鉴权依赖 sysapi_client,
-调用方分为 AIDEV (MANAGE_AI_AGENT_SANDBOX) 与自身应用管理角色 (MANAGE_OWN_APP_SANDBOX).
+接口按调用方分两个前缀注册, 鉴权均依赖 sysapi_client:
+
+- `sys/api/`: 仅 AIDEV 等系统调用 (MANAGE_AI_AGENT_SANDBOX), 对应 `Sys*` 视图类.
+- `app_scoped/api/`: 仅应用身份角色 (NON_SYSTEM_APP_SCOPED_MAINTAINER, MANAGE_OWN_APP_SANDBOX) 调用,
+  只能操作自身应用, 对应 `AppScoped*` 视图类.
 """
 
 import logging
@@ -110,16 +113,9 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
     """应用态 Agent Sandbox 核心接口.
 
     - list / retrieve / destroy: 仅 AIDEV 可调用 (MANAGE_AI_AGENT_SANDBOX)
-    - create: 仅 NON_SYSTEM_APP_SCOPED_MAINTAINER 角色可调用 (MANAGE_OWN_APP_SANDBOX), 只能为自身应用创建
     """
 
     permission_classes = [sysapi_client_perm_class(ClientAction.MANAGE_AI_AGENT_SANDBOX)]
-
-    def get_permissions(self):
-        # create 是需要应用身份角色权限的动作, 其余动作默认 AIDEV 权限.
-        if self.action == "create":
-            return [sysapi_client_perm_class(ClientAction.MANAGE_OWN_APP_SANDBOX)()]
-        return super().get_permissions()
 
     @swagger_auto_schema(
         tags=["agent_sandbox"],
@@ -138,28 +134,6 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
 
         sandboxes = list_sandboxes(application, **slz.validated_data)
         return Response(SandboxCreateOutputSLZ(sandboxes, many=True).data)
-
-    @swagger_auto_schema(
-        tags=["agent_sandbox"],
-        operation_id="sys_app_scoped_create_agent_sandbox",
-        request_body=SandboxCreateInputSLZ(),
-        responses={status.HTTP_201_CREATED: SandboxCreateOutputSLZ()},
-    )
-    @record_sandbox_request(SandboxOperation.CREATE)
-    def create(self, request, code):
-        """应用身份角色 (NON_SYSTEM_APP_SCOPED_MAINTAINER) 创建一个 Agent Sandbox, 接口在沙箱就绪后才返回."""
-        application = self.get_managed_application_via_path()
-        slz = SandboxCreateInputSLZ(data=request.data)
-        slz.is_valid(raise_exception=True)
-        data = slz.validated_data
-
-        # 应用态没有用户身份, creator 留空.
-        sandbox = create_sandbox_or_raise(
-            request,
-            application=application,
-            **assemble_create_sandbox_params(data),
-        )
-        return Response(SandboxCreateOutputSLZ(sandbox).data, status=status.HTTP_201_CREATED)
 
     @swagger_auto_schema(
         tags=["agent_sandbox"],
@@ -196,7 +170,7 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-class SysAppScopedAgentSandboxViewSet(SysManagedAppInPathMixin, viewsets.ViewSet):
+class AppScopedAgentSandboxViewSet(SysManagedAppInPathMixin, viewsets.ViewSet):
     """应用身份角色 Agent Sandbox 接口, 仅 NON_SYSTEM_APP_SCOPED_MAINTAINER 可调用 (MANAGE_OWN_APP_SANDBOX).
 
     只能操作路径 app_code 所标识的自身应用名下的沙箱.
@@ -213,6 +187,28 @@ class SysAppScopedAgentSandboxViewSet(SysManagedAppInPathMixin, viewsets.ViewSet
         except Exception:  # noqa: BLE001
             logger.warning("failed to touch sandbox %s last_active_at", sandbox.uuid, exc_info=True)
         return sandbox
+
+    @swagger_auto_schema(
+        tags=["agent_sandbox"],
+        operation_id="sys_app_scoped_create_agent_sandbox",
+        request_body=SandboxCreateInputSLZ(),
+        responses={status.HTTP_201_CREATED: SandboxCreateOutputSLZ()},
+    )
+    @record_sandbox_request(SandboxOperation.CREATE)
+    def create(self, request, code):
+        """应用身份角色 (NON_SYSTEM_APP_SCOPED_MAINTAINER) 创建一个 Agent Sandbox, 接口在沙箱就绪后才返回."""
+        application = self.get_managed_application_via_path()
+        slz = SandboxCreateInputSLZ(data=request.data)
+        slz.is_valid(raise_exception=True)
+        data = slz.validated_data
+
+        # 应用态没有用户身份, creator 留空.
+        sandbox = create_sandbox_or_raise(
+            request,
+            application=application,
+            **assemble_create_sandbox_params(data),
+        )
+        return Response(SandboxCreateOutputSLZ(sandbox).data, status=status.HTTP_201_CREATED)
 
     @swagger_auto_schema(
         tags=["agent_sandbox"],
@@ -290,7 +286,7 @@ class SysAppScopedAgentSandboxViewSet(SysManagedAppInPathMixin, viewsets.ViewSet
         return build_download_file_response(content, data["path"])
 
 
-class SysAppScopedVolumeViewSet(SysManagedAppInPathMixin, viewsets.ViewSet):
+class AppScopedVolumeViewSet(SysManagedAppInPathMixin, viewsets.ViewSet):
     """应用身份角色 Volume 接口, 仅 NON_SYSTEM_APP_SCOPED_MAINTAINER 可调用 (MANAGE_OWN_APP_SANDBOX).
 
     只能查询/创建/删除路径 app_code 所标识的自身应用名下的 Volume.

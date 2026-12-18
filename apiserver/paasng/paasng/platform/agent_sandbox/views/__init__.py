@@ -30,10 +30,10 @@ from .api import (
     VolumeViewSet,
 )
 from .sys_api import (
+    AppScopedAgentSandboxViewSet,
+    AppScopedVolumeViewSet,
     SysAgentSandboxAPIPermissionViewSet,
     SysAgentSandboxViewSet,
-    SysAppScopedAgentSandboxViewSet,
-    SysAppScopedVolumeViewSet,
 )
 
 __all__ = [
@@ -41,10 +41,10 @@ __all__ = [
     "AgentSandboxFSViewSet",
     "AgentSandboxProcessViewSet",
     "AgentSandboxViewSet",
+    "AppScopedAgentSandboxViewSet",
+    "AppScopedVolumeViewSet",
     "SysAgentSandboxAPIPermissionViewSet",
     "SysAgentSandboxViewSet",
-    "SysAppScopedAgentSandboxViewSet",
-    "SysAppScopedVolumeViewSet",
     "VolumeFileViewSet",
     "VolumeViewSet",
 ]

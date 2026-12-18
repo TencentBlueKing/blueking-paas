@@ -102,7 +102,7 @@ def create_sandbox_or_raise(
 
 
 def _caller_desc(request: HttpRequest) -> str:
-    """构造日志用调用方描述, 用户态为用户名, 应用态为 sysapi client 名"""
+    """构造日志用调用方描述, 用户态为 user.pk, 应用态为 sysapi client 名"""
     user = getattr(request, "user", None)
     if user is not None and getattr(user, "is_authenticated", False):
         return str(user.pk)

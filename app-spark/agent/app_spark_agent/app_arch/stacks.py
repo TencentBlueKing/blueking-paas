@@ -209,8 +209,7 @@ _STACK_SPECS: dict[AppStack, StackSpec] = {
         stack=AppStack.DJANGO,
         import_path="config.wsgi:application",
         server_module="gunicorn",
-        # Leave worker count to gunicorn / WEB_CONCURRENCY. MySQL (when enabled) tolerates
-        # concurrent writers; apps without a database have nothing to serialize either.
+        # Leave worker count to gunicorn / WEB_CONCURRENCY
         server_options=("--access-logfile", "-", "--error-logfile", "-"),
         # Preview migrate only when the workspace has marked MySQL enabled; see AppSupervisor.
         pre_start_args=("manage.py", "migrate", "--noinput"),

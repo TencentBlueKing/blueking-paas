@@ -237,14 +237,14 @@ class ControlPlaneClient:
         :param kind: Add-on kind registered on the control plane (for example ``mysql``).
         :return: Environment variables to inject into the app process and model Shell. Includes
             secrets; callers must not return them to the model or write them to disk.
-        :raises ControlPlaneError: If the control plane cannot be reached or refused the request.
+        :raises ControlPlaneError: If the request fails or the response lacks a non-empty env object.
         """
         path = f"../{ADDONS_PATH}/{kind}/"
         # No request body; an empty JSON object keeps the shared _send path.
         payload = await self._send("POST", path, {})
         env = payload.get("env")
-        if not isinstance(env, dict):
-            raise ControlPlaneError(f"unreadable addon response from {path}: env is missing or not an object")
+        if not isinstance(env, dict) or not env:
+            raise ControlPlaneError(f"unreadable addon response from {path}: env must be a non-empty object")
         return {str(key): str(value) for key, value in cast(dict[Any, Any], env).items()}
 
     async def aclose(self) -> None:

@@ -76,6 +76,26 @@ async def test_enable_mysql_marks_project_injects_env_and_hides_password(tmp_pat
     assert "preRelease" in (workspace / "app_desc.yaml").read_text()
 
 
+async def test_empty_mysql_env_does_not_mark_project(tmp_path: Path) -> None:
+    workspace = _django_workspace(tmp_path)
+    addon_env = PreviewAddonEnv()
+    client = ControlPlaneClient(
+        base_url="http://api.invalid/c/state/",
+        token="t",
+        transport=httpx2.MockTransport(lambda _: httpx2.Response(HTTPStatus.OK, json={"kind": "mysql", "env": {}})),
+    )
+    tool = build_enable_mysql_tool(workspace, control_plane=client, preview_addon_env=addon_env)
+    try:
+        result = await tool()
+    finally:
+        await client.aclose()
+
+    assert result.status == "failed"
+    assert not workspace_has_mysql(workspace)
+    assert not addon_env.as_dict()
+    assert not (workspace / "app_desc.yaml").exists()
+
+
 async def test_failed_marker_write_keeps_shell_database_free(tmp_path: Path) -> None:
     workspace = _django_workspace(tmp_path)
     addon_env = PreviewAddonEnv()

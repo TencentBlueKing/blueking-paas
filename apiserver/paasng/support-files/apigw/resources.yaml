@@ -4229,7 +4229,7 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn: Delete an Agent sandbox volume owned by the path application with app-scoped maintainer credentials
-  /system/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files:
+  /app_scoped/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files:
     get:
       operationId: sys_app_scoped_list_agent_sandbox_volume_files
       description: 应用身份角色列出自身应用下 Agent 沙箱 Volume 内文件(分页)（仅供 NON_SYSTEM_APP_SCOPED_MAINTAINER 使用）
@@ -4288,7 +4288,7 @@ paths:
         backend:
           name: default
           method: get
-          path: /backend/sys/api/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files
+          path: /backend/app_scoped/api/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files
           matchSubpath: false
           timeout: 30
         pluginConfigs: []
@@ -4320,7 +4320,7 @@ paths:
         backend:
           name: default
           method: delete
-          path: /backend/sys/api/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files
+          path: /backend/app_scoped/api/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files
           matchSubpath: false
           timeout: 30
         pluginConfigs: []
@@ -4329,7 +4329,7 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn: Delete a single file in an Agent sandbox volume owned by the path application with app-scoped maintainer credentials
-  /system/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files/stat:
+  /app_scoped/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files/stat:
     get:
       operationId: sys_app_scoped_stat_agent_sandbox_volume_file
       description: 应用身份角色查询自身应用下 Agent 沙箱 Volume 内文件元数据(不存在时返回 exists=false)（仅供 NON_SYSTEM_APP_SCOPED_MAINTAINER 使用）
@@ -4353,7 +4353,7 @@ paths:
         backend:
           name: default
           method: get
-          path: /backend/sys/api/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files/stat
+          path: /backend/app_scoped/api/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files/stat
           matchSubpath: false
           timeout: 30
         pluginConfigs: []
@@ -4362,7 +4362,7 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn: Stat a file in an Agent sandbox volume owned by the path application with app-scoped maintainer credentials
-  /system/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files/preview:
+  /app_scoped/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files/preview:
     get:
       operationId: sys_app_scoped_preview_agent_sandbox_volume_file
       description: 应用身份角色预览自身应用下 Agent 沙箱 Volume 内文本文件(按 max_bytes 截断, 非文本类返回 415)（仅供 NON_SYSTEM_APP_SCOPED_MAINTAINER 使用）
@@ -4393,7 +4393,7 @@ paths:
         backend:
           name: default
           method: get
-          path: /backend/sys/api/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files/preview
+          path: /backend/app_scoped/api/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files/preview
           matchSubpath: false
           timeout: 30
         pluginConfigs: []
@@ -4402,7 +4402,7 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn: Preview a text file in an Agent sandbox volume owned by the path application with app-scoped maintainer credentials
-  /system/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files/download_url:
+  /app_scoped/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files/download_url:
     get:
       operationId: sys_app_scoped_get_agent_sandbox_volume_file_download_url
       description: 应用身份角色归档并签发自身应用下 Agent 沙箱 Volume 内文件的下载/预览 URL(一次返回互斥的 download_url 与 preview_url)（仅供 NON_SYSTEM_APP_SCOPED_MAINTAINER 使用）
@@ -4433,7 +4433,7 @@ paths:
         backend:
           name: default
           method: get
-          path: /backend/sys/api/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files/download_url
+          path: /backend/app_scoped/api/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files/download_url
           matchSubpath: false
           timeout: 300
         pluginConfigs: []

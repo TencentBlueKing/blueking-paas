@@ -13,8 +13,8 @@ apigateway:
 # 更新了 resource.yaml 后必须修改 title
 release:
   version: 1.4.28
-  title: "Add app-scoped Agent Sandbox volume file APIs for app-scoped maintainer role."
-  comment: "Add system APIs for app-scoped maintainers (NON_SYSTEM_APP_SCOPED_MAINTAINER) to list/stat/preview/delete volume files and sign download URLs of their own Agent sandboxes."
+  title: "Add app-scoped Agent Sandbox volume file APIs under the /app_scoped/ prefix for app-scoped maintainer role."
+  comment: "Add app-scoped Agent Sandbox volume file APIs (list/stat/preview/delete/download_url) under the /app_scoped/ prefix for maintainers with the NON_SYSTEM_APP_SCOPED_MAINTAINER role."
 
 stages:
   - name: "prod"

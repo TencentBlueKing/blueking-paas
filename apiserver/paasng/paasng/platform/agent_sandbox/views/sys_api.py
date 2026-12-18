@@ -349,7 +349,7 @@ class AppScopedVolumeViewSet(SysManagedAppInPathMixin, viewsets.ViewSet):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-class SysAppScopedVolumeFileViewSet(SysManagedAppInPathMixin, viewsets.ViewSet):
+class AppScopedVolumeFileViewSet(SysManagedAppInPathMixin, viewsets.ViewSet):
     """应用身份角色 Volume 文件持久化接口, 仅 NON_SYSTEM_APP_SCOPED_MAINTAINER 可调用 (MANAGE_OWN_APP_SANDBOX)."""
 
     permission_classes = [sysapi_client_perm_class(ClientAction.MANAGE_OWN_APP_SANDBOX)]

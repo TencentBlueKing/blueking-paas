@@ -4229,6 +4229,219 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn: Delete an Agent sandbox volume owned by the path application with app-scoped maintainer credentials
+  /app_scoped/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files:
+    get:
+      operationId: sys_app_scoped_list_agent_sandbox_volume_files
+      description: 应用身份角色列出自身应用下 Agent 沙箱 Volume 内文件(分页)（仅供 NON_SYSTEM_APP_SCOPED_MAINTAINER 使用）
+      tags:
+      - Agent沙箱相关接口
+      parameters:
+      - in: query
+        name: path
+        schema:
+          type: string
+        required: false
+        description: Volume 内相对路径，默认根目录
+      - in: query
+        name: is_recursive
+        schema:
+          type: boolean
+          default: false
+        required: false
+        description: 是否递归列出
+      - in: query
+        name: page
+        schema:
+          type: integer
+          default: 1
+        required: false
+        description: 页码
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+          default: 100
+        required: false
+        description: 每页数量，上限 500
+      - in: query
+        name: since
+        schema:
+          type: string
+          format: date-time
+        required: false
+        description: 起始修改时间
+      - in: query
+        name: until
+        schema:
+          type: string
+          format: date-time
+        required: false
+        description: 结束修改时间
+      responses:
+        '200':
+          description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /backend/app_scoped/api/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files
+          matchSubpath: false
+          timeout: 30
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: List files in an Agent sandbox volume owned by the path application with app-scoped maintainer credentials
+    delete:
+      operationId: sys_app_scoped_delete_agent_sandbox_volume_file
+      description: 应用身份角色删除自身应用下 Agent 沙箱 Volume 内单个文件(幂等)（仅供 NON_SYSTEM_APP_SCOPED_MAINTAINER 使用）
+      tags:
+      - Agent沙箱相关接口
+      parameters:
+      - in: query
+        name: path
+        schema:
+          type: string
+        required: true
+        description: Volume 内相对路径
+      responses:
+        '204':
+          description: No Content
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: delete
+          path: /backend/app_scoped/api/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files
+          matchSubpath: false
+          timeout: 30
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Delete a single file in an Agent sandbox volume owned by the path application with app-scoped maintainer credentials
+  /app_scoped/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files/stat:
+    get:
+      operationId: sys_app_scoped_stat_agent_sandbox_volume_file
+      description: 应用身份角色查询自身应用下 Agent 沙箱 Volume 内文件元数据(不存在时返回 exists=false)（仅供 NON_SYSTEM_APP_SCOPED_MAINTAINER 使用）
+      tags:
+      - Agent沙箱相关接口
+      parameters:
+      - in: query
+        name: path
+        schema:
+          type: string
+        required: true
+        description: Volume 内相对路径
+      responses:
+        '200':
+          description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /backend/app_scoped/api/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files/stat
+          matchSubpath: false
+          timeout: 30
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Stat a file in an Agent sandbox volume owned by the path application with app-scoped maintainer credentials
+  /app_scoped/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files/preview:
+    get:
+      operationId: sys_app_scoped_preview_agent_sandbox_volume_file
+      description: 应用身份角色预览自身应用下 Agent 沙箱 Volume 内文本文件(按 max_bytes 截断, 非文本类返回 415)（仅供 NON_SYSTEM_APP_SCOPED_MAINTAINER 使用）
+      tags:
+      - Agent沙箱相关接口
+      parameters:
+      - in: query
+        name: path
+        schema:
+          type: string
+        required: true
+        description: Volume 内相对路径
+      - in: query
+        name: max_bytes
+        schema:
+          type: integer
+          default: 65536
+        required: false
+        description: 截断上限(字节)
+      responses:
+        '200':
+          description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /backend/app_scoped/api/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files/preview
+          matchSubpath: false
+          timeout: 30
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Preview a text file in an Agent sandbox volume owned by the path application with app-scoped maintainer credentials
+  /app_scoped/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files/download_url:
+    get:
+      operationId: sys_app_scoped_get_agent_sandbox_volume_file_download_url
+      description: 应用身份角色归档并签发自身应用下 Agent 沙箱 Volume 内文件的下载/预览 URL(一次返回互斥的 download_url 与 preview_url)（仅供 NON_SYSTEM_APP_SCOPED_MAINTAINER 使用）
+      tags:
+      - Agent沙箱相关接口
+      parameters:
+      - in: query
+        name: path
+        schema:
+          type: string
+        required: true
+        description: Volume 内相对路径
+      - in: query
+        name: expires_in
+        schema:
+          type: integer
+          default: 600
+        required: false
+        description: 有效期(秒), 1-3600
+      responses:
+        '200':
+          description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /backend/app_scoped/api/agent_sandbox/applications/{app_code}/volumes/{volume_id}/files/download_url
+          matchSubpath: false
+          timeout: 300
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Archive and sign download/preview URLs for a file in an Agent sandbox volume owned by the path application with app-scoped maintainer credentials
   /agent_sandbox/applications/{app_code}/volumes/:
     post:
       operationId: create_agent_sandbox_volume

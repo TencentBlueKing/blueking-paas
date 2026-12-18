@@ -29,6 +29,7 @@ from paasng.platform.agent_sandbox.entities import ExecResult
 from paasng.platform.agent_sandbox.exceptions import SandboxError, SandboxExecTimeout
 from paasng.platform.agent_sandbox.models import Sandbox, Volume
 from paasng.platform.applications.models import Application
+from tests.paasng.platform.agent_sandbox.stubs import StubResidentDaemonClient
 from tests.utils.helpers import create_app
 
 pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
@@ -59,6 +60,10 @@ def _app_scoped_volumes_url(app_code: str) -> str:
 
 def _app_scoped_volume_url(app_code: str, volume_id) -> str:
     return f"/app_scoped/api/agent_sandbox/applications/{app_code}/volumes/{volume_id}"
+
+
+def _app_scoped_volume_files_url(app_code: str, volume_id) -> str:
+    return f"{_app_scoped_volume_url(app_code, volume_id)}/files"
 
 
 def _new_sandbox(app: Application, name: str, status_val: str) -> Sandbox:
@@ -734,6 +739,187 @@ class TestSysAppScopedVolume:
         client = request.getfixturevalue(client_fixture)
 
         resp = client.get(_app_scoped_volumes_url(bk_app.code))
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"
+
+
+class TestSysAppScopedVolumeFile:
+    """应用身份角色 Volume 文件持久化接口测试"""
+
+    def _volume(self, app: Application, name: str = "vol-files") -> Volume:
+        return Volume.objects.create(application=app, name=name, tenant_id=app.tenant_id)
+
+    @pytest.fixture()
+    def stub_resident_client(self):
+        """提供 StubResidentDaemonClient, 并 patch sys_api 与 artifact 中的 client 获取函数."""
+        client = StubResidentDaemonClient()
+        with (
+            mock.patch(
+                "paasng.platform.agent_sandbox.views.sys_api.get_resident_daemon_client",
+                return_value=client,
+            ),
+            mock.patch(
+                "paasng.platform.agent_sandbox.artifact.get_resident_daemon_client",
+                return_value=client,
+            ),
+        ):
+            yield client
+
+    def _auth(self, app_code: str):
+        """返回网关应用认证与客户端绑定 mock 上下文."""
+        return mock.patch(
+            "paasng.platform.applications.mixins.get_verified_app_code_from_request",
+            return_value=app_code,
+        )
+
+    def test_list_and_stat(self, sys_own_app_api_client, bk_app: Application, stub_resident_client):
+        """自身应用管理角色可以列出/查询自己应用 Volume 内文件"""
+        _bind_client_to_app(bk_app.code)
+        volume = self._volume(bk_app)
+        stub_resident_client.put_file(volume.storage_path, "outputs/report.html", b"<html></html>")
+
+        with self._auth(bk_app.code):
+            list_resp = sys_own_app_api_client.get(
+                _app_scoped_volume_files_url(bk_app.code, volume.uuid), data={"path": "outputs"}
+            )
+            stat_resp = sys_own_app_api_client.get(
+                f"{_app_scoped_volume_files_url(bk_app.code, volume.uuid)}/stat", data={"path": "outputs/report.html"}
+            )
+
+        assert list_resp.status_code == status.HTTP_200_OK, list_resp.json()
+        assert list_resp.json()["count"] == 1
+        assert list_resp.json()["results"][0]["path"] == "outputs/report.html"
+        assert stat_resp.status_code == status.HTTP_200_OK, stat_resp.json()
+        assert stat_resp.json()["exists"] is True
+        assert stat_resp.json()["size"] == len(b"<html></html>")
+
+    def test_stat_missing_returns_200_exists_false(
+        self, sys_own_app_api_client, bk_app: Application, stub_resident_client
+    ):
+        """文件不存在时 stat 返回 200 且 exists=false"""
+        _bind_client_to_app(bk_app.code)
+        volume = self._volume(bk_app)
+
+        with self._auth(bk_app.code):
+            resp = sys_own_app_api_client.get(
+                f"{_app_scoped_volume_files_url(bk_app.code, volume.uuid)}/stat", data={"path": "nope.txt"}
+            )
+
+        assert resp.status_code == status.HTTP_200_OK
+        assert resp.json()["exists"] is False
+
+    def test_preview(self, sys_own_app_api_client, bk_app: Application, stub_resident_client):
+        """自身应用管理角色可以预览自己应用 Volume 内文本文件"""
+        _bind_client_to_app(bk_app.code)
+        volume = self._volume(bk_app)
+        stub_resident_client.put_file(volume.storage_path, "log.txt", b"hello world")
+
+        with self._auth(bk_app.code):
+            resp = sys_own_app_api_client.get(
+                f"{_app_scoped_volume_files_url(bk_app.code, volume.uuid)}/preview", data={"path": "log.txt"}
+            )
+
+        assert resp.status_code == status.HTTP_200_OK
+        assert resp.content == b"hello world"
+        assert resp["X-Truncated"] == "false"
+
+    def test_preview_non_text_returns_415(self, sys_own_app_api_client, bk_app: Application, stub_resident_client):
+        """非文本文件预览返回 415"""
+        from paasng.platform.agent_sandbox.exceptions import SandboxFileNotPreviewable
+
+        _bind_client_to_app(bk_app.code)
+        volume = self._volume(bk_app)
+
+        with (
+            mock.patch.object(stub_resident_client, "preview", side_effect=SandboxFileNotPreviewable("nope")),
+            self._auth(bk_app.code),
+        ):
+            resp = sys_own_app_api_client.get(
+                f"{_app_scoped_volume_files_url(bk_app.code, volume.uuid)}/preview", data={"path": "image.png"}
+            )
+
+        assert resp.status_code == status.HTTP_415_UNSUPPORTED_MEDIA_TYPE
+        assert resp.json()["code"] == "AGENT_SANDBOX_FILE_NOT_PREVIEWABLE"
+
+    def test_delete_file(self, sys_own_app_api_client, bk_app: Application, stub_resident_client):
+        """自身应用管理角色可以删除自己应用 Volume 内文件(幂等)"""
+        _bind_client_to_app(bk_app.code)
+        volume = self._volume(bk_app)
+        stub_resident_client.put_file(volume.storage_path, "report.html", b"<html></html>")
+
+        with self._auth(bk_app.code):
+            resp = sys_own_app_api_client.delete(
+                f"{_app_scoped_volume_files_url(bk_app.code, volume.uuid)}?path=report.html"
+            )
+            resp2 = sys_own_app_api_client.delete(
+                f"{_app_scoped_volume_files_url(bk_app.code, volume.uuid)}?path=report.html"
+            )
+
+        assert resp.status_code == status.HTTP_204_NO_CONTENT
+        assert resp2.status_code == status.HTTP_204_NO_CONTENT
+
+    def test_download_url(self, sys_own_app_api_client, bk_app: Application, stub_resident_client):
+        """自身应用管理角色可以签发自己应用 Volume 内文件下载/预览 URL"""
+        from paasng.platform.agent_sandbox.artifact import build_bkrepo_key
+
+        _bind_client_to_app(bk_app.code)
+        volume = self._volume(bk_app)
+        stub_resident_client.put_file(volume.storage_path, "report.html", b"<html></html>")
+        store = mock.MagicMock()
+        store.generate_presigned_url.return_value = "https://bkrepo.example.com/report.html?token=xxx"
+
+        with (
+            mock.patch("paasng.platform.agent_sandbox.artifact.make_blob_store", return_value=store),
+            mock.patch(
+                "paasng.platform.agent_sandbox.views.operations.build_preview_url",
+                return_value="https://bkrepo.example.com/preview.html?token=yyy",
+            ),
+            self._auth(bk_app.code),
+        ):
+            resp = sys_own_app_api_client.get(
+                f"{_app_scoped_volume_files_url(bk_app.code, volume.uuid)}/download_url",
+                data={"path": "report.html"},
+            )
+
+        assert resp.status_code == status.HTTP_200_OK, resp.json()
+        body = resp.json()
+        assert body["download_url"].endswith("download=true")
+        assert "preview_url" in body
+        assert store.generate_presigned_url.called
+        assert build_bkrepo_key(volume, "report.html")
+
+    def test_list_other_app_volume_returns_404(
+        self, sys_own_app_api_client, bk_app: Application, stub_resident_client
+    ):
+        """Volume 不归属路径应用时返回 404"""
+        _bind_client_to_app(bk_app.code)
+        other_app = create_app()
+        other_volume = self._volume(other_app, "other-vol")
+
+        with self._auth(bk_app.code):
+            resp = sys_own_app_api_client.get(_app_scoped_volume_files_url(bk_app.code, other_volume.uuid))
+
+        assert resp.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_list_requires_gateway_app_auth(self, sys_own_app_api_client, bk_app: Application, stub_resident_client):
+        """无网关应用认证时返回 403"""
+        volume = self._volume(bk_app)
+
+        resp = sys_own_app_api_client.get(_app_scoped_volume_files_url(bk_app.code, volume.uuid))
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"
+
+    @pytest.mark.parametrize("client_fixture", NON_APP_SCOPED_MAINTAINER_CLIENTS)
+    def test_volume_file_non_app_scoped_maintainer_denied(
+        self, client_fixture: str, request: pytest.FixtureRequest, bk_app: Application
+    ):
+        """非 NON_SYSTEM_APP_SCOPED_MAINTAINER 调用方返回 403"""
+        client = request.getfixturevalue(client_fixture)
+        volume = self._volume(bk_app)
+
+        resp = client.get(_app_scoped_volume_files_url(bk_app.code, volume.uuid))
 
         assert resp.status_code == status.HTTP_403_FORBIDDEN
         assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"

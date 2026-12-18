@@ -15,14 +15,9 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-import functools
 import logging
-from datetime import timedelta
-from urllib.parse import urlencode, urlparse
 
-from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
-from django.utils import timezone
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status, viewsets
 from rest_framework.permissions import IsAuthenticated
@@ -30,21 +25,10 @@ from rest_framework.response import Response
 
 from paasng.infras.accounts.permissions.application import application_perm_class
 from paasng.infras.iam.permissions.resources.application import AppAction
-from paasng.platform.agent_sandbox.artifact import (
-    archive_volume_file,
-    build_download_url,
-    build_preview_url,
-    delete_volume_artifact,
-)
 from paasng.platform.agent_sandbox.constants import SandboxDeleteSource, SandboxOperation
 from paasng.platform.agent_sandbox.exceptions import (
-    SandboxArchiveFailed,
-    SandboxDaemonAPIError,
     SandboxError,
     SandboxExecTimeout,
-    SandboxFileNotFound,
-    SandboxFileNotPreviewable,
-    SandboxFileTooLarge,
     SandboxNotRunning,
     SandboxServiceNotReady,
     VolumeGranteeNotFound,
@@ -90,10 +74,16 @@ from paasng.platform.agent_sandbox.utils import public_detail
 from paasng.platform.agent_sandbox.views.creation import assemble_create_sandbox_params, create_sandbox_or_raise
 from paasng.platform.agent_sandbox.views.operations import (
     build_download_file_response,
+    build_volume_file_download_url_or_raise,
+    build_volume_file_preview_response,
     create_volume_or_raise,
+    delete_volume_file_or_raise,
     delete_volume_or_raise,
     download_file_from_sandbox_or_raise,
     exec_in_sandbox_or_raise,
+    list_volume_files_or_raise,
+    preview_volume_file_or_raise,
+    stat_volume_file_or_raise,
     upload_file_to_sandbox_or_raise,
 )
 from paasng.platform.agent_sandbox.volume import share_volume, unshare_volume
@@ -178,48 +168,6 @@ class VolumeViewSet(viewsets.GenericViewSet, ApplicationCodeInPathMixin):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-def handle_volume_file_errors(action: str):
-    """把 ``VolumeFileViewSet`` 各 action 中重复的「基础设施异常 -> 错误码」映射收敛到一处。
-
-    仅覆盖所有 action 共有、处理方式一致的异常:
-
-    - ``SandboxServiceNotReady``: 服务未就绪(502), 不记录 traceback。
-    - ``SandboxDaemonAPIError``: 4xx 视为客户端错误透传(不记录), 5xx/传输层错误记录后转 DAEMON_API_ERROR。
-    - ``SandboxError``(兜底): 记录后转 FILE_OPERATION_FAILED。
-
-    对外只透传 ``public_detail(exc)``; 传输层错误、内部配置问题等仅返回通用错误码文案, 详细信息留在日志里。
-
-    各 action 仍可在方法体内保留自己的领域异常分支(如 ``SandboxFileNotFound`` /
-    ``SandboxFileTooLarge`` / ``SandboxArchiveFailed``), 它们会先于此处的兜底分支命中,
-    从而保持各 action 原有的精确语义。
-    """
-
-    def decorator(func):
-        @functools.wraps(func)
-        def wrapper(self, request, *args, **kwargs):
-            volume_id = kwargs.get("volume_id")
-            try:
-                return func(self, request, *args, **kwargs)
-            except SandboxServiceNotReady:
-                raise error_codes.AGENT_SANDBOX_SERVICE_NOT_READY
-            except SandboxFileNotFound:
-                raise error_codes.AGENT_SANDBOX_FILE_NOT_FOUND
-            except SandboxDaemonAPIError as exc:
-                detail = public_detail(exc)
-                if exc.status_code is not None and 400 <= exc.status_code < 500:
-                    # 客户端错误(如非法路径): 透传 daemon 返回的安全信息, 不记录 traceback
-                    raise error_codes.AGENT_SANDBOX_FILE_OPERATION_FAILED.f(detail)
-                logger.exception("Failed to %s in volume: %s", action, volume_id)
-                raise error_codes.AGENT_SANDBOX_DAEMON_API_ERROR.f(detail)
-            except SandboxError:
-                logger.exception("Failed to %s in volume: %s", action, volume_id)
-                raise error_codes.AGENT_SANDBOX_FILE_OPERATION_FAILED
-
-        return wrapper
-
-    return decorator
-
-
 class VolumeFileViewSet(viewsets.GenericViewSet, ApplicationCodeInPathMixin):
     """Volume 文件持久化相关接口
 
@@ -254,21 +202,12 @@ class VolumeFileViewSet(viewsets.GenericViewSet, ApplicationCodeInPathMixin):
         query_serializer=VolumeFileListInputSLZ(),
         responses={status.HTTP_200_OK: VolumeFileListOutputSLZ()},
     )
-    @handle_volume_file_errors("list files")
     def list(self, request, code, volume_id):
         """列出 volume 内文件(分页)。"""
         volume = self._get_volume(volume_id)
         data = self._validate(VolumeFileListInputSLZ, request.query_params)
 
-        result = get_resident_daemon_client().list(
-            base_path=volume.storage_path,
-            rel_path=data["path"],
-            is_recursive=data["is_recursive"],
-            page=data["page"],
-            page_size=data["page_size"],
-            since=data["since"],
-            until=data["until"],
-        )
+        result = list_volume_files_or_raise(volume, get_resident_daemon_client(), data)
         # daemon 直接返回 {count, results}, 经序列化器校验后透传给前端
         return Response(VolumeFileListOutputSLZ(result).data)
 
@@ -277,41 +216,28 @@ class VolumeFileViewSet(viewsets.GenericViewSet, ApplicationCodeInPathMixin):
         query_serializer=VolumeFileStatInputSLZ(),
         responses={status.HTTP_200_OK: VolumeFileStatOutputSLZ()},
     )
-    @handle_volume_file_errors("stat file")
     def stat(self, request, code, volume_id):
         """查询 volume 内文件元数据(不存在时返回 200 + exists=false)。"""
         volume = self._get_volume(volume_id)
         data = self._validate(VolumeFileStatInputSLZ, request.query_params)
 
-        result = get_resident_daemon_client().stat(base_path=volume.storage_path, rel_path=data["path"])
+        result = stat_volume_file_or_raise(volume, get_resident_daemon_client(), data)
         return Response(VolumeFileStatOutputSLZ(result).data)
 
     @swagger_auto_schema(tags=["agent_sandbox"], query_serializer=VolumeFilePreviewInputSLZ(), responses={200: ""})
-    @handle_volume_file_errors("preview file")
     def preview(self, request, code, volume_id):
         """文本小段预览。忠实透传 daemon 的 text/plain body 与 X-Truncated header。"""
         volume = self._get_volume(volume_id)
         data = self._validate(VolumeFilePreviewInputSLZ, request.query_params)
 
-        try:
-            content, truncated = get_resident_daemon_client().preview(
-                base_path=volume.storage_path, rel_path=data["path"], max_bytes=data["max_bytes"]
-            )
-        except SandboxFileNotPreviewable:
-            raise error_codes.AGENT_SANDBOX_FILE_NOT_PREVIEWABLE
-
-        # 透传原始文本，手动设置 content_type
-        response = HttpResponse(content, content_type="text/plain; charset=utf-8")
-        response["X-Truncated"] = "true" if truncated else "false"
-        response["Access-Control-Expose-Headers"] = "X-Truncated"
-        return response
+        content, truncated = preview_volume_file_or_raise(volume, get_resident_daemon_client(), data)
+        return build_volume_file_preview_response(content, truncated)
 
     @swagger_auto_schema(
         tags=["agent_sandbox"],
         query_serializer=VolumeFileDownloadURLInputSLZ(),
         responses={status.HTTP_200_OK: VolumeFileDownloadURLOutputSLZ()},
     )
-    @handle_volume_file_errors("build download url")
     def download_url(self, request, code, volume_id):
         """归档到 bkrepo(按需)并签发下载 URL 与预览页 URL。
 
@@ -321,43 +247,18 @@ class VolumeFileViewSet(viewsets.GenericViewSet, ApplicationCodeInPathMixin):
         volume = self._get_volume(volume_id)
         data = self._validate(VolumeFileDownloadURLInputSLZ, request.query_params)
 
-        try:
-            artifact = archive_volume_file(volume, data["path"])
-            base_url = build_download_url(artifact, expires_in=data["expires_in"])
-            sep = "&" if urlparse(base_url).query else "?"
-            download_url = f"{base_url}{sep}{urlencode({'download': 'true'})}"
-            preview_url = build_preview_url(artifact, expires_in=data["expires_in"])
-        except SandboxFileTooLarge:
-            raise error_codes.AGENT_SANDBOX_FILE_TOO_LARGE
-        except SandboxArchiveFailed:
-            logger.exception("Failed to archive file in volume: %s", volume.uuid)
-            raise error_codes.AGENT_SANDBOX_ARCHIVE_FAILED
-
-        return Response(
-            VolumeFileDownloadURLOutputSLZ(
-                {
-                    "download_url": download_url,
-                    "preview_url": preview_url,
-                    "expires_at": timezone.now() + timedelta(seconds=data["expires_in"]),
-                    "size": artifact.size,
-                    "sha256": artifact.sha256,
-                }
-            ).data
-        )
+        result = build_volume_file_download_url_or_raise(volume, get_resident_daemon_client(), data)
+        return Response(VolumeFileDownloadURLOutputSLZ(result).data)
 
     @swagger_auto_schema(
         tags=["agent_sandbox"], query_serializer=VolumeFileDeleteInputSLZ(), responses={status.HTTP_204_NO_CONTENT: ""}
     )
-    @handle_volume_file_errors("delete file")
     def destroy(self, request, code, volume_id):
         """删除 volume 内单个文件(幂等)。"""
         volume = self._get_volume(volume_id)
         data = self._validate(VolumeFileDeleteInputSLZ, request.query_params)
 
-        get_resident_daemon_client().delete(base_path=volume.storage_path, rel_path=data["path"])
-
-        # 清理 bkrepo 对象 + 去重表记录, 避免下次归档命中陈旧映射 / "Node existed"
-        delete_volume_artifact(volume, data["path"])
+        delete_volume_file_or_raise(volume, get_resident_daemon_client(), data)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 

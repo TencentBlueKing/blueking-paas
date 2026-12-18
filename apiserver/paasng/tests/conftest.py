@@ -572,6 +572,12 @@ def sys_app_spark_api_client():
     return _build_api_client(role=ClientRole.APP_SPARK)
 
 
+@pytest.fixture()
+def sys_own_app_api_client():
+    """Return an authenticated client which has a system API client with NON_SYSTEM_APP_SCOPED_MAINTAINER permissions"""
+    return _build_api_client(role=ClientRole.NON_SYSTEM_APP_SCOPED_MAINTAINER)
+
+
 def _build_api_client(role: ClientRole):
     """Helper function to build an API client with the given role"""
     client = SysAPIClient.objects.create(name="test_client", role=role)

@@ -38,6 +38,7 @@ ROLE_CHOICES = [
     ClientRole.LESSCODE.value,
     ClientRole.AIDEV.value,
     ClientRole.APP_SPARK.value,
+    ClientRole.NON_SYSTEM_APP_SCOPED_MAINTAINER.value,
 ]
 
 
@@ -64,15 +65,14 @@ class Command(BaseCommand):
             help=(
                 'User role, choices: 50 - "basic reader"(default); '
                 '60 - "basic maintainer"; 70 - "light app maintainer"; 80 - "lesscode system"; 90 - "AIDev system"; '
-                '100 - "AppSpark system".'
+                '100 - "AppSpark system"; 110 - "non-system app scoped maintainer (app identity, own app only)".'
             ),
         )
 
     def handle(self, *args, **options):
         bk_app_code = options["bk_app_code"]
         username = options["username"] or self._get_default_username(bk_app_code)
-        # Create the client
-        client, _ = SysAPIClient.objects.get_or_create(name=username, defaults={"role": options["role"]})
+        client, _ = SysAPIClient.objects.update_or_create(name=username, defaults={"role": options["role"]})
         logger.info(f"user: {client.name} created.")
 
         # Create relationship

@@ -110,3 +110,21 @@ class TestClientPermChecker:
         """独立增强服务实例目前只给 APP_SPARK，其他角色（含 AIDEV、BASIC_MAINTAINER）都不能调。"""
         expected = role == ClientRole.APP_SPARK
         assert ClientPermChecker().role_can_do(role, ClientAction.MANAGE_STANDALONE_SERVICES) is expected
+
+    @pytest.mark.parametrize(
+        ("role", "expected"),
+        [
+            (ClientRole.NOBODY, False),
+            (ClientRole.BASIC_READER, False),
+            (ClientRole.LIGHT_APP_MAINTAINER, False),
+            (ClientRole.BASIC_MAINTAINER, False),
+            (ClientRole.LESSCODE, False),
+            (ClientRole.APP_SPARK, False),
+            # 管理自身应用沙箱只给 NON_SYSTEM_APP_SCOPED_MAINTAINER, AIDEV 也不能调
+            (ClientRole.AIDEV, False),
+            (ClientRole.NON_SYSTEM_APP_SCOPED_MAINTAINER, True),
+        ],
+    )
+    def test_manage_sandbox_perms(self, role: ClientRole, expected: bool):
+        """管理自身应用沙箱 (MANAGE_OWN_APP_SANDBOX) 只给 NON_SYSTEM_APP_SCOPED_MAINTAINER 角色"""
+        assert ClientPermChecker().role_can_do(role, ClientAction.MANAGE_OWN_APP_SANDBOX) is expected

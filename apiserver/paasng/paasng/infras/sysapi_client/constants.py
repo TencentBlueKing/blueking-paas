@@ -29,6 +29,10 @@ class ClientRole(IntStructuredEnum):
     LESSCODE = EnumField(80, label=_("lesscode 系统专用角色"))
     AIDEV = EnumField(90, label=_("AIDev 系统专用角色"))
     APP_SPARK = EnumField(100, label=_("AppSpark 系统专用角色"))
+    # 应用身份角色 (非系统用户): 任意应用均可被升级为该角色, 数据边界为只能操作自身 (网关认证应用) 名下的应用.
+    # 该角色仅对经 API 网关应用认证 (request.app verified + AuthenticatedAppAsClient 绑定) 的调用方成立,
+    # 仅通过 SysAPIClient private token 认证 (无网关应用信息) 时无法通过归属校验.
+    NON_SYSTEM_APP_SCOPED_MAINTAINER = EnumField(110, label=_("自身应用管理角色"))
 
 
 class ClientAction(StrStructuredEnum):
@@ -64,6 +68,8 @@ class ClientAction(StrStructuredEnum):
     MANAGE_AI_AGENT_PROCESS = EnumField("sysapi:manage:ai-agent-process", label=_("管理 AI Agent 应用进程"))
     # 管理 AI Agent 应用下的沙箱, 只给 AIDEV 使用
     MANAGE_AI_AGENT_SANDBOX = EnumField("sysapi:manage:ai-agent-sandbox", label=_("管理 AI Agent 应用沙箱"))
+    # 管理自身应用下的沙箱, 只给 NON_SYSTEM_APP_SCOPED_MAINTAINER 使用 (调用方 == 路径应用)
+    MANAGE_OWN_APP_SANDBOX = EnumField("sysapi:manage:own-app-sandbox", label=_("管理自身应用沙箱"))
 
     # 仅供 AppSpark 使用
     CREATE_APP_SPARK_APP = EnumField("sysapi:create:app-spark-app", label=_("创建 AppSpark 应用"))

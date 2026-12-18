@@ -40,9 +40,11 @@ from paasng.platform.agent_sandbox.models import Sandbox
 from paasng.platform.agent_sandbox.sandbox import delete_sandbox, list_sandboxes
 from paasng.platform.agent_sandbox.serializers import (
     GrantAgentSandboxPermissionSLZ,
+    SandboxCreateInputSLZ,
     SandboxCreateOutputSLZ,
     SandboxListQuerySLZ,
 )
+from paasng.platform.agent_sandbox.views.creation import assemble_create_sandbox_params, create_sandbox_or_raise
 from paasng.platform.applications.mixins import SysManagedAppInPathMixin, ensure_app_managed_by_client
 from paasng.platform.applications.tenant import get_tenant_id_for_app
 from paasng.utils.error_codes import error_codes
@@ -90,9 +92,19 @@ class SysAgentSandboxAPIPermissionViewSet(viewsets.ViewSet):
 
 
 class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
-    """应用态 Agent Sandbox 接口, 仅 AIDEV 可调用"""
+    """应用态 Agent Sandbox 接口.
+
+    - list / retrieve / destroy: 仅 AIDEV 可调用 (MANAGE_AI_AGENT_SANDBOX)
+    - create: 仅 NON_SYSTEM_APP_SCOPED_MAINTAINER (应用身份角色, 需网关应用认证) 可调用, 只能为自己名下的应用创建
+    """
 
     permission_classes = [sysapi_client_perm_class(ClientAction.MANAGE_AI_AGENT_SANDBOX)]
+
+    def get_permissions(self):
+        # create 仅自身应用管理角色可调用 (MANAGE_OWN_APP_SANDBOX); 其余动作默认 AIDEV (MANAGE_AI_AGENT_SANDBOX).
+        if self.action == "create":
+            return [sysapi_client_perm_class(ClientAction.MANAGE_OWN_APP_SANDBOX)()]
+        return super().get_permissions()
 
     @swagger_auto_schema(
         tags=["agent_sandbox"],
@@ -111,6 +123,28 @@ class SysAgentSandboxViewSet(viewsets.ViewSet, SysManagedAppInPathMixin):
 
         sandboxes = list_sandboxes(application, **slz.validated_data)
         return Response(SandboxCreateOutputSLZ(sandboxes, many=True).data)
+
+    @swagger_auto_schema(
+        tags=["agent_sandbox"],
+        operation_id="sys_app_scoped_create_agent_sandbox",
+        request_body=SandboxCreateInputSLZ(),
+        responses={status.HTTP_201_CREATED: SandboxCreateOutputSLZ()},
+    )
+    @record_sandbox_request(SandboxOperation.CREATE)
+    def create(self, request, code):
+        """应用身份角色 (NON_SYSTEM_APP_SCOPED_MAINTAINER) 创建一个 Agent Sandbox, 接口在沙箱就绪后才返回."""
+        application = self.get_managed_application_via_path()
+        slz = SandboxCreateInputSLZ(data=request.data)
+        slz.is_valid(raise_exception=True)
+        data = slz.validated_data
+
+        # 应用态没有用户身份, creator 留空.
+        sandbox = create_sandbox_or_raise(
+            request,
+            application=application,
+            **assemble_create_sandbox_params(data),
+        )
+        return Response(SandboxCreateOutputSLZ(sandbox).data, status=status.HTTP_201_CREATED)
 
     @swagger_auto_schema(
         tags=["agent_sandbox"],

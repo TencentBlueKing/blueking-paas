@@ -166,16 +166,17 @@ def _mysql_databases_from_env() -> dict:
 
 
 DATABASES = _mysql_databases_from_env()
+# Django 初始化连接时会给空 DATABASES 补上 dummy 后端，必须在此之前记录是否配置了 MySQL。
+MYSQL_ENABLED = bool(DATABASES)
 
-# Without a database, persist nothing: UniversalAuthBackend returns bkpaas_auth's in-memory User.
-# With MySQL, bridge into django.contrib.auth.User so permissions / admin stay available.
-AUTHENTICATION_BACKENDS = [
-    (
-        "bkpaas_auth.backends.DjangoAuthUserCompatibleBackend"
-        if DATABASES
-        else "bkpaas_auth.backends.UniversalAuthBackend"
-    ),
-]
+if MYSQL_ENABLED:
+    AUTHENTICATION_BACKENDS = ["bkpaas_auth.backends.DjangoAuthUserCompatibleBackend"]
+else:
+    # 重新登录时 Django 按用户模型的主键类型解析会话里的用户 ID。蓝鲸 ID 是字符串，不是 auth.User 的整数。
+    AUTH_USER_MODEL = "bkpaas_auth.User"
+    AUTHENTICATION_BACKENDS = ["bkpaas_auth.backends.UniversalAuthBackend"]
+    # 开通 MySQL 后不能用旧会话恢复出非 ORM 用户。
+    SESSION_COOKIE_NAME = "sessionid_nodb"
 
 LANGUAGE_CODE = "zh-hans"
 TIME_ZONE = "Asia/Shanghai"

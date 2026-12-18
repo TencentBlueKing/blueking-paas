@@ -98,15 +98,15 @@ async def _enable_mysql(
         detail = exc.detail or "the MySQL service is temporarily unavailable"
         return EnableMysqlResult(status="failed", detail=f"Could not enable MySQL: {detail}")
 
-    # Inject into Shell immediately so makemigrations can run before the next launch.
-    preview_addon_env.replace(env)
-
     try:
         mark_mysql_enabled(workspace)
     except (OSError, ValueError) as exc:
         return EnableMysqlResult(
             status="failed", detail=f"MySQL was provisioned but the project marker could not be written: {exc}"
         )
+
+    # Only expose MySQL to Shell once the marker is saved, so makemigrations sees the same DB as launch.
+    preview_addon_env.replace(env)
 
     # Refresh app_desc.yaml so preRelease migrate is present before the next launch / publish.
     sync_result = AppArchitecture(workspace).sync(stack=stack)

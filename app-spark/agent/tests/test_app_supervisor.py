@@ -44,6 +44,7 @@ from app_spark_agent.app_supervisor import (
     PreviewStarter,
     build_app_spec,
     build_child_environ,
+    uv_environ,
 )
 from app_spark_agent.app_supervisor import process as process_mod
 from app_spark_agent.app_supervisor import supervisor as supervisor_mod
@@ -226,6 +227,20 @@ def test_child_env_without_path_still_finds_system_commands() -> None:
     assert env["PATH"] == os.pathsep.join(("/data/workspace/.venv/bin", os.defpath))
 
 
+def test_preview_only_uses_explicit_mysql_settings(tmp_path: Path) -> None:
+    inherited = {
+        f"{prefix}_{field}": "host-value"
+        for prefix in ("MYSQL", "GCS_MYSQL")
+        for field in ("HOST", "PORT", "NAME", "USER", "PASSWORD")
+    }
+    assert inherited.keys().isdisjoint(uv_environ(inherited))
+    assert inherited.keys().isdisjoint(build_child_environ(tmp_path, 8123, inherited))
+
+    env = build_child_environ(tmp_path, 8123, inherited, extra_env={"GCS_MYSQL_HOST": "preview"})
+    assert env["GCS_MYSQL_HOST"] == "preview"
+    assert "MYSQL_HOST" not in env
+
+
 @pytest.mark.parametrize("stack", [AppStack.DJANGO, AppStack.FASTAPI])
 def test_spec_starts_the_import_path_the_instructions_promise(tmp_path: Path, stack: AppStack) -> None:
     """启动命令和提示词里的入口名是一对，改一边就必须改另一边，否则 launch 必失败。"""
@@ -286,6 +301,8 @@ async def test_launch_fetches_mysql_and_migrates_when_marked(tmp_path: Path, mon
     workspace = tmp_path / "workspace"
     (workspace / "pyproject.toml").write_text('[tool.app-spark]\ntemplate = "django"\naddons = ["mysql"]\n')
     addon_env = PreviewAddonEnv()
+    shell_env = {"PATH": "/usr/bin"}
+    addon_env.attach_shell(shell_env)
     app.supervisor = AppSupervisor(
         workspace,
         AppProcessRegistry(),
@@ -298,7 +315,17 @@ async def test_launch_fetches_mysql_and_migrates_when_marked(tmp_path: Path, mon
 
     assert app.pre_start_calls == [(str(workspace / ".venv" / "bin" / "python"), "manage.py", "migrate", "--noinput")]
     assert addon_env.as_dict() == mysql_env
+    assert shell_env["MYSQL_HOST"] == mysql_env["MYSQL_HOST"]
     assert len(app.spawned) == 1
+
+    # A launch without the MySQL marker must clear stale Shell credentials and skip migrations.
+    (workspace / "pyproject.toml").write_text('[tool.app-spark]\ntemplate = "django"\n')
+    app.pre_start_calls.clear()
+    await app.supervisor.restart()
+    assert shell_env == {"PATH": "/usr/bin"}
+    assert not addon_env.as_dict()
+    assert not app.pre_start_calls
+    assert "preRelease" not in (workspace / "app_desc.yaml").read_text()
 
 
 async def test_launch_repairs_platform_configuration_before_spawning(

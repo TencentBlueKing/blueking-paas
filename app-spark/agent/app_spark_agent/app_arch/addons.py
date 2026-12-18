@@ -16,22 +16,23 @@
 
 """Workspace markers for optional platform add-on services.
 
-The marker lives in the project's pyproject.toml under [tool.app-spark].addons so preview
-launch, app_desc.yaml hooks, and publication binding all read the same source of truth.
-Credentials never land here — only the kind name.
+The [tool.app-spark].addons marker in pyproject.toml controls preview startup and
+app_desc.yaml migration hooks. Publication binds services based on the control plane's
+ProjectAddon records; removing a marker does not unbind a service.
+Only the kind name is stored in the marker, never credentials.
 """
 
 from __future__ import annotations
 
-import re
 import tomllib
 from pathlib import Path
 from typing import Any, cast
 
-MYSQL_ADDON = "mysql"
+import tomlkit
+from tomlkit.exceptions import TOMLKitError
+from tomlkit.items import Array, Table
 
-_APP_SPARK_SECTION = re.compile(r"^\[tool\.app-spark\]\s*$", re.MULTILINE)
-_ADDONS_LINE = re.compile(r"^addons\s*=\s*\[([^\]]*)\]\s*$", re.MULTILINE)
+MYSQL_ADDON = "mysql"
 
 
 def workspace_has_mysql(workspace: Path) -> bool:
@@ -62,38 +63,49 @@ def read_workspace_addons(workspace: Path) -> frozenset[str]:
 def mark_mysql_enabled(workspace: Path) -> bool:
     """Ensure [tool.app-spark].addons lists mysql. Return True when the file changed.
 
+    Uses tomlkit so edits stay inside the [tool.app-spark] table and comments / other
+    tables are left alone. The updated document is re-parsed before write; a parse
+    failure raises instead of leaving a broken pyproject.toml on disk.
+
     :raises FileNotFoundError: If pyproject.toml is missing.
-    :raises ValueError: If [tool.app-spark] is missing or the file cannot be updated safely.
+    :raises ValueError: If existing fields have incompatible types or the file cannot
+        be parsed / updated safely.
     """
 
     path = workspace / "pyproject.toml"
     text = path.read_text(encoding="utf-8")
-    if MYSQL_ADDON in read_workspace_addons(workspace):
+    try:
+        document = tomlkit.parse(text)
+    except TOMLKitError as exc:
+        raise ValueError(f"pyproject.toml is not valid TOML: {exc}") from exc
+
+    addons = _ensure_addons_array(document)
+    if any(item.strip().lower() == MYSQL_ADDON for item in addons):
         return False
 
-    if _APP_SPARK_SECTION.search(text) is None:
-        raise ValueError("pyproject.toml has no [tool.app-spark] section; call init_project first")
-
-    match = _ADDONS_LINE.search(text)
-    if match is not None:
-        existing = [part.strip().strip("\"'") for part in match.group(1).split(",") if part.strip()]
-        if MYSQL_ADDON not in existing:
-            existing.append(MYSQL_ADDON)
-        rendered = "addons = [" + ", ".join(f'"{name}"' for name in existing) + "]"
-        path.write_text(_ADDONS_LINE.sub(rendered, text, count=1), encoding="utf-8")
-        return True
-
-    # Insert immediately after the [tool.app-spark] header so template / other keys stay put.
-    updated, count = _APP_SPARK_SECTION.subn(
-        f'[tool.app-spark]\naddons = ["{MYSQL_ADDON}"]',
-        text,
-        count=1,
-    )
-    if count != 1:
-        raise ValueError("could not insert addons into [tool.app-spark]")
+    addons.append(MYSQL_ADDON)
+    updated = tomlkit.dumps(document)
+    try:
+        tomllib.loads(updated)
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"refusing to write invalid pyproject.toml: {exc}") from exc
 
     path.write_text(updated, encoding="utf-8")
     return True
+
+
+def _ensure_addons_array(document: tomlkit.TOMLDocument) -> list[str]:
+    """Legacy projects may lack [tool.app-spark]. Leave template detection to the stack resolver."""
+    tool = document.setdefault("tool", tomlkit.table(is_super_table=True))
+    if not isinstance(tool, Table):
+        raise ValueError("[tool] must be a TOML table")  # noqa: TRY004
+    app_spark = tool.setdefault("app-spark", tomlkit.table())
+    if not isinstance(app_spark, Table):
+        raise ValueError("[tool.app-spark] must be a TOML table")  # noqa: TRY004
+    addons = app_spark.setdefault("addons", tomlkit.array())
+    if not isinstance(addons, Array) or not all(isinstance(item, str) for item in addons.unwrap()):
+        raise ValueError("[tool.app-spark].addons must be a TOML array of strings")
+    return cast(list[str], addons)
 
 
 def _load_pyproject(workspace: Path) -> dict[str, Any]:

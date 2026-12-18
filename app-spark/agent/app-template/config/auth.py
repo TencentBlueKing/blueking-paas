@@ -7,6 +7,7 @@ from typing import Any
 from bkpaas_auth.core.constants import ProviderType
 from bkpaas_auth.models import BasicUser
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.contrib.auth.middleware import LoginRequiredMiddleware
 from django.contrib.auth.views import redirect_to_login
 from django.http import HttpRequest, HttpResponse, JsonResponse
@@ -18,7 +19,7 @@ AUTH_SERVICE_UNAVAILABLE_DETAIL = "蓝鲸登录服务暂时不可用，请稍后
 
 
 class ImpersonateStaticUserMiddleware:
-    """将请求统一伪装为静态预览用户（沙箱 / 本地开发；不访问数据库）。"""
+    """沙箱和本地开发使用固定的预览用户；开通 MySQL 后支持业务模型关联该用户。"""
 
     USERNAME = "dev_user"
     TENANT_ID = "default"
@@ -27,8 +28,12 @@ class ImpersonateStaticUserMiddleware:
         self.get_response = get_response
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
-        # BasicUser is bkpaas_auth's non-ORM user; apps without MySQL have no auth_user table.
-        user = BasicUser(ProviderType.BK, self.USERNAME)
+        if settings.MYSQL_ENABLED:
+            user_model = get_user_model()
+            user, _ = user_model._default_manager.get_or_create(**{user_model.USERNAME_FIELD: self.USERNAME})
+        else:
+            user = BasicUser(ProviderType.BK, self.USERNAME)
+
         user.display_name = self.USERNAME
         user.tenant_id = self.TENANT_ID
         request.user = user

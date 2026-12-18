@@ -358,6 +358,8 @@ class AppSupervisor:
         """Fetch and cache preview MySQL credentials when the workspace has marked them."""
 
         if stack is not AppStack.DJANGO or not workspace_has_mysql(self.workspace):
+            # 本次启动不注入 MySQL 时，清除 Shell 中残留的连接信息，保持与应用进程一致。
+            self._preview_addon_env.replace({})
             return {}
 
         if self._control_plane is None:

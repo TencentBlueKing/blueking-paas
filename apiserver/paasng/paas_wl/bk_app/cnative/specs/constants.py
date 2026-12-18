@@ -149,9 +149,9 @@ class ScalingPolicy(StrStructuredEnum):
 class MountEnvName(StrStructuredEnum):
     """Environment name for managing mount volume"""
 
-    STAG = EnumField("stag", label="仅测试环境")
-    PROD = EnumField("prod", label="仅生产环境")
-    GLOBAL = EnumField("_global_", label="所有环境")
+    STAG = EnumField("stag", label=_("仅测试环境"))
+    PROD = EnumField("prod", label=_("仅生产环境"))
+    GLOBAL = EnumField("_global_", label=_("所有环境"))
 
 
 class VolumeSourceType(StrStructuredEnum):

@@ -165,78 +165,97 @@
         v-bkloading="{ isLoading: isLogLoading || isTimelineLoading, opacity: 1 }"
         class="deploy-detail"
       >
-        <template v-if="!(isLogLoading || isTimelineLoading)">
-          <deploy-timeline
-            v-if="timeLineList.length"
-            :list="timeLineList"
-            :disabled="true"
-            class="mt20 ml15 mr15"
-            style="min-width: 250px"
-          />
+        <!-- advisorVisible 只控制面板。侧栏加宽用 showAiAdvisor，切换记录时两者不必一起关。 -->
+        <bk-resize-layout
+          v-if="!(isLogLoading || isTimelineLoading)"
+          ref="aiResizeLayout"
+          ext-cls="deploy-ai-resize-layout"
+          placement="right"
+          :initial-divide="advisorVisible ? 400 : 0"
+          :min="320"
+          :max="advisorMax"
+          :border="false"
+          :immediate="true"
+          :disabled="!advisorVisible"
+          :class="{ 'is-advisor-closed': !advisorVisible }"
+        >
           <div
-            class="paas-log-box"
-            :class="{ 'with-ai-diagnosis': canDiagnose }"
+            slot="main"
+            class="deploy-history-main"
           >
+            <deploy-timeline
+              v-if="timeLineList.length"
+              :list="timeLineList"
+              :disabled="true"
+              class="mt20 ml15 mr15"
+              style="min-width: 250px"
+            />
             <div
-              v-if="isMatchedSolutionsFound || canDiagnose"
-              class="wrapper danger"
+              class="paas-log-box"
+              :class="{ 'with-ai-diagnosis': canDiagnose }"
             >
-              <div class="fl">
-                <span class="paasng-icon paasng-info-circle-shape" />
-              </div>
-              <section class="failure-summary">
-                <div>
-                  <p class="deploy-pending-text">
-                    {{ $t('部署失败') }}
-                  </p>
-                  <p
-                    v-if="isMatchedSolutionsFound"
-                    class="deploy-text-wrapper"
-                  >
-                    <span class="reason mr5">{{ errorTips.possible_reason }}</span>
-                    <span
-                      v-for="(help, index) in errorTips.helpers"
-                      :key="index"
-                    >
-                      <a
-                        :href="help.link"
-                        target="_blank"
-                        class="mr10"
-                      >
-                        {{ help.text }}
-                      </a>
-                    </span>
-                  </p>
+              <div
+                v-if="isMatchedSolutionsFound || canDiagnose"
+                class="wrapper danger"
+              >
+                <div class="fl">
+                  <span class="paasng-icon paasng-info-circle-shape" />
                 </div>
-                <!-- 日志请求失败时不可诊断；空日志仍可打开后手动提问 -->
-                <deploy-ai-button
-                  v-if="canDiagnose"
-                  :disabled="logLoadFailed"
-                  @click="openDeployDiagnosis"
-                />
-              </section>
+                <section class="failure-summary">
+                  <div>
+                    <p class="deploy-pending-text">
+                      {{ $t('部署失败') }}
+                    </p>
+                    <p
+                      v-if="isMatchedSolutionsFound"
+                      class="deploy-text-wrapper"
+                    >
+                      <span class="reason mr5">{{ errorTips.possible_reason }}</span>
+                      <span
+                        v-for="(help, index) in errorTips.helpers"
+                        :key="index"
+                      >
+                        <a
+                          :href="help.link"
+                          target="_blank"
+                          class="mr10"
+                        >
+                          {{ help.text }}
+                        </a>
+                      </span>
+                    </p>
+                  </div>
+                  <!-- 日志请求失败时不可诊断；空日志仍可打开后手动提问 -->
+                  <deploy-ai-button
+                    v-if="canDiagnose"
+                    :disabled="logLoadFailed"
+                    @click="openDeployDiagnosis"
+                  />
+                </section>
+              </div>
+              <bk-alert
+                v-else
+                style="margin: -20px -20px 10px -20px; border-radius: 0"
+                type="warning"
+                :title="$t('仅展示准备阶段、构建阶段日志')"
+              />
+              <log-display
+                v-if="canDiagnose"
+                ref="deployLog"
+                :content="curDeployLog"
+                :ansi-content="rawDeployLog"
+                interactive
+              />
+              <pre
+                v-else
+                v-dompurify-html="curDeployLog"
+              />
             </div>
-            <bk-alert
-              v-else
-              style="margin: -20px -20px 10px -20px; border-radius: 0"
-              type="warning"
-              :title="$t('仅展示准备阶段、构建阶段日志')"
-            />
-            <log-display
-              v-if="canDiagnose"
-              ref="deployLog"
-              :content="curDeployLog"
-              :ansi-content="rawDeployLog"
-              interactive
-            />
-            <pre
-              v-else
-              v-dompurify-html="curDeployLog"
-            />
           </div>
           <!-- 按部署 ID 重建会话，避免沿用上一条记录的诊断 -->
           <deploy-ai-advisor
             v-if="historySideslider.isShow && canDiagnose"
+            slot="aside"
             :key="currentDeployment.deployment_id"
             ref="deployAiAdvisor"
             :app-code="appCode"
@@ -244,11 +263,11 @@
             :environment="currentDeployment.environment"
             :deployment-id="currentDeployment.deployment_id"
             :has-logs="Boolean(rawDeployLog.trim())"
-            @open="showAiAdvisor = true"
-            @close="showAiAdvisor = false"
+            @open="handleAdvisorOpen"
+            @close="handleAdvisorClose"
             @locate="locateLogLine"
           />
-        </template>
+        </bk-resize-layout>
       </div>
     </bk-sideslider>
   </paas-content-loader>
@@ -260,6 +279,7 @@ import deployTimeline from './comps/deploy-timeline';
 import user from '@/components/user';
 import { deployAiAgentUrl } from '@/common/deploy-ai';
 import DeployAiAdvisor from '@/components/deploy/deploy-ai-advisor.vue';
+import deployAiResizeMixin from '@/components/deploy/deploy-ai-resize-mixin';
 import DeployAiButton from '@/components/deploy/deploy-ai-button.vue';
 import LogDisplay from '@/components/log-display';
 
@@ -271,7 +291,7 @@ export default {
     DeployAiButton,
     LogDisplay,
   },
-  mixins: [appBaseMixin],
+  mixins: [appBaseMixin, deployAiResizeMixin],
   data() {
     return {
       choosedEnv: 'all',
@@ -327,6 +347,13 @@ export default {
     },
   },
   watch: {
+    // 只收起面板，侧栏宽度留给 showAiAdvisor。
+    'currentDeployment.deployment_id'() {
+      this.advisorVisible = false;
+    },
+    canDiagnose(value) {
+      if (!value) this.advisorVisible = false;
+    },
     $route(to, from) {
       // 只去掉 diagnose 时不重新拉列表，避免打断已经开始的自动诊断
       if (to.path === from.path && to.query.deployId === from.query.deployId
@@ -347,6 +374,15 @@ export default {
     this.ansiUp = new AU.default();
   },
   methods: {
+    handleAdvisorOpen() {
+      // 同时加宽侧栏和展开面板。收起面板不一定把侧栏缩回去。
+      this.showAiAdvisor = true;
+      this.advisorVisible = true;
+    },
+    handleAdvisorClose() {
+      this.showAiAdvisor = false;
+      this.advisorVisible = false;
+    },
     updateValue(curVal) {
       curVal ? (this.personnelSelectorList = curVal) : (this.personnelSelectorList = '');
     },
@@ -557,6 +593,7 @@ export default {
       this.errorTips = {};
       this.logLoadFailed = false;
       this.showAiAdvisor = false;
+      this.advisorVisible = false;
       this.currentDeployment = row.operation_type === 'online' ? row : null;
       const operator = row.operator.username;
       const time = row.created;
@@ -584,6 +621,7 @@ export default {
     handleLogHidden() {
       this.errorTips = {};
       this.showAiAdvisor = false;
+      this.advisorVisible = false;
     },
 
     openDeployDiagnosis() {
@@ -774,7 +812,6 @@ export default {
 }
 
 .deploy-detail {
-  display: flex;
   height: 100%;
 
   .failure-summary {
@@ -813,5 +850,11 @@ export default {
   /deep/ .paas-deploy-log-wrapper {
     height: 100%;
   }
+}
+
+.deploy-history-main {
+  display: flex;
+  min-width: 0;
+  height: 100%;
 }
 </style>

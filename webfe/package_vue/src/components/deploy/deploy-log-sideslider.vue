@@ -34,88 +34,104 @@
       v-bkloading="{ isLoading: isLogLoading || isTimelineLoading || isDebugStatusLoading, opacity: 1 }"
       class="deploy-log-layout"
     >
-      <div
-        v-if="!(isLogLoading || isTimelineLoading || isDebugStatusLoading)"
-        class="deploy-detail"
+      <!-- advisorVisible 只控制面板。侧栏加宽用 isAiAdvisorOpen，切换记录时两者不必一起关。 -->
+      <bk-resize-layout
+        ref="aiResizeLayout"
+        ext-cls="deploy-ai-resize-layout"
+        placement="right"
+        :initial-divide="advisorVisible ? 400 : 0"
+        :min="320"
+        :max="advisorMax"
+        :border="false"
+        :immediate="true"
+        :disabled="!advisorVisible"
+        :class="{ 'is-advisor-closed': !advisorVisible }"
       >
-        <!-- 部署状态栏 -->
-        <deploy-status-bar
-          v-if="isDeployOperation"
-          :app-code="appCode"
-          :module-id="moduleId"
-          :deployment="currentDeployment"
-          :possible-reason="errorTips.possible_reason"
-          :show-debug-action="isBuildDebugEnabled"
-          :debug-available="isBuildDebugAvailable"
-          :debug-disabled="!currentDeployment.isLatestDeployment"
-          @redeploy="handleRedeploy"
-          @back="handleBack"
+        <div
+          v-if="!(isLogLoading || isTimelineLoading || isDebugStatusLoading)"
+          slot="main"
+          class="deploy-detail"
         >
-          <deploy-ai-button
-            v-if="canDiagnoseDeployment"
-            slot="before-actions"
-            @click="$refs.deployAiAdvisor.open()"
-          />
-        </deploy-status-bar>
-        <div class="deploy-log-content">
-          <deploy-timeline
-            v-if="timeLineList.length"
-            :list="timeLineList"
-            :disabled="true"
-            style="min-width: 250px; margin-right: 24px"
-          />
-          <div class="paas-log-box">
-            <deploy-status-bar
-              v-if="!isDeployOperation && isMatchedSolutionsFound"
-              :deployment="{ status: 'failed' }"
-              :show-actions="false"
-              class="legacy-error-summary"
-            >
-              <template slot="description">
-                <span class="reason mr5">{{ errorTips.possible_reason }}</span>
-                <span
-                  v-for="(help, index) in errorTips.helpers"
-                  :key="index"
-                >
-                  <a
-                    :href="help.link"
-                    target="_blank"
-                    class="mr10"
+          <!-- 部署状态栏 -->
+          <deploy-status-bar
+            v-if="isDeployOperation"
+            :app-code="appCode"
+            :module-id="moduleId"
+            :deployment="currentDeployment"
+            :possible-reason="errorTips.possible_reason"
+            :show-debug-action="isBuildDebugEnabled"
+            :debug-available="isBuildDebugAvailable"
+            :debug-disabled="!currentDeployment.isLatestDeployment"
+            @redeploy="handleRedeploy"
+            @back="handleBack"
+          >
+            <deploy-ai-button
+              v-if="canDiagnoseDeployment"
+              slot="before-actions"
+              @click="$refs.deployAiAdvisor.open()"
+            />
+          </deploy-status-bar>
+          <div class="deploy-log-content">
+            <deploy-timeline
+              v-if="timeLineList.length"
+              :list="timeLineList"
+              :disabled="true"
+              style="min-width: 250px; margin-right: 24px"
+            />
+            <div class="paas-log-box">
+              <deploy-status-bar
+                v-if="!isDeployOperation && isMatchedSolutionsFound"
+                :deployment="{ status: 'failed' }"
+                :show-actions="false"
+                class="legacy-error-summary"
+              >
+                <template slot="description">
+                  <span class="reason mr5">{{ errorTips.possible_reason }}</span>
+                  <span
+                    v-for="(help, index) in errorTips.helpers"
+                    :key="index"
                   >
-                    {{ help.text }}
-                  </a>
-                </span>
-              </template>
-            </deploy-status-bar>
-            <bk-alert
-              v-else-if="!isMatchedSolutionsFound"
-              class="log-stage-alert"
-              type="warning"
-              :title="$t('仅展示准备阶段、构建阶段日志')"
-            />
-            <log-display
-              ref="logDisplay"
-              :content="curDeployLog"
-              :ansi-content="rawDeployLog || ''"
-              :interactive="canDiagnoseDeployment && hasDeployLogs"
-            />
+                    <a
+                      :href="help.link"
+                      target="_blank"
+                      class="mr10"
+                    >
+                      {{ help.text }}
+                    </a>
+                  </span>
+                </template>
+              </deploy-status-bar>
+              <bk-alert
+                v-else-if="!isMatchedSolutionsFound"
+                class="log-stage-alert"
+                type="warning"
+                :title="$t('仅展示准备阶段、构建阶段日志')"
+              />
+              <log-display
+                ref="logDisplay"
+                :content="curDeployLog"
+                :ansi-content="rawDeployLog || ''"
+                :interactive="canDiagnoseDeployment && hasDeployLogs"
+              />
+            </div>
           </div>
         </div>
-      </div>
-      <!-- 按部署 ID 重建会话，避免沿用上一条记录的诊断 -->
-      <deploy-ai-advisor
-        v-if="canDiagnoseDeployment && historySideslider.isShow"
-        :key="currentDeployment.deployment_id"
-        ref="deployAiAdvisor"
-        :app-code="appCode"
-        :module-id="currentDeployment.moduleName || moduleId"
-        :environment="currentDeployment.environment"
-        :deployment-id="currentDeployment.deployment_id"
-        :has-logs="hasDeployLogs"
-        @open="isAiAdvisorOpen = true"
-        @close="isAiAdvisorOpen = false"
-        @locate="$refs.logDisplay.locate()"
-      />
+        <!-- 按部署 ID 重建会话，避免沿用上一条记录的诊断 -->
+        <deploy-ai-advisor
+          v-if="canDiagnoseDeployment && historySideslider.isShow"
+          slot="aside"
+          :key="currentDeployment.deployment_id"
+          ref="deployAiAdvisor"
+          :app-code="appCode"
+          :module-id="currentDeployment.moduleName || moduleId"
+          :environment="currentDeployment.environment"
+          :deployment-id="currentDeployment.deployment_id"
+          :has-logs="hasDeployLogs"
+          @open="handleAdvisorOpen"
+          @close="handleAdvisorClose"
+          @locate="$refs.logDisplay.locate()"
+        />
+      </bk-resize-layout>
     </div>
   </bk-sideslider>
 </template>
@@ -128,6 +144,7 @@ import DeployAiButton from './deploy-ai-button.vue';
 import { deployAiAgentUrl } from '@/common/deploy-ai';
 import LogDisplay from '@/components/log-display';
 import UserDisplay from '@/components/user/user-display.vue';
+import deployAiResizeMixin from './deploy-ai-resize-mixin';
 import { mapGetters } from 'vuex';
 
 export default {
@@ -139,6 +156,7 @@ export default {
     LogDisplay,
     UserDisplay,
   },
+  mixins: [deployAiResizeMixin],
   props: {
     appCode: {
       type: [String, Number],
@@ -202,6 +220,16 @@ export default {
     ...mapGetters(['isMultiTenantDisplayMode']),
   },
 
+  watch: {
+    // 只收起面板，侧栏宽度留给 isAiAdvisorOpen。
+    'currentDeployment.deployment_id'() {
+      this.advisorVisible = false;
+    },
+    canDiagnoseDeployment(value) {
+      if (!value) this.advisorVisible = false;
+    },
+  },
+
   mounted() {
     // eslint-disable-next-line no-undef
     const AU = require('ansi_up');
@@ -209,6 +237,17 @@ export default {
   },
 
   methods: {
+    handleAdvisorOpen() {
+      // 同时加宽侧栏和展开面板。收起面板不一定把侧栏缩回去。
+      this.isAiAdvisorOpen = true;
+      this.advisorVisible = true;
+    },
+
+    handleAdvisorClose() {
+      this.isAiAdvisorOpen = false;
+      this.advisorVisible = false;
+    },
+
     /**
      * 获取部署阶段详情
      */
@@ -417,6 +456,7 @@ export default {
       this.errorTips = {};
       this.currentDeployment = {};
       this.isAiAdvisorOpen = false;
+      this.advisorVisible = false;
       this.isBuildDebugEnabled = false;
       this.isBuildDebugAvailable = false;
     },

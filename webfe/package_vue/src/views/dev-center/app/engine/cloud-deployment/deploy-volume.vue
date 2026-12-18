@@ -437,7 +437,7 @@
                   <div class="volume-file-editor-title">
                     <span class="editor-file-name" :title="curValue">{{ curValue }}</span>
                     <span
-                      v-if="showEmptyFileError && isFileContentEmpty(curValue)"
+                      v-if="curValue && showEmptyFileError && isFileContentEmpty(curValue)"
                       class="editor-file-error"
                     >
                       {{ $t('文件不能为空') }}

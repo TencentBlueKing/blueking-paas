@@ -90,20 +90,11 @@ def build_server_args(port: int, *, stack: AppStack = DEFAULT_APP_STACK) -> tupl
 
 
 def build_proc_command(port: int, *, stack: AppStack = DEFAULT_APP_STACK) -> str:
-    """Return the portable deployment command equivalent to the preview command on port."""
-    spec = get_stack_spec(stack)
-    serve_args = ("python", *build_server_args(port, stack=stack))
+    """Return the portable single-line deployment command equivalent to the preview serve command.
 
-    if spec.pre_start_args is None:
-        return shlex.join(serve_args)
-
-    # FIXME(mysql): 过渡期使用 SQLite 时，独立容器的 hooks.preRelease 建表结果无法共享给 web 容器，
-    # 所以暂时通过 sh -c 在 procCommand 里先跑 migrate 再 exec 启动服务器（开发者中心用
-    # shlex.split 拆解 procCommand，不能裸写 &&）。后续接入开发者中心 MySQL 增强服务后，
-    # 改为在 app_desc.yaml 声明 addons 与 hooks.preRelease，procCommand 恢复为单行 serve 命令。
-    pre_start = shlex.join(("python", *spec.pre_start_args))
-    serve = shlex.join(("exec", *serve_args))
-    return shlex.join(("sh", "-c", f"{pre_start} && {serve}"))
+    Schema migration for MySQL-enabled apps runs in app_desc.yaml hooks.preRelease, not here.
+    """
+    return shlex.join(("python", *build_server_args(port, stack=stack)))
 
 
 def sync_python_project(

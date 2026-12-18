@@ -51,10 +51,6 @@ INSTALLED_APPS = [
     "config.ProjectConfig",
 ]
 
-AUTHENTICATION_BACKENDS = [
-    "bkpaas_auth.backends.DjangoAuthUserCompatibleBackend",
-]
-
 # 蓝鲸统一登录配置：直接复用开发者中心注入的环境变量，无需单独配置。
 # bkpaas_auth 验票时固定读取 BKAUTH_TOKEN_APP_CODE / BKAUTH_TOKEN_SECRET_KEY，直接绑定平台注入的应用凭据。
 LOGIN_URL = env.str("BKPAAS_LOGIN_URL", default="") or env.str("BK_LOGIN_URL", default="")
@@ -126,18 +122,62 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "config.wsgi.application"
 
-# FIXME(mysql): 过渡期默认使用 SQLite 支撑沙箱预览与最小运行，后续接入开发者中心 MySQL 增强服务后
-# 改为优先从平台注入的 MySQL 环境变量构造 DATABASES，并移除 SQLite 的 WAL 与超时配置。
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "db.sqlite3",
-        "OPTIONS": {
-            "timeout": 20,
-            "init_command": "PRAGMA journal_mode=WAL;",
-        },
-    }
-}
+# Sessions stay usable without a database (preview default and apps that never enable MySQL).
+SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
+
+# Prefer MYSQL_* then GCS_MYSQL_* (PaaS service name prefixes differ by deployment). A complete
+# group configures DATABASES["default"]; nothing configured means no database.
+_MYSQL_FIELD_SUFFIXES = ("HOST", "PORT", "NAME", "USER", "PASSWORD")
+
+
+def _mysql_databases_from_env() -> dict:
+    # paas 侧可能提供不同的环境变量。 保持正式环境与预览环境一致的变量使用逻辑
+    for prefix in ("MYSQL", "GCS_MYSQL"):
+        values = {suffix: env.str(f"{prefix}_{suffix}", default="") for suffix in _MYSQL_FIELD_SUFFIXES}
+        present = [suffix for suffix, value in values.items() if value]
+        if not present:
+            continue
+        missing = [f"{prefix}_{suffix}" for suffix in _MYSQL_FIELD_SUFFIXES if not values[suffix]]
+        if missing:
+            raise RuntimeError(
+                "Incomplete MySQL environment variables: "
+                + ", ".join(missing)
+                + f". Provide the full {prefix}_* set or remove the partial ones."
+            )
+        import pymysql
+
+        pymysql.install_as_MySQLdb()
+        return {
+            "default": {
+                "ENGINE": "django.db.backends.mysql",
+                "HOST": values["HOST"],
+                "PORT": values["PORT"],
+                "NAME": values["NAME"],
+                "USER": values["USER"],
+                "PASSWORD": values["PASSWORD"],
+                "OPTIONS": {
+                    "charset": "utf8mb4",
+                    "init_command": "SET sql_mode='STRICT_TRANS_TABLES'",
+                },
+                "CONN_MAX_AGE": 60,
+                "CONN_HEALTH_CHECKS": True,
+            }
+        }
+    return {}
+
+
+DATABASES = _mysql_databases_from_env()
+# Django 初始化连接时会给空 DATABASES 补上 dummy 后端，必须在此之前记录是否配置了 MySQL。
+MYSQL_ENABLED = bool(DATABASES)
+
+if MYSQL_ENABLED:
+    AUTHENTICATION_BACKENDS = ["bkpaas_auth.backends.DjangoAuthUserCompatibleBackend"]
+else:
+    # 重新登录时 Django 按用户模型的主键类型解析会话里的用户 ID。蓝鲸 ID 是字符串，不是 auth.User 的整数。
+    AUTH_USER_MODEL = "bkpaas_auth.User"
+    AUTHENTICATION_BACKENDS = ["bkpaas_auth.backends.UniversalAuthBackend"]
+    # 开通 MySQL 后不能用旧会话恢复出非 ORM 用户。
+    SESSION_COOKIE_NAME = "sessionid_nodb"
 
 LANGUAGE_CODE = "zh-hans"
 TIME_ZONE = "Asia/Shanghai"

@@ -58,6 +58,11 @@ PRE_START_TIMEOUT_SECONDS = 60.0
 # 「与项目环境不符」的告警。
 _AGENT_ENVIRONMENT_KEYS = frozenset({"VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT"})
 
+# 预览库配置只由控制面注入。即使只继承了宿主机的一个 MYSQL_HOST，也会让无库模板启动失败。
+_MYSQL_CONNECTION_KEYS = frozenset(
+    f"{prefix}_{field}" for prefix in ("MYSQL", "GCS_MYSQL") for field in ("HOST", "PORT", "NAME", "USER", "PASSWORD")
+)
+
 
 def project_venv(workspace: Path) -> Path:
     """Return the virtual environment uv sync builds for the workspace project."""
@@ -70,7 +75,7 @@ def project_python(workspace: Path) -> Path:
 
 
 def strip_agent_environ(source: Mapping[str, str]) -> dict[str, str]:
-    """Copy source without anything that belongs to the Agent: its settings and its venv.
+    """Drop the Agent's settings, its venv and any inherited MySQL connection settings.
 
     The Agent's venv is also dropped from PATH. Left there (the image puts /app/.venv/bin first),
     a bare `python`, `pip` or `uvicorn` run by the model's Shell or by the application resolves to
@@ -81,7 +86,9 @@ def strip_agent_environ(source: Mapping[str, str]) -> dict[str, str]:
     env = {
         key: value
         for key, value in source.items()
-        if not key.startswith(settings.ENV_PREFIX) and key not in _AGENT_ENVIRONMENT_KEYS
+        if not key.startswith(settings.ENV_PREFIX)
+        and key not in _AGENT_ENVIRONMENT_KEYS
+        and key not in _MYSQL_CONNECTION_KEYS
     }
     if "PATH" in env:
         env["PATH"] = os.pathsep.join(

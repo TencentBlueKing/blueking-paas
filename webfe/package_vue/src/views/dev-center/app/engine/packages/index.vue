@@ -34,7 +34,7 @@
           theme="default"
           @click="handleUpload"
         >
-          <i class="paasng-icon paasng-plus mr5" />
+          <i class="paasng-icon paasng-plus-thick" />
           {{ $t('上传新版本') }}
         </bk-button>
         <div

@@ -3057,6 +3057,7 @@ export default {
   文件列表: 'File list',
   上传提交失败: 'Upload failed',
   文件大小超过限制: 'File size exceeds the limit',
+  '挂载卷文件总大小超过限制（包含已有文件和本次上传文件）': 'The total size of existing and selected files in the mount volume exceeds the limit',
   不支持该文件类型: 'This file type is not supported',
   文件读取失败: 'Could not read the file',
   文件名重复: 'Duplicate file name',

@@ -63,7 +63,7 @@
                 theme="primary"
                 @click="showUserModal"
               >
-                <i class="paasng-icon paasng-plus mr5" />
+                <i class="paasng-icon paasng-plus-thick" />
                 {{ $t('添加白名单') }}
               </bk-button>
               <bk-dropdown-menu

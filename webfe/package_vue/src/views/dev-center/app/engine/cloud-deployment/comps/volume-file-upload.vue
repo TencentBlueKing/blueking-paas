@@ -51,7 +51,7 @@
     <p class="upload-description">
       {{ $t('仅支持纯文本格式文件 (如 .txt, .csv, .json 等)，单个挂载卷下文件总大小不超过 1 MB') }}
     </p>
-    <div v-if="uploadError || pendingFiles.some(item => item.error)" class="upload-feedback" role="alert">
+    <div v-if="hasUploadFeedback" class="upload-feedback" role="alert">
       <div class="feedback-text">
         <strong>{{ $t('上传提交失败') }}</strong>
         <span v-if="uploadError">{{ $t(uploadError) }}</span>
@@ -66,29 +66,30 @@
         {{ $t('重新上传') }}
       </bk-button>
     </div>
-    <ul v-if="pendingFiles.length" class="upload-list">
-      <li v-for="(item, index) in pendingFiles" :key="index" class="upload-row">
-        <i class="paasng-icon paasng-file-fill file-icon" aria-hidden="true" />
-        <div class="file-detail">
-          <span class="file-name" :title="item.file.name">{{ item.file.name }}</span>
-          <span v-if="item.error" class="file-error">{{ $t(item.error) }}</span>
-        </div>
-        <span class="file-size">{{ formatSize(item.file.size) }}</span>
-        <button
-          type="button"
-          class="remove-file"
-          :title="$t('删除')"
-          :aria-label="$t('删除')"
-          :disabled="submitting"
-          @click="removeFile(index)"
-        >
-          <i class="paasng-icon paasng-icon-close" aria-hidden="true" />
-        </button>
-      </li>
-    </ul>
+    <div v-if="pendingFiles.length" class="upload-list">
+      <ul>
+        <li v-for="(item, index) in pendingFiles" :key="index" class="upload-row">
+          <i class="paasng-icon paasng-file-fill file-icon" aria-hidden="true" />
+          <div class="file-detail">
+            <span class="file-name" :title="item.file.name">{{ item.file.name }}</span>
+            <span v-if="item.error" class="file-error">{{ $t(item.error) }}</span>
+          </div>
+          <span class="file-size">{{ formatSize(item.file.size) }}</span>
+          <button
+            type="button"
+            class="remove-file"
+            :title="$t('删除')"
+            :aria-label="$t('删除')"
+            :disabled="submitting"
+            @click="removeFile(index)"
+          >
+            <i class="paasng-icon paasng-icon-close" aria-hidden="true" />
+          </button>
+        </li>
+      </ul>
+    </div>
     <template slot="footer">
       <bk-button
-        class="mr10"
         theme="primary"
         :disabled="!pendingFiles.length"
         :loading="submitting"
@@ -106,12 +107,23 @@
 <script>
 import humanize from 'humanize';
 
-function readFile(file) {
-  return new Promise((resolve, reject) => {
+// 读取失败和非法 UTF-8 分开返回，避免把解码异常误报成读文件失败。
+function readText(file, decoder) {
+  return new Promise((resolve) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(reader.error);
-    reader.readAsArrayBuffer(file);
+    reader.onerror = () => resolve({ error: '文件读取失败' });
+    reader.onload = () => {
+      try {
+        resolve({ content: decoder.decode(reader.result) });
+      } catch {
+        resolve({ error: '不支持该文件类型' });
+      }
+    };
+    try {
+      reader.readAsArrayBuffer(file);
+    } catch {
+      resolve({ error: '文件读取失败' });
+    }
   });
 }
 
@@ -129,6 +141,11 @@ export default {
       uploadError: '',
       submitting: false,
     };
+  },
+  computed: {
+    hasUploadFeedback() {
+      return !!this.uploadError || this.pendingFiles.some(item => item.error);
+    },
   },
   watch: {
     value(visible) {
@@ -155,27 +172,12 @@ export default {
     },
     addFiles(files) {
       if (this.submitting || !files.length) return;
-      const entries = Array.from(files, file => ({ file, error: '' }));
-      this.pendingFiles.push(...entries);
+      this.pendingFiles.push(...Array.from(files, file => ({ file, error: '' })));
       this.uploadError = '';
     },
     removeFile(index) {
       this.pendingFiles.splice(index, 1);
       this.uploadError = '';
-    },
-    async readText(file, decoder) {
-      let buffer;
-      try {
-        buffer = await readFile(file);
-      } catch {
-        return { error: '文件读取失败' };
-      }
-
-      try {
-        return { content: decoder.decode(buffer) };
-      } catch {
-        return { error: '不支持该文件类型' };
-      }
     },
     async submitFiles() {
       if (this.submitting || !this.pendingFiles.length) return;
@@ -187,6 +189,7 @@ export default {
         const encoder = new TextEncoder();
         const importedFiles = [];
         let totalBytes = this.contentSize;
+        let overLimit = false;
 
         for (const entry of this.pendingFiles) {
           const { name, size } = entry.file;
@@ -194,21 +197,28 @@ export default {
             entry.error = '文件名重复';
             continue;
           }
-          // file.size 不小于解码后的 UTF-8 字节数，超限文件不再读入内存。
-          if (totalBytes + size > this.maxSize) {
-            this.uploadError = '文件大小超过限制';
-            return;
+          // 单文件超限不再读入内存，总大小在所有文件校验后检查。
+          if (size > this.maxSize) {
+            entry.error = '文件大小超过限制';
+            overLimit = true;
+            continue;
           }
           // 按顺序读取，保留同批同名文件中首个通过校验的文件。
           // eslint-disable-next-line no-await-in-loop
-          const { content, error } = await this.readText(entry.file, decoder);
+          const { content, error } = await readText(entry.file, decoder);
           entry.error = error || '';
-          if (!error) {
-            names.add(name);
-            totalBytes += encoder.encode(content).byteLength;
-            importedFiles.push({ name, content });
-          }
+          if (error) continue;
+          names.add(name);
+          totalBytes += encoder.encode(content).byteLength;
+          importedFiles.push({ name, content });
         }
+
+        if (totalBytes > this.maxSize) {
+          this.uploadError = '挂载卷文件总大小超过限制（包含已有文件和本次上传文件）';
+          overLimit = true;
+        }
+        // 超限时保留整批文件，完成所有文件校验后再阻止导入。
+        if (overLimit) return;
 
         if (importedFiles.length) {
           this.$emit('import-files', importedFiles);
@@ -293,21 +303,29 @@ export default {
 
 .upload-list {
   max-height: 260px;
-  padding: 0;
   margin: 12px 0 0;
   overflow: auto;
-  list-style: none;
+
+  ul {
+    padding: 0;
+    margin: 0;
+    list-style: none;
+  }
 }
 
 .upload-row {
   display: flex;
   align-items: center;
   gap: 12px;
-  min-height: 52px;
+  min-height: 56px;
   padding: 6px 12px;
-  margin-bottom: 8px;
+  margin-bottom: 16px;
   border: 1px solid #dcdee5;
   border-radius: 2px;
+
+  &:last-child {
+    margin-bottom: 0;
+  }
 
   .file-icon {
     font-size: 24px;
@@ -323,11 +341,14 @@ export default {
 
   .file-name {
     overflow: hidden;
+    line-height: 20px;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
   .file-error {
+    margin-top: 4px;
+    line-height: 16px;
     color: #ea3636;
   }
 

@@ -20,7 +20,7 @@
         class="mb16"
         @click="handleAddCollectionRule"
       >
-        <i class="paasng-icon paasng-plus mr5" />
+        <i class="paasng-icon paasng-plus-thick" />
         {{ $t('新增采集规则') }}
       </bk-button>
       <div

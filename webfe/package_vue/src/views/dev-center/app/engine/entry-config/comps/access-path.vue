@@ -18,7 +18,7 @@
               theme="primary"
               @click="showUserModal"
             >
-              <i class="paasng-icon paasng-plus mr5" />
+              <i class="paasng-icon paasng-plus-thick" />
               {{ $t('新增路径前缀') }}
             </bk-button>
             <bk-button

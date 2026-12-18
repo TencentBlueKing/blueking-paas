@@ -10,7 +10,7 @@ import httpx2
 import pytest
 from pydantic_ai import Agent, DeferredToolRequests
 from pydantic_ai.capabilities import LocalWorkspace
-from pydantic_ai.messages import ModelMessage, ToolCallPart
+from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, ToolCallPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai_harness import (
@@ -18,10 +18,12 @@ from pydantic_ai_harness import (
     ClampOversizedMessages,
     ClearToolResults,
     DeduplicateFileReads,
+    DetectLoops,
     FileSystem,
     Shell,
     SummarizingCompaction,
     TieredCompaction,
+    WarnNearLimits,
 )
 from pydantic_ai_harness.repo_context import RepoContext
 from pydantic_ai_harness.shell import LLM_API_KEY_ENV_PATTERNS
@@ -31,8 +33,10 @@ from app_spark_agent import settings
 from app_spark_agent.agent import (
     _build_gateway_model,
     build_compaction,
+    build_loop_detector,
     build_model,
     build_run_model,
+    build_run_usage_limits,
     create_agent,
     file_read_key,
 )
@@ -81,6 +85,10 @@ def test_create_agent_scopes_tools_to_workspace(
     assert ask_user.answerer is None
     assert agent.output_type == [str, DeferredToolRequests]
     assert any(isinstance(item, TieredCompaction) for item in capabilities)
+    loop_detector = next(item for item in capabilities if isinstance(item, DetectLoops))
+    assert loop_detector.action == "nudge"
+    assert loop_detector.window == settings.LOOP_DETECT_WINDOW
+    assert loop_detector.repeated_call_threshold == settings.LOOP_DETECT_REPEATED_CALL_THRESHOLD
     log_tool = function_tools(agent)["read_app_log"]
     assert log_tool.function_schema.json_schema["properties"] == {}
 
@@ -465,3 +473,62 @@ def test_create_agent_rejects_file_workspace(tmp_path: Path) -> None:
         assert str(path) in str(exc)
     else:
         raise AssertionError("create_agent should reject a file workspace")
+
+
+def test_build_run_usage_limits_pairs_limit_and_warning(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "RUN_MAX_REQUESTS", 500)
+    usage_limits, warning = build_run_usage_limits()
+
+    assert usage_limits.request_limit == 500
+    assert isinstance(warning, WarnNearLimits)
+    assert warning.max_iterations == 500
+    assert warning.warning_threshold == settings.RUN_LIMIT_WARNING_THRESHOLD
+    assert warning.critical_remaining_iterations == settings.RUN_LIMIT_CRITICAL_REMAINING
+
+    monkeypatch.setattr(settings, "RUN_MAX_REQUESTS", 0)
+    unlimited, no_warning = build_run_usage_limits()
+
+    assert unlimited.request_limit is None
+    assert no_warning is None
+
+
+async def test_loop_detector_nudges_without_failing_the_run(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    """Repeated identical tool results trigger a nudge SystemPromptPart instead of raising."""
+    monkeypatch.setattr(settings, "MODEL_API_KEY", "not-used-by-this-test")
+    model_saw_nudge = False
+    step = 0
+
+    async def stream(messages: list[ModelMessage], _info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        nonlocal model_saw_nudge, step
+        for message in messages:
+            if not isinstance(message, ModelRequest):
+                continue
+            for part in message.parts:
+                if (
+                    isinstance(part, (SystemPromptPart, UserPromptPart))
+                    and isinstance(part.content, str)
+                    and "Your last 3 calls to `read_file`" in part.content
+                ):
+                    model_saw_nudge = True
+        if step < 3:
+            step += 1
+            yield {0: DeltaToolCall(name="read_file", json_args='{"path": "missing.txt"}', tool_call_id=f"c-{step}")}
+            return
+        yield "changed approach"
+
+    detector = build_loop_detector()
+    assert detector.action == "nudge"
+    result = await create_agent(tmp_path).run("check missing.txt", model=FunctionModel(stream_function=stream))
+
+    persisted_nudges = [
+        part
+        for message in result.all_messages()
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, SystemPromptPart)
+        and isinstance(part.metadata, dict)
+        and part.metadata.get("origin") == "pydantic-ai-harness.detect_loops.nudge.v1"
+    ]
+    assert model_saw_nudge is True
+    assert len(persisted_nudges) == 1
+    assert result.output == "changed approach"

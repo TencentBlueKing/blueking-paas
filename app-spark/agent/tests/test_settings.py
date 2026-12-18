@@ -112,3 +112,14 @@ def test_package_index_url_refuses_credentials_and_non_http(url: str) -> None:
 
 def test_package_index_url_accepts_a_plain_https_url() -> None:
     settings._validate_package_index_url("https://pypi.example.com/simple")
+
+
+def test_run_request_limit_defaults_to_500_and_zero_disables_it(monkeypatch: MonkeyPatch) -> None:
+    assert settings.RUN_MAX_REQUESTS == 500
+    assert settings.run_request_limit() == 500
+
+    monkeypatch.setattr(settings, "RUN_MAX_REQUESTS", 0)
+    assert settings.run_request_limit() is None
+
+    monkeypatch.setattr(settings, "RUN_MAX_REQUESTS", 120)
+    assert settings.run_request_limit() == 120

@@ -7,7 +7,7 @@ from typing import Any, Protocol, cast
 
 import httpx2
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient
-from pydantic_ai import Agent, DeferredToolRequests
+from pydantic_ai import Agent, DeferredToolRequests, UsageLimits
 from pydantic_ai.capabilities import AbstractCapability, LocalWorkspace
 from pydantic_ai.messages import ModelMessage, ToolCallPart
 from pydantic_ai.models import Model, infer_model
@@ -21,10 +21,12 @@ from pydantic_ai_harness import (
     ClampOversizedMessages,
     ClearToolResults,
     DeduplicateFileReads,
+    DetectLoops,
     FileSystem,
     Shell,
     SummarizingCompaction,
     TieredCompaction,
+    WarnNearLimits,
 )
 from pydantic_ai_harness.repo_context import RepoContext
 from pydantic_ai_harness.shell import LLM_API_KEY_ENV_PATTERNS
@@ -215,6 +217,41 @@ def build_compaction(model: Model) -> TieredCompaction[object]:
     )
 
 
+def build_loop_detector() -> DetectLoops[object]:
+    """Build the loop detector that nudges the model out of repetitive tool calls.
+
+    Uses nudge rather than error so legitimate repeated commands (such as re-running a test suite
+    while iterating on a fix) never abort a run or discard its context.
+
+    :return: The DetectLoops capability the agent is built with.
+    """
+    return DetectLoops[object](
+        window=settings.LOOP_DETECT_WINDOW,
+        repeated_call_threshold=settings.LOOP_DETECT_REPEATED_CALL_THRESHOLD,
+        action="nudge",
+    )
+
+
+def build_run_usage_limits() -> tuple[UsageLimits, WarnNearLimits[object] | None]:
+    """Build paired per-run UsageLimits and WarnNearLimits from settings.run_request_limit().
+
+    Constructing both together guarantees WarnNearLimits.max_iterations stays aligned with
+    UsageLimits.request_limit and omits WarnNearLimits when the limit is disabled (0 -> None).
+
+    :return: A (usage_limits, warn_near_limits) tuple for adapter.run_stream.
+    """
+    limit = settings.run_request_limit()
+    usage_limits = UsageLimits(request_limit=limit)
+    if limit is None:
+        return usage_limits, None
+    warning = WarnNearLimits[object](
+        max_iterations=limit,
+        warning_threshold=settings.RUN_LIMIT_WARNING_THRESHOLD,
+        critical_remaining_iterations=settings.RUN_LIMIT_CRITICAL_REMAINING,
+    )
+    return usage_limits, warning
+
+
 def create_agent(
     workspace: str | Path,
     *,
@@ -284,6 +321,8 @@ def create_agent(
         # answerer=None 让提问走 DeferredToolRequests 暂停本轮，而不是在进程内挂住 Future：
         # 沙箱可随时空闲回收，暂停后会话回到 idle，用户既可以点卡片回答，也可以直接发新消息。
         AskUser(answerer=None),
+        # DetectLoops.for_run() 每轮会用 dataclasses.replace 返回干净实例，挂在 Agent 级不会跨 run 累积状态。
+        build_loop_detector(),
         build_compaction(model),
     ]
 

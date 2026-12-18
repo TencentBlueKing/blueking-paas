@@ -7,6 +7,7 @@ from typing import Annotated, Any, cast
 from ag_ui.core import RunErrorEvent
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import RunCancelled
 from pydantic_ai.models import Model
 from pydantic_ai.run import AgentRunResult
@@ -14,7 +15,7 @@ from pydantic_ai.ui.ag_ui import AGUIAdapter
 from starlette.responses import JSONResponse, Response
 
 from app_spark_agent import VERSION, settings
-from app_spark_agent.agent import build_run_model
+from app_spark_agent.agent import build_run_model, build_run_usage_limits
 from app_spark_agent.app_supervisor import AppLaunchConflict, AppLaunchFailed
 from app_spark_agent.attachments import AttachmentResolver
 from app_spark_agent.cap.ask_user import PendingAskUser
@@ -495,6 +496,11 @@ async def _start_run(
                 "this Runtime is not safe to discard yet"
             )
 
+    usage_limits, limit_warning = build_run_usage_limits()
+    run_capabilities: list[AbstractCapability[Any]] = [recorder, stopper, attachment_resolver]
+    if limit_warning is not None:
+        run_capabilities.append(limit_warning)
+
     events = adapter.run_stream(
         message_history=opening.message_history,
         deferred_tool_results=prepared.deferred_tool_results,
@@ -502,7 +508,8 @@ async def _start_run(
         run_id=prepared.run_id,
         # None 时 pydantic-ai 用 agent 构造时的默认模型。
         model=run_model,
-        capabilities=[recorder, stopper, attachment_resolver],
+        usage_limits=usage_limits,
+        capabilities=run_capabilities,
         on_complete=commit_context,
         on_cancel=commit_stopped_context,
     )

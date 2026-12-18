@@ -123,6 +123,9 @@ DJANGO_INSTRUCTIONS = """
 - Choose ONE rendering style yourself per app (do NOT ask the user to choose between them):
   server-rendered Django templates, or an HTML page under `templates/` with static JS in
   `static/` that calls Django JSON endpoints under `/api/` with `fetch` and `JsonResponse`;
+- Display the signed-in user's name visibly in the UI by default (e.g. in the top-right corner of
+  the page header or top bar) using `{{ user.display_name|default:user.username }}` (Django's auth
+  context processor is enabled), unless the user explicitly asks to omit it;
 - For non-GET `fetch` requests against Django endpoints, send the CSRF token from the
   `csrftoken` cookie in `X-CSRFToken` (or render `{% csrf_token %}` in HTML forms);
 - There is no Node.js and no build step. Write plain HTML, CSS and browser-ready JavaScript, and

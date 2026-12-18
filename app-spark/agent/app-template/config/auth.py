@@ -1,5 +1,6 @@
 """BlueKing authentication middleware for the workspace application."""
 
+import re
 from collections.abc import Callable
 from http import HTTPStatus
 from typing import Any
@@ -17,20 +18,30 @@ AUTH_SERVICE_UNAVAILABLE_DETAIL = "蓝鲸登录服务暂时不可用，请稍后
 
 
 class ImpersonateStaticUserMiddleware:
-    """将请求统一伪装为静态 Django 用户（当前用于沙箱预览与本地开发）。"""
+    """将请求伪装为 Django 用户（仅用于沙箱预览与本地开发）；优先读取 bk_uid cookie，否则回退静态用户。"""
 
     USERNAME = "dev_user"
     TENANT_ID = "default"
+    UID_COOKIE_NAME = "bk_uid"
+    # 与 Django auth.User.username 的字符集与 150 字符长度上限对齐，避免非法 cookie 写入或报错。
+    _USERNAME_PATTERN = re.compile(r"^[\w.@+-]{1,150}$")
 
     def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
         self.get_response = get_response
 
+    def _resolve_username(self, request: HttpRequest) -> str:
+        raw = request.COOKIES.get(self.UID_COOKIE_NAME, "").strip()
+        if raw and self._USERNAME_PATTERN.fullmatch(raw):
+            return raw
+        return self.USERNAME
+
     def __call__(self, request: HttpRequest) -> HttpResponse:
+        username = self._resolve_username(request)
         user_model = get_user_model()
-        user, _ = user_model._default_manager.get_or_create(**{user_model.USERNAME_FIELD: self.USERNAME})
+        user, _ = user_model._default_manager.get_or_create(**{user_model.USERNAME_FIELD: username})
         # Django 内置 auth.User 无这两个数据库字段，不能合并进 get_or_create(defaults=...)；
         # 运行时动态挂载，对齐 bkpaas_auth（DjangoAuthUserCompatibleBackend）在生产态提供的属性。
-        user.display_name = self.USERNAME
+        user.display_name = username
         user.tenant_id = self.TENANT_ID
         request.user = user
         return self.get_response(request)

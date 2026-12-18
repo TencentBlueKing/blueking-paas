@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from app_spark_agent import settings
 from app_spark_agent.git.errors import (
@@ -41,6 +41,13 @@ _DIVERGED_MARKERS = (
 )
 
 _TAG_TIME_FORMAT = "v%Y%m%d-%H%M%S"
+
+
+class ReplacementTag(NamedTuple):
+    """换名后需要在重试时沿用的检查点标签。"""
+
+    commit: str
+    name: str
 
 
 @dataclass(frozen=True)
@@ -113,7 +120,7 @@ class GitWorkspace:
         self.runner = runner
         self.policy = policy or WorkspacePolicy()
         # 换名后若推送回执丢失，重试须沿用新标签，避免同一提交产生多个版本。
-        self._replacement_tag: tuple[str, str] | None = None
+        self._replacement_tag: ReplacementTag | None = None
 
     @classmethod
     def from_settings(cls, path: Path) -> GitWorkspace:
@@ -278,8 +285,8 @@ class GitWorkspace:
         self._require_remote()
 
         # 上次换名后可能只是没收到回执，同一提交重试时先用原来选定的标签。
-        if self._replacement_tag is not None and self._replacement_tag[0] == commit:
-            tag = self._replacement_tag[1]
+        if self._replacement_tag is not None and self._replacement_tag.commit == commit:
+            tag = self._replacement_tag.name
         else:
             # 推送可能延迟，首次命名用 Git 提交时间。进程时区由镜像固定为北京时间。
             timestamp = self.runner.run("log", "-1", "--format=%ct", commit, "--").stdout
@@ -288,7 +295,7 @@ class GitWorkspace:
         # 只有远端同名标签指向其他提交时，才用当前时间换名。
         if not self._push_checkpoint_tag(commit, tag):
             replacement = datetime.now().strftime(_TAG_TIME_FORMAT)
-            self._replacement_tag = (commit, replacement)
+            self._replacement_tag = ReplacementTag(commit=commit, name=replacement)
 
             # 还在同一秒或新标签也被占用时，交给保存任务释放 Git 锁后再重试。
             if replacement == tag or not self._push_checkpoint_tag(commit, replacement):

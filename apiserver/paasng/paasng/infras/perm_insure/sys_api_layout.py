@@ -21,10 +21,12 @@ The system APIs are the APIs which are called by other systems, they are served 
 them easy to be distinguished from the user-facing APIs, they must follow the conventions
 below:
 
-1. A view class serves the `sys/api/` urls if and only if its name starts with `Sys`.
-2. A view class serves the `sys/api/` urls if and only if it configures a sysapi client permission.
-3. A url name starts with `sys.` if and only if it serves the `sys/api/` urls.
-4. A module must not define both the `Sys` and non-`Sys` view classes.
+1. A view class serves the `sys/api/` urls if and only if its name starts with `Sys` or `AppScoped`.
+2. A view class serves the `sys/api/` or `app_scoped/api/` urls if and only if it configures a
+   sysapi client permission.
+3. A url name starts with `sys.` (or `app_scoped.`) if and only if it serves the `sys/api/`
+   (or `app_scoped/api/`) urls.
+4. A module must not define both the `Sys` / `AppScoped` and non-system view classes.
 
 Any violation of the conventions above produces an error by the Django system check
 framework. Each rule has exactly one error id `perm_insure.E10N`, the last digit `N` is the
@@ -44,7 +46,18 @@ from django.conf import settings
 from django.core.checks import Error, register
 from django.urls import URLPattern, URLResolver
 
-from .conf import SYS_API_CHECKING_EXCLUDED_VIEWS, SYS_API_URL_PREFIX, SYSAPI_ROLE_MODULE
+from .conf import (
+    APP_SCOPED_API_URL_PREFIX,
+    SYS_API_CHECKING_EXCLUDED_VIEWS,
+    SYS_API_URL_PREFIX,
+    SYSAPI_ROLE_MODULE,
+)
+
+# The mapping from the url prefix to the view class prefix and url name prefix.
+URL_PREFIX_MAPPING = {
+    SYS_API_URL_PREFIX: ("Sys", "sys."),
+    APP_SCOPED_API_URL_PREFIX: ("AppScoped", "app_scoped."),
+}
 
 
 @dataclass(frozen=True)
@@ -78,8 +91,16 @@ def iter_url_patterns() -> Iterable[UrlEntry]:
 
 
 def is_sys_api_url(url: str) -> bool:
-    """Check if the url is served under the system API prefix."""
-    return url.startswith(SYS_API_URL_PREFIX)
+    """Check if the url is served under a system API prefix."""
+    return any(url.startswith(prefix) for prefix in URL_PREFIX_MAPPING)
+
+
+def get_url_group(entry: UrlEntry) -> str | None:
+    """Return the url prefix key if the url is a system API url, otherwise None."""
+    for prefix in URL_PREFIX_MAPPING:
+        if entry.url.startswith(prefix):
+            return prefix
+    return None
 
 
 def _split_urls(entries: list[UrlEntry]) -> tuple[list[str], list[str]]:
@@ -95,13 +116,22 @@ def get_view_class(callback: Callable) -> type | None:
 
 
 def is_sys_view_cls(view_cls: type) -> bool:
-    """Check if the view class is marked with the `Sys` naming prefix.
+    """Check if the view class is marked with a system API naming prefix.
 
-    Note that a class named "Sysfoo" is not considered as a system view, the prefix must be
-    followed by an upper-cased character, e.g. "SysFooViewSet".
+    Valid prefixes are `Sys` and `AppScoped`. Note that a class named "Sysfoo" is not
+    considered as a system view, the prefix must be followed by an upper-cased character,
+    e.g. "SysFooViewSet" or "AppScopedFooViewSet".
     """
+    return get_view_cls_group(view_cls) is not None
+
+
+def get_view_cls_group(view_cls: type) -> str | None:
+    """Return the url prefix key matching the view class name prefix, otherwise None."""
     name = view_cls.__name__
-    return name.startswith("Sys") and name[3:4].isupper()
+    for prefix, (cls_prefix, _) in URL_PREFIX_MAPPING.items():
+        if name.startswith(cls_prefix) and name[len(cls_prefix) : len(cls_prefix) + 1].isupper():
+            return prefix
+    return None
 
 
 def is_sysapi_permission(perm_cls: type) -> bool:
@@ -110,33 +140,42 @@ def is_sysapi_permission(perm_cls: type) -> bool:
 
 
 def _check_view_naming(view_cls: type, sys_urls: list[str], other_urls: list[str]) -> list[Error]:
-    """Rule 1 (E101): the `Sys` prefix and the served urls must match each other."""
+    """Rule 1 (E101): the `Sys` / `AppScoped` prefix and the served urls must match each other.
+
+    The `Sys` view serves the `sys/api/` urls and the `AppScoped` view serves the
+    `app_scoped/api/` urls.
+    """
     errors = []
-    if sys_urls and not is_sys_view_cls(view_cls):
-        errors.append(
-            Error(
-                msg=(
-                    f"The view class {view_cls.__name__} ({view_cls.__module__}) serves the system API url "
-                    f"{sys_urls[0]!r}, but its name doesn't start with the `Sys` prefix."
-                ),
-                hint=(
-                    "Rename the view class to `Sys<Name>` so that it can be told apart from the "
-                    "user-facing views. If it's a legacy view that cannot be renamed, add it to "
-                    "`perm_insure.conf.SYS_API_CHECKING_EXCLUDED_VIEWS` instead."
-                ),
-                id="perm_insure.E101",
+    view_cls_group = get_view_cls_group(view_cls)
+    for url in sys_urls:
+        expected_group = next(prefix for prefix in URL_PREFIX_MAPPING if url.startswith(prefix))
+        if view_cls_group != expected_group:
+            expected_cls_prefix = URL_PREFIX_MAPPING[expected_group][0]
+            errors.append(
+                Error(
+                    msg=(
+                        f"The view class {view_cls.__name__} ({view_cls.__module__}) serves the system API url "
+                        f"{url!r}, but its name doesn't start with the `{expected_cls_prefix}` prefix."
+                    ),
+                    hint=(
+                        f"Rename the view class to `{expected_cls_prefix}<Name>` so that it can be told apart "
+                        "from the user-facing views. If it's a legacy view that cannot be renamed, add it to "
+                        "`perm_insure.conf.SYS_API_CHECKING_EXCLUDED_VIEWS` instead."
+                    ),
+                    id="perm_insure.E101",
+                )
             )
-        )
-    elif other_urls and is_sys_view_cls(view_cls):
+            break
+    if other_urls and is_sys_view_cls(view_cls):
         errors.append(
             Error(
                 msg=(
-                    f"The view class {view_cls.__name__} ({view_cls.__module__}) has the `Sys` prefix, "
+                    f"The view class {view_cls.__name__} ({view_cls.__module__}) has a system API prefix, "
                     f"but it serves the non system API url {other_urls[0]!r}."
                 ),
                 hint=(
-                    "The `Sys` prefix is reserved for the views which only serve `sys/api/` urls, "
-                    "split the mixed view or remove the prefix."
+                    "The `Sys` and `AppScoped` prefixes are reserved for the views which only serve the "
+                    "system API urls, split the mixed view or remove the prefix."
                 ),
                 id="perm_insure.E101",
             )
@@ -187,26 +226,32 @@ def _check_url_naming(entries: list[UrlEntry]) -> list[Error]:
     for entry in entries:
         if not entry.name:
             continue
-        is_sys_named = entry.name.startswith("sys.")
-        if is_sys_api_url(entry.url) and not is_sys_named:
+        url_group = get_url_group(entry)
+        all_name_prefixes = tuple(name_prefix for _, name_prefix in URL_PREFIX_MAPPING.values())
+        named_group = next((prefix for prefix in all_name_prefixes if entry.name.startswith(prefix)), None)
+        if url_group is None:
+            if named_group is not None:
+                errors.append(
+                    Error(
+                        msg=(
+                            f"The non system API url {entry.url!r} is named {entry.name!r}, which starts with "
+                            f"the `{named_group}` prefix."
+                        ),
+                        hint=(f"The `{named_group}` prefix is reserved for the system APIs, rename the url."),
+                        id="perm_insure.E103",
+                    )
+                )
+            continue
+
+        expected_name_prefix = URL_PREFIX_MAPPING[url_group][1]
+        if named_group != expected_name_prefix:
             errors.append(
                 Error(
                     msg=(
                         f"The system API url {entry.url!r} is named {entry.name!r}, which doesn't start "
-                        "with the `sys.` prefix."
+                        f"with the `{expected_name_prefix}` prefix."
                     ),
-                    hint="Rename the url to `sys.api.<name-mirrors-the-path>`.",
-                    id="perm_insure.E103",
-                )
-            )
-        elif not is_sys_api_url(entry.url) and is_sys_named:
-            errors.append(
-                Error(
-                    msg=(
-                        f"The non system API url {entry.url!r} is named {entry.name!r}, which starts with "
-                        "the `sys.` prefix."
-                    ),
-                    hint="The `sys.` prefix is reserved for the system APIs, rename the url.",
+                    hint=(f"Rename the url to `{expected_name_prefix}api.<name-mirrors-the-path>`."),
                     id="perm_insure.E103",
                 )
             )
@@ -214,7 +259,7 @@ def _check_url_naming(entries: list[UrlEntry]) -> list[Error]:
 
 
 def _check_module_layout(entries_by_view: dict[type, list[UrlEntry]]) -> list[Error]:
-    """Rule 4 (E104): a module must not mix the `Sys` and non-`Sys` view classes."""
+    """Rule 4 (E104): a module must not mix the system API views and the non-system ones."""
     module_views: dict[str, list[type]] = defaultdict(list)
     for view_cls in entries_by_view:
         module_views[view_cls.__module__].append(view_cls)

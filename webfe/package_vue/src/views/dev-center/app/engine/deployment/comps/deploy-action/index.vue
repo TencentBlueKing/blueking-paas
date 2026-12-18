@@ -609,167 +609,189 @@
       class="deploy-view"
       :style="{ 'margin-top': `${isScrollFixed ? '104px' : '0'}` }"
     >
-      <div
-        id="deploy-timeline-box"
-        style="width: 230px"
-      >
-        <deploy-timeline
-          ref="deployTimelineRef"
-          :key="timelineComKey"
-          :list="timeLineList"
-          :stage="curDeployStage"
-          :disabled="isWatchDeploying || isDeploySuccess || isDeployFail || isDeployInterrupted || isDeployInterrupting"
-          @select="handleTimelineSelect"
-        />
-      </div>
-      <deploy-log
-        v-if="isWatchDeploying || isDeploySuccess || isDeployFail || isDeployInterrupted || isDeployInterrupting"
-        ref="deployLogRef"
-        :build-list="streamLogs"
-        :ready-list="readyLogs"
-        :process-list="allProcesses"
-        :state-process="appearDeployState"
-        :process-loading="processLoading"
-        :environment="environment"
-        :interactive="canDiagnoseDeployment"
-      />
-      <div
-        v-else-if="curTimeline"
-        class="pre-deploy-detail"
+      <!-- 页面内分栏，没有侧栏宽度需要同步，advisorVisible 只控制面板。 -->
+      <bk-resize-layout
+        ref="aiResizeLayout"
+        ext-cls="deploy-ai-resize-layout"
+        placement="right"
+        :initial-divide="advisorVisible ? 400 : 0"
+        :min="320"
+        :max="advisorMax"
+        :border="false"
+        :immediate="true"
+        :disabled="!advisorVisible"
+        :class="{ 'is-advisor-closed': !advisorVisible }"
       >
         <div
-          v-for="metadata of curTimeline.displayBlocks"
-          :key="metadata.key"
-          class="metadata-card"
+          slot="main"
+          class="deploy-view-panes"
         >
-          <strong class="card-title">
-            {{ metadata.name }}
-            <router-link
-              v-if="metadata.routerName"
-              v-bk-tooltips="metadata.name === $t('访问地址') ? $t('查看') : $t('配置')"
-              class="card-edit"
-              :to="{ name: metadata.routerName, params: { id: appCode, moduleId: curModuleId } }"
+          <div
+            id="deploy-timeline-box"
+            style="width: 230px"
+          >
+            <deploy-timeline
+              ref="deployTimelineRef"
+              :key="timelineComKey"
+              :list="timeLineList"
+              :stage="curDeployStage"
+              :disabled="isWatchDeploying || isDeploySuccess || isDeployFail
+                || isDeployInterrupted || isDeployInterrupting"
+              @select="handleTimelineSelect"
+            />
+          </div>
+          <deploy-log
+            v-if="isWatchDeploying || isDeploySuccess || isDeployFail || isDeployInterrupted || isDeployInterrupting"
+            ref="deployLogRef"
+            :build-list="streamLogs"
+            :ready-list="readyLogs"
+            :process-list="allProcesses"
+            :state-process="appearDeployState"
+            :process-loading="processLoading"
+            :environment="environment"
+            :interactive="canDiagnoseDeployment"
+          />
+          <div
+            v-else-if="curTimeline"
+            class="pre-deploy-detail"
+          >
+            <div
+              v-for="metadata of curTimeline.displayBlocks"
+              :key="metadata.key"
+              class="metadata-card"
             >
-              <span
-                v-if="metadata.name === $t('访问地址')"
-                class="paasng-icon paasng-chain"
-              />
-              <!-- lesscode 应用 和 smart 应用不展示这个 配置按钮 -->
-              <template v-else>
-                <span
-                  v-if="isShowConfig"
-                  class="paasng-icon paasng-cog"
-                />
-              </template>
-            </router-link>
-          </strong>
-          <ul class="card-list">
-            <li
-              v-for="(item, index) of metadata.infos"
-              :key="index"
-              class="card-item"
-            >
-              <template v-if="metadata && metadata.type === 'key-value'">
-                <div class="card-key">{{ item.text }}：</div>
-                <template v-if="Array.isArray(item.value)">
-                  <div
-                    v-if="item.value.length"
-                    class="card-value"
-                  >
-                    <template v-if="isSmartApp && item.text === $t('源码管理')">
-                      {{ $t('蓝鲸 S-mart 源码包') }}
-                    </template>
+              <strong class="card-title">
+                {{ metadata.name }}
+                <router-link
+                  v-if="metadata.routerName"
+                  v-bk-tooltips="metadata.name === $t('访问地址') ? $t('查看') : $t('配置')"
+                  class="card-edit"
+                  :to="{ name: metadata.routerName, params: { id: appCode, moduleId: curModuleId } }"
+                >
+                  <span
+                    v-if="metadata.name === $t('访问地址')"
+                    class="paasng-icon paasng-chain"
+                  />
+                  <!-- lesscode 应用 和 smart 应用不展示这个 配置按钮 -->
+                  <template v-else>
                     <span
-                      v-for="(subItem, subIndex) of item.value"
-                      :key="subIndex"
-                      class="card-value-item mr5"
-                    >
-                      <router-link :to="subItem.route">
-                        {{ subItem.name }}
-                      </router-link>
-                    </span>
-                  </div>
-                  <div
-                    v-else
-                    class="card-value"
-                  >
-                    {{ $t('无') }}
-                  </div>
-                </template>
-                <template v-else>
-                  <div class="card-value">
-                    <template v-if="item.text === $t('地址')">
-                      <template v-if="item.value">
-                        <span v-if="curAppModule.source_origin === GLOBAL.APP_TYPES.IMAGE">{{ item.value }}</span>
-                        <a
-                          v-else
-                          :href="item.value"
-                          target="_blank"
+                      v-if="isShowConfig"
+                      class="paasng-icon paasng-cog"
+                    />
+                  </template>
+                </router-link>
+              </strong>
+              <ul class="card-list">
+                <li
+                  v-for="(item, index) of metadata.infos"
+                  :key="index"
+                  class="card-item"
+                >
+                  <template v-if="metadata && metadata.type === 'key-value'">
+                    <div class="card-key">{{ item.text }}：</div>
+                    <template v-if="Array.isArray(item.value)">
+                      <div
+                        v-if="item.value.length"
+                        class="card-value"
+                      >
+                        <template v-if="isSmartApp && item.text === $t('源码管理')">
+                          {{ $t('蓝鲸 S-mart 源码包') }}
+                        </template>
+                        <span
+                          v-for="(subItem, subIndex) of item.value"
+                          :key="subIndex"
+                          class="card-value-item mr5"
                         >
-                          {{ item.value }}
-                        </a>
-                      </template>
-                      <span v-else>{{ $t('无') }}</span>
+                          <router-link :to="subItem.route">
+                            {{ subItem.name }}
+                          </router-link>
+                        </span>
+                      </div>
+                      <div
+                        v-else
+                        class="card-value"
+                      >
+                        {{ $t('无') }}
+                      </div>
                     </template>
                     <template v-else>
-                      {{ item.value || $t('无') }}
+                      <div class="card-value">
+                        <template v-if="item.text === $t('地址')">
+                          <template v-if="item.value">
+                            <span v-if="curAppModule.source_origin === GLOBAL.APP_TYPES.IMAGE">{{ item.value }}</span>
+                            <a
+                              v-else
+                              :href="item.value"
+                              target="_blank"
+                            >
+                              {{ item.value }}
+                            </a>
+                          </template>
+                          <span v-else>{{ $t('无') }}</span>
+                        </template>
+                        <template v-else>
+                          {{ item.value || $t('无') }}
+                        </template>
+                        <span v-if="item.value && item.href">
+                          <a
+                            target="_blank"
+                            :href="item.href"
+                            style="color: #3a84ff"
+                          >
+                            {{ item.hrefText }}
+                          </a>
+                        </span>
+                        <a
+                          v-if="!curAppModule.repo.linked_to_internal_svn && item.downloadBtn"
+                          class="ml5"
+                          href="javascript: void(0);"
+                          @click="item.downloadBtn"
+                        >
+                          {{ item.downloadBtnText }}
+                        </a>
+                        <a
+                          v-if="
+                            item.text === $t('源码管理')
+                              && lessCodeFlag
+                              && curAppModule.source_origin === GLOBAL.APP_TYPES.LESSCODE_APP
+                          "
+                          :target="lessCodeData.address_in_lesscode ? '_blank' : ''"
+                          :href="lessCodeData.address_in_lesscode || 'javascript:;'"
+                          @click="handleLessCode"
+                        >
+                          {{ $t('我要开发') }}
+                        </a>
+                      </div>
                     </template>
-                    <span v-if="item.value && item.href">
-                      <a
-                        target="_blank"
-                        :href="item.href"
-                        style="color: #3a84ff"
-                      >
-                        {{ item.hrefText }}
-                      </a>
-                    </span>
+                  </template>
+                  <template v-else>
                     <a
-                      v-if="!curAppModule.repo.linked_to_internal_svn && item.downloadBtn"
-                      class="ml5"
-                      href="javascript: void(0);"
-                      @click="item.downloadBtn"
+                      :href="item.value"
+                      target="_blank"
                     >
-                      {{ item.downloadBtnText }}
+                      {{ $t(item.text) }}
                     </a>
-                    <!-- <a :href="item.value" target="_blank" v-if="item.text === $t('地址')"> {{ $t('点击访问') }} </a> -->
-                    <a
-                      v-if="
-                        item.text === $t('源码管理')
-                          && lessCodeFlag
-                          && curAppModule.source_origin === GLOBAL.APP_TYPES.LESSCODE_APP
-                      "
-                      :target="lessCodeData.address_in_lesscode ? '_blank' : ''"
-                      :href="lessCodeData.address_in_lesscode || 'javascript:;'"
-                      @click="handleLessCode"
-                    >
-                      {{ $t('我要开发') }}
-                    </a>
-                  </div>
-                </template>
-              </template>
-              <template v-else>
-                <a
-                  :href="item.value"
-                  target="_blank"
-                >
-                  {{ $t(item.text) }}
-                </a>
-              </template>
-            </li>
-          </ul>
+                  </template>
+                </li>
+              </ul>
+            </div>
+          </div>
         </div>
-      </div>
-      <deploy-ai-advisor
-        v-if="canDiagnoseDeployment"
-        :key="deploymentId"
-        ref="deployAiAdvisor"
-        :app-code="appCode"
-        :module-id="curModuleId"
-        :environment="environment"
-        :deployment-id="deploymentId"
-        :has-logs="hasDeployLogs"
-        @locate="$refs.deployLogRef.locate()"
-      />
+        <deploy-ai-advisor
+          v-if="canDiagnoseDeployment"
+          slot="aside"
+          :key="deploymentId"
+          ref="deployAiAdvisor"
+          :app-code="appCode"
+          :module-id="curModuleId"
+          :environment="environment"
+          :deployment-id="deploymentId"
+          :has-logs="hasDeployLogs"
+          @open="handleAdvisorOpen"
+          @close="handleAdvisorClose"
+          @locate="$refs.deployLogRef.locate()"
+        />
+      </bk-resize-layout>
     </div>
 
     <bk-dialog
@@ -1157,6 +1179,7 @@ import { bus } from '@/common/bus';
 import { fileDownload } from '@/common/utils';
 import { deployAiAgentUrl } from '@/common/deploy-ai';
 import DeployAiAdvisor from '@/components/deploy/deploy-ai-advisor.vue';
+import deployAiResizeMixin from '@/components/deploy/deploy-ai-resize-mixin';
 import DeployAiButton from '@/components/deploy/deploy-ai-button.vue';
 
 export default {
@@ -1167,7 +1190,7 @@ export default {
     DeployAiAdvisor,
     DeployAiButton,
   },
-  mixins: [appBaseMixin],
+  mixins: [appBaseMixin, deployAiResizeMixin],
   props: {
     environment: {
       type: String,
@@ -1473,6 +1496,13 @@ export default {
     },
   },
   watch: {
+    // 换一条部署记录时收起面板，避免新记录旁边留下空白。
+    deploymentId() {
+      this.advisorVisible = false;
+    },
+    canDiagnoseDeployment(value) {
+      if (!value) this.advisorVisible = false;
+    },
     isWatchDeploying() {
       this.$nextTick(() => {
         this.computedBoxFixed();
@@ -1556,6 +1586,12 @@ export default {
     this.clearPrevDeployData();
   },
   methods: {
+    handleAdvisorOpen() {
+      this.advisorVisible = true;
+    },
+    handleAdvisorClose() {
+      this.advisorVisible = false;
+    },
     async init() {
       this.getModuleRuntimeOverview();
       this.getDeployPreparations();
@@ -3399,14 +3435,16 @@ export default {
 
 <style lang="scss" scoped>
 .deploy-view {
+  .deploy-view-panes {
+    display: flex;
+    align-items: stretch;
+    min-width: 0;
+    height: 100%;
+  }
+
   .paas-deploy-log-wrapper {
     flex: 1;
     min-width: 0;
-  }
-
-  .deploy-ai-advisor {
-    // 由日志区决定高度，长对话在顾问内部滚动。
-    contain: size;
   }
 }
 

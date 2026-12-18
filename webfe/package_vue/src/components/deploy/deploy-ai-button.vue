@@ -50,7 +50,7 @@ export default {
   color: #3a84ff;
   background: #fff;
   font-family: inherit;
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;

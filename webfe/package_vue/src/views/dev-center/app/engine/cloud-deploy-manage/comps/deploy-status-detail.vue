@@ -1,159 +1,177 @@
 <template>
   <div class="deploy-view">
-    <div class="deploy-view-content">
-      <deploy-status-bar
-        v-if="isShowDeployStatus"
-        class="mb20"
-        :app-code="appCode"
-        :module-id="curModuleId"
-        :deployment="statusBarDeployment"
-        :possible-reason="curDeployResult.possible_reason"
-        :show-debug-action="showDebugAction"
+    <!-- advisorVisible 只控制面板。外层弹窗加宽走 advisor-visibility-change。 -->
+    <bk-resize-layout
+      ref="aiResizeLayout"
+      ext-cls="deploy-ai-resize-layout"
+      placement="right"
+      :initial-divide="advisorVisible ? 400 : 0"
+      :min="320"
+      :max="advisorMax"
+      :border="false"
+      :immediate="true"
+      :disabled="!advisorVisible"
+      :class="{ 'is-advisor-closed': !advisorVisible }"
+    >
+      <div
+        slot="main"
+        class="deploy-view-content"
       >
-        <template slot="description">
-          <template v-if="isDeployFail">
-            <span class="mr10">
-              {{ deployFailReason }}
-            </span>
-            <template v-if="curDeployResult.result === 'failed' && curDeployResult.error_tips">
-              <a
-                v-for="(help, index) in curDeployResult.error_tips.helpers"
-                :key="index"
-                :href="help.link"
-                target="_blank"
-                class="mr10"
-              >
-                {{ help.text }}
-              </a>
+        <deploy-status-bar
+          v-if="isShowDeployStatus"
+          class="mb20"
+          :app-code="appCode"
+          :module-id="curModuleId"
+          :deployment="statusBarDeployment"
+          :possible-reason="curDeployResult.possible_reason"
+          :show-debug-action="showDebugAction"
+        >
+          <template slot="description">
+            <template v-if="isDeployFail">
+              <span class="mr10">
+                {{ deployFailReason }}
+              </span>
+              <template v-if="curDeployResult.result === 'failed' && curDeployResult.error_tips">
+                <a
+                  v-for="(help, index) in curDeployResult.error_tips.helpers"
+                  :key="index"
+                  :href="help.link"
+                  target="_blank"
+                  class="mr10"
+                >
+                  {{ help.text }}
+                </a>
+              </template>
             </template>
-          </template>
-          <template v-else-if="isDeployInterrupted">
-            {{ $t('手动停止部署') }}
-          </template>
-          <template v-else>
-            <span v-if="deploymentInfo.version_info">
-              <template
-                v-if="
-                  deploymentInfo.build_method !== 'custom_image'
-                    && deploymentInfo.version_info.version_type === 'branch'
-                "
-              >
-                <span class="mr20">
-                  {{ $t('版本：') }}
-                  {{
-                    deploymentInfo.version_info.revision ? deploymentInfo.version_info.revision.substring(0, 8) : '--'
-                  }}
-                </span>
-                <span>
-                  {{ $t('分支：') }}
+            <template v-else-if="isDeployInterrupted">
+              {{ $t('手动停止部署') }}
+            </template>
+            <template v-else>
+              <span v-if="deploymentInfo.version_info">
+                <template
+                  v-if="
+                    deploymentInfo.build_method !== 'custom_image'
+                      && deploymentInfo.version_info.version_type === 'branch'
+                  "
+                >
+                  <span class="mr20">
+                    {{ $t('版本：') }}
+                    {{
+                      deploymentInfo.version_info.revision ? deploymentInfo.version_info.revision.substring(0, 8) : '--'
+                    }}
+                  </span>
+                  <span>
+                    {{ $t('分支：') }}
+                    {{ deploymentInfo.version_info.version_name || '--' }}
+                  </span>
+                </template>
+                <span v-else>
+                  {{ $t('镜像Tag：') }}
                   {{ deploymentInfo.version_info.version_name || '--' }}
                 </span>
-              </template>
-              <span v-else>
-                {{ $t('镜像Tag：') }}
-                {{ deploymentInfo.version_info.version_name || '--' }}
               </span>
-            </span>
-            <span
-              v-if="deployTotalTime"
-              class="ml20"
-            >
-              {{ $t('耗时：') }} {{ deployTotalTimeDisplay }}
-            </span>
+              <span
+                v-if="deployTotalTime"
+                class="ml20"
+              >
+                {{ $t('耗时：') }} {{ deployTotalTimeDisplay }}
+              </span>
+            </template>
           </template>
-        </template>
-        <deploy-ai-button
-          v-if="canDiagnoseDeployment"
-          slot="before-actions"
-          @click="$refs.deployAiAdvisor.open()"
-        />
-        <template
-          slot="actions"
-          slot-scope="{ theme }"
-        >
-          <bk-button
-            v-if="canStopDeploy"
-            :theme="theme"
-            outline
-            @click="stopDeploy"
+          <deploy-ai-button
+            v-if="canDiagnoseDeployment"
+            slot="before-actions"
+            @click="$refs.deployAiAdvisor.open()"
+          />
+          <template
+            slot="actions"
+            slot-scope="{ theme }"
           >
-            {{ $t('停止部署') }}
-          </bk-button>
-          <template v-if="isDeploySuccess">
             <bk-button
+              v-if="canStopDeploy"
               :theme="theme"
               outline
-              @click="handleOpenLink"
+              @click="stopDeploy"
             >
-              {{ $t('访问') }}
+              {{ $t('停止部署') }}
             </bk-button>
-            <bk-button
-              :theme="theme"
-              outline
-              @click="handleCallback"
-            >
-              {{ $t('返回') }}
-            </bk-button>
+            <template v-if="isDeploySuccess">
+              <bk-button
+                :theme="theme"
+                outline
+                @click="handleOpenLink"
+              >
+                {{ $t('访问') }}
+              </bk-button>
+              <bk-button
+                :theme="theme"
+                outline
+                @click="handleCallback"
+              >
+                {{ $t('返回') }}
+              </bk-button>
+            </template>
+            <template v-if="isDeployFail">
+              <bk-button
+                :theme="theme"
+                outline
+                @click="$emit('redeploy')"
+              >
+                {{ $t('重新部署') }}
+              </bk-button>
+              <bk-button
+                :theme="theme"
+                outline
+                @click="handleCallback"
+              >
+                {{ $t('返回') }}
+              </bk-button>
+            </template>
           </template>
-          <template v-if="isDeployFail">
-            <bk-button
-              :theme="theme"
-              outline
-              @click="$emit('redeploy')"
-            >
-              {{ $t('重新部署') }}
-            </bk-button>
-            <bk-button
-              :theme="theme"
-              outline
-              @click="handleCallback"
-            >
-              {{ $t('返回') }}
-            </bk-button>
-          </template>
-        </template>
-      </deploy-status-bar>
-      <div class="deploy-time-log flex-row">
-        <div
-          id="deploy-timeline-box"
-          style="width: 230px"
-        >
-          <deploy-timeline
-            ref="deployTimelineRef"
-            :key="timelineComKey"
-            :list="timeLineList"
-            :stage="curDeployStage"
-            disabled
+        </deploy-status-bar>
+        <div class="deploy-time-log flex-row">
+          <div
+            id="deploy-timeline-box"
+            style="width: 230px"
+          >
+            <deploy-timeline
+              ref="deployTimelineRef"
+              :key="timelineComKey"
+              :list="timeLineList"
+              :stage="curDeployStage"
+              disabled
+            />
+          </div>
+          <deploy-log
+            v-if="isWatchDeploying || isDeploySuccess || isDeployFail || isDeployInterrupted || isDeployInterrupting"
+            ref="deployLogRef"
+            :build-list="streamLogs"
+            :ready-list="readyLogs"
+            :release-list="releaseLogs"
+            :process-list="allProcesses"
+            :state-process="appearDeployState"
+            :process-loading="processLoading"
+            :environment="environment"
+            :interactive="canDiagnoseDeployment"
           />
         </div>
-        <deploy-log
-          v-if="isWatchDeploying || isDeploySuccess || isDeployFail || isDeployInterrupted || isDeployInterrupting"
-          ref="deployLogRef"
-          :build-list="streamLogs"
-          :ready-list="readyLogs"
-          :release-list="releaseLogs"
-          :process-list="allProcesses"
-          :state-process="appearDeployState"
-          :process-loading="processLoading"
-          :environment="environment"
-          :interactive="canDiagnoseDeployment"
-        />
       </div>
-    </div>
-    <!-- 按部署 ID 重建会话，避免沿用上一条记录的诊断 -->
-    <deploy-ai-advisor
-      v-if="canDiagnoseDeployment"
-      :key="deploymentId"
-      ref="deployAiAdvisor"
-      :app-code="appCode"
-      :module-id="curModuleId"
-      :environment="environment"
-      :deployment-id="deploymentId"
-      :has-logs="hasDeployLogs"
-      @open="$emit('advisor-visibility-change', true)"
-      @close="$emit('advisor-visibility-change', false)"
-      @locate="$refs.deployLogRef.locate()"
-    />
+      <!-- 按部署 ID 重建会话，避免沿用上一条记录的诊断 -->
+      <deploy-ai-advisor
+        v-if="canDiagnoseDeployment"
+        slot="aside"
+        :key="deploymentId"
+        ref="deployAiAdvisor"
+        :app-code="appCode"
+        :module-id="curModuleId"
+        :environment="environment"
+        :deployment-id="deploymentId"
+        :has-logs="hasDeployLogs"
+        @open="handleAdvisorOpen"
+        @close="handleAdvisorClose"
+        @locate="$refs.deployLogRef.locate()"
+      />
+    </bk-resize-layout>
 
     <bk-dialog
       v-model="stopDeployConf.visiable"
@@ -186,6 +204,7 @@
 import appBaseMixin from '@/mixins/app-base-mixin.js';
 import DeployStatusBar from '@/components/deploy/deploy-status-bar.vue';
 import DeployAiAdvisor from '@/components/deploy/deploy-ai-advisor.vue';
+import deployAiResizeMixin from '@/components/deploy/deploy-ai-resize-mixin';
 import DeployAiButton from '@/components/deploy/deploy-ai-button.vue';
 import { deployAiAgentUrl } from '@/common/deploy-ai';
 import deployTimeline from './deploy-timeline';
@@ -200,7 +219,7 @@ export default {
     deployTimeline,
     deployLog,
   },
-  mixins: [appBaseMixin],
+  mixins: [appBaseMixin, deployAiResizeMixin],
   props: {
     environment: {
       type: String,
@@ -352,8 +371,13 @@ export default {
     },
   },
   watch: {
+    canDiagnoseDeployment(value) {
+      if (!value) this.advisorVisible = false;
+    },
     deploymentId: {
       handler(v) {
+        // 只收起面板，不收回外层弹窗宽度。
+        this.advisorVisible = false;
         this.$nextTick(() => {
           // 延迟一秒 等待getPreDeployDetail方法执行完
           setTimeout(() => {
@@ -408,6 +432,15 @@ export default {
     this.serverLogEvent && this.serverLogEvent.close();
   },
   methods: {
+    handleAdvisorOpen() {
+      // 展开面板，并通知外层加宽弹窗。两边分开，切换记录时可以只收起面板。
+      this.advisorVisible = true;
+      this.$emit('advisor-visibility-change', true);
+    },
+    handleAdvisorClose() {
+      this.advisorVisible = false;
+      this.$emit('advisor-visibility-change', false);
+    },
     init() {
       this.getPreDeployDetail();
       // this.getModuleProcessList();
@@ -1251,7 +1284,10 @@ export default {
   display: flex;
   flex: 1;
   flex-direction: column;
+  box-sizing: border-box;
   min-width: 0;
+  min-height: 0;
+  height: 100%;
   padding: 20px;
 }
 

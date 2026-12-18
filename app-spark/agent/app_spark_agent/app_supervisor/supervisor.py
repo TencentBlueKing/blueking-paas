@@ -338,13 +338,10 @@ class AppSupervisor:
         # 多少时间，不值得为跳过它去自己判断锁文件变没变。
         await sync_project_environment(self.workspace, log_path)
 
-        # 仓库有 MySQL 标记时向控制面取连接信息（冷启动 / 预览库回收后靠这一步，凭据不落盘）。
-        extra_env = await self._resolve_mysql_env(stack)
-        spec = build_app_spec(self.workspace, self.port, stack=stack, extra_env=extra_env or None)
+        extra_env, pre_start_args = await self._prepare_addons(stack)
+        spec = build_app_spec(self.workspace, self.port, stack=stack, extra_env=extra_env)
 
-        # 仅在开通了 MySQL 的 Django 项目启动前 migrate；未开通时 DATABASES 为空，不必也不该跑。
-        pre_start_args = get_stack_spec(stack).pre_start_args
-        if extra_env and pre_start_args is not None:
+        if pre_start_args is not None:
             await run_pre_start_command(
                 self.workspace,
                 (str(project_python(self.workspace)), *pre_start_args),
@@ -354,13 +351,21 @@ class AppSupervisor:
 
         return spec
 
-    async def _resolve_mysql_env(self, stack: AppStack) -> dict[str, str]:
-        """Fetch and cache preview MySQL credentials when the workspace has marked them."""
+    async def _prepare_addons(self, stack: AppStack) -> tuple[dict[str, str], tuple[str, ...] | None]:
+        """Prepare preview add-on credentials and the required pre-start command."""
+        extra_env: dict[str, str] = {}
+        pre_start_args = None
 
-        if stack is not AppStack.DJANGO or not workspace_has_mysql(self.workspace):
-            # 本次启动不注入 MySQL 时，清除 Shell 中残留的连接信息，保持与应用进程一致。
-            self._preview_addon_env.replace({})
-            return {}
+        if stack is AppStack.DJANGO and workspace_has_mysql(self.workspace):
+            extra_env = await self._fetch_mysql_env()
+            pre_start_args = get_stack_spec(stack).pre_start_args
+
+        # 没有标记时也要清除 Shell 中残留的连接信息，保持与应用进程一致。
+        self._preview_addon_env.replace(extra_env)
+        return extra_env, pre_start_args
+
+    async def _fetch_mysql_env(self) -> dict[str, str]:
+        """Fetch preview MySQL credentials or fail the launch."""
 
         if self._control_plane is None:
             raise AppLaunchFailed(
@@ -369,15 +374,12 @@ class AppSupervisor:
             )
 
         try:
-            env = await self._control_plane.ensure_addon(MYSQL_ADDON)
+            return await self._control_plane.ensure_addon(MYSQL_ADDON)
         except ControlPlaneError as exc:
             # Never include the exception's raw payload if it somehow echoed credentials; the
             # control plane's public detail is already safe for the model.
             detail = exc.detail or str(exc)
             raise AppLaunchFailed(f"Could not get MySQL connection details: {detail}") from exc
-
-        self._preview_addon_env.replace(env)
-        return env
 
     async def _wait_until(self, predicate: Callable[[], bool], seconds: float) -> None:
         # 重启前等旧端口放开，避免立刻 bind 失败。到期没等到就继续，由后面的实听等待收场。

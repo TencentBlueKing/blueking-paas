@@ -25,8 +25,10 @@ import os
 import sys
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
+from http import HTTPStatus
 from pathlib import Path
 
+import httpx2
 import pytest
 
 from app_spark_agent import settings
@@ -48,6 +50,7 @@ from app_spark_agent.app_supervisor import (
 )
 from app_spark_agent.app_supervisor import process as process_mod
 from app_spark_agent.app_supervisor import supervisor as supervisor_mod
+from app_spark_agent.control_plane import ControlPlaneClient
 from app_spark_agent.server.lifecycle import AppProcessRegistry
 from app_spark_agent.state import AppendLog
 
@@ -326,6 +329,32 @@ async def test_launch_fetches_mysql_and_migrates_when_marked(tmp_path: Path, mon
     assert not addon_env.as_dict()
     assert not app.pre_start_calls
     assert "preRelease" not in (workspace / "app_desc.yaml").read_text()
+
+
+async def test_marked_project_fails_launch_on_empty_mysql_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = App(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    (workspace / "pyproject.toml").write_text('[tool.app-spark]\ntemplate = "django"\naddons = ["mysql"]\n')
+    client = ControlPlaneClient(
+        base_url="http://api.invalid/c/state/",
+        token="t",
+        transport=httpx2.MockTransport(lambda _: httpx2.Response(HTTPStatus.OK, json={"kind": "mysql", "env": {}})),
+    )
+    supervisor = AppSupervisor(
+        workspace,
+        AppProcessRegistry(),
+        AppendLog(tmp_path / "ui_events.jsonl", payload_key="event"),
+        control_plane=client,
+    )
+    try:
+        with pytest.raises(AppLaunchFailed, match="Could not get MySQL connection details"):
+            await supervisor.restart()
+    finally:
+        await client.aclose()
+
+    assert "preRelease" in (workspace / "app_desc.yaml").read_text()
+    assert not app.pre_start_calls
+    assert not app.spawned
 
 
 async def test_launch_repairs_platform_configuration_before_spawning(

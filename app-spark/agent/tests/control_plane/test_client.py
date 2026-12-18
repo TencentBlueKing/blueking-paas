@@ -110,3 +110,17 @@ async def test_ensure_addon_posts_beside_state_and_returns_env():
     assert env == {"MYSQL_HOST": "10.0.0.1"}
     assert seen[0].method == "POST"
     assert seen[0].url.path == "/conversations/x/addons/mysql/"
+
+
+@pytest.mark.parametrize("payload", [{}, {"env": None}, {"env": []}, {"env": {}}])
+async def test_ensure_addon_rejects_missing_invalid_or_empty_env(payload: dict[str, object]) -> None:
+    client = ControlPlaneClient(
+        base_url="http://api.invalid/conversations/x/state/",
+        token="secret",
+        transport=httpx2.MockTransport(lambda _: httpx2.Response(HTTPStatus.OK, json=payload)),
+    )
+    try:
+        with pytest.raises(ControlPlaneError, match="env must be a non-empty object"):
+            await client.ensure_addon("mysql")
+    finally:
+        await client.aclose()

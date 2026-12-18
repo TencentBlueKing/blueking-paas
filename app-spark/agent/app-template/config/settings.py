@@ -131,6 +131,7 @@ _MYSQL_FIELD_SUFFIXES = ("HOST", "PORT", "NAME", "USER", "PASSWORD")
 
 
 def _mysql_databases_from_env() -> dict:
+    # paas 侧可能提供不同的环境变量。 保持正式环境与预览环境一致的变量使用逻辑
     for prefix in ("MYSQL", "GCS_MYSQL"):
         values = {suffix: env.str(f"{prefix}_{suffix}", default="") for suffix in _MYSQL_FIELD_SUFFIXES}
         present = [suffix for suffix, value in values.items() if value]

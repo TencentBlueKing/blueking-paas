@@ -12,7 +12,7 @@ class ProjectConfig(AppConfig):
         from django.conf import settings
 
         if settings.BKPAAS_ENVIRONMENT:
-            # 两种蓝鲸认证后端都需要从请求的会话恢复用户，与是否开通 MySQL 无关。
+            # 补丁 Django AuthenticationMiddleware.get_user，使 bkpaas_auth 能从会话恢复用户而不重复验票。
             from bkpaas_auth.monkey import patch_middleware_get_user
 
             patch_middleware_get_user()

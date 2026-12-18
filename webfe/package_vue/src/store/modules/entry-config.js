@@ -129,5 +129,32 @@ export default {
       const url = `${BACKEND_URL}/api/bkapps/applications/${appCode}/domains/${id}/`;
       return http.delete(url);
     },
+
+    /**
+     * 获取 txt 文件列表
+     * @param {Object} params 包括 appCode, moduleId, env
+     */
+    listTxtFiles({}, { appCode, moduleId, env }) {
+      const url = `${BACKEND_URL}/api/bkapps/applications/${appCode}/modules/${moduleId}/envs/${env}/txt_files/`;
+      return http.get(url);
+    },
+
+    /**
+     * 创建 txt 文件
+     * @param {Object} params 包括 appCode, moduleId, env, data
+     */
+    createTxtFile({}, { appCode, moduleId, env, data }) {
+      const url = `${BACKEND_URL}/api/bkapps/applications/${appCode}/modules/${moduleId}/envs/${env}/txt_files/`;
+      return http.post(url, data);
+    },
+
+    /**
+     * 删除 txt 文件
+     * @param {Object} params 包括 appCode, moduleId, env, id
+     */
+    deleteTxtFile({}, { appCode, moduleId, env, id }) {
+      const url = `${BACKEND_URL}/api/bkapps/applications/${appCode}/modules/${moduleId}/envs/${env}/txt_files/${id}/`;
+      return http.delete(url);
+    },
   },
 };

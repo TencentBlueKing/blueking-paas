@@ -27,7 +27,7 @@
           :title="$t('新增模块')"
           @click="handleToAddCloudModulePage"
         >
-          <i class="paasng-icon paasng-plus"></i>
+          <i class="paasng-icon paasng-plus-thick"></i>
         </div>
         <!-- 模块管理 -->
         <div
@@ -377,8 +377,7 @@ export default defineComponent({
     i {
       color: #3a84ff;
     }
-    i.paasng-plus {
-      font-weight: 700;
+    i.paasng-plus-thick {
       font-size: 12px;
     }
     &.disabled {

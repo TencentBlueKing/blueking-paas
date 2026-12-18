@@ -62,7 +62,7 @@
                 class="mr10"
                 @click="handlerPersistentStorage"
               >
-                <i class="paasng-icon paasng-plus mr5 plus" />
+                <i class="paasng-icon paasng-plus-thick" />
                 {{ $t('新增持久存储') }}
               </bk-button>
               <span class="tips">
@@ -370,10 +370,6 @@ export default {
   font-size: 12px;
 
   .top {
-    i.plus {
-      font-size: 12px;
-      font-weight: 700;
-    }
     .tips {
       i.tips-line {
         font-size: 14px;

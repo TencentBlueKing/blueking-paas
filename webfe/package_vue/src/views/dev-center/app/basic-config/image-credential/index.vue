@@ -19,7 +19,7 @@
           class="mb15"
           @click="handleCreate"
         >
-          <i class="paasng-icon paasng-plus mr5" /> {{ $t('新增凭证') }}
+          <i class="paasng-icon paasng-plus-thick" /> {{ $t('新增凭证') }}
         </bk-button>
         <bk-table
           v-bkloading="{ isLoading: tableLoading, opacity: 1 }"

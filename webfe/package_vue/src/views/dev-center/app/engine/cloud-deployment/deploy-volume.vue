@@ -37,7 +37,7 @@
           class="mb15 mt20"
           @click="handleCreate"
         >
-          <i class="paasng-icon paasng-plus mr5" />
+          <i class="paasng-icon paasng-plus-thick" />
           {{ $t('新增挂载') }}
         </bk-button>
         <bk-table
@@ -80,7 +80,7 @@
           <bk-table-column
             :label="$t('资源类型')"
             :filters="resourceTypeFilterList"
-            :filter-method="resourceTypeFilterMethod"
+            :filter-method="sourceFilterMethod"
             :filter-multiple="false"
             prop="source_type"
           >
@@ -91,59 +91,33 @@
           <bk-table-column
             :label="$t('文件内容')"
             width="400"
+            class-name="overflow-tags-cell"
             prop="source_config_data"
           >
-            <template slot-scope="{ row, $index }">
-              <div class="tag-container">
-                <!-- 持久存储 -->
-                <template v-if="row.source_type === 'PersistentStorage'">
-                  <bk-tag
-                    v-for="item in visibleTags(row)"
-                    :key="item"
-                    class="activeTag"
-                    v-bk-tooltips="{ content: item, disabled: item.length < 12 }"
-                    @click="handlePersistentStorageDetails(row, item)"
-                  >
-                    {{ item.length > 12 ? `${item.slice(0, 12)}...` : item }}
-                  </bk-tag>
-                </template>
-                <!-- 文件 -->
-                <template v-else>
-                  <bk-tag
-                    v-for="item in visibleTags(row)"
-                    :key="item"
-                    class="activeTag file-tag"
-                    @click="handleTag(row, item)"
-                  >
-                    {{ item }}
-                  </bk-tag>
-                  <!-- tooltips 显示模板 -->
-                  <div
-                    id="tooltipContent"
-                    v-if="getCourceConfigDataLength(row) !== visibleTags(row).length"
-                  >
-                    <bk-tag
-                      class="activeTag"
-                      v-for="item in formatConfigData(row)"
-                      :key="item"
-                      @click="handleTag(row, item)"
-                    >
-                      {{ item }}
-                    </bk-tag>
-                  </div>
-                  <a
-                    v-if="getCourceConfigDataLength(row) !== visibleTags(row).length"
-                    :ref="`tooltipContent${$index}`"
-                    class="plusIcon"
-                    v-bk-tooltips="tagTipConfig"
-                  >
-                    <bk-tag :key="'more'">+{{ getCourceConfigDataLength(row) - visibleTags(row).length }}</bk-tag>
-                  </a>
-                </template>
-              </div>
+            <template slot-scope="{ row }">
+              <bk-tag
+                v-if="row.source_type === 'PersistentStorage' && persistentStorageName(row)"
+                class="activeTag"
+                v-bk-tooltips="{
+                  content: persistentStorageName(row),
+                  disabled: persistentStorageName(row).length < 12,
+                }"
+                @click="handlePersistentStorageDetails(row)"
+              >
+                {{
+                  persistentStorageName(row).length > 12
+                    ? `${persistentStorageName(row).slice(0, 12)}...`
+                    : persistentStorageName(row)
+                }}
+              </bk-tag>
+              <overflow-tags
+                v-else-if="row.source_type !== 'PersistentStorage'"
+                :tags="getVolumeFileTags(row)"
+                @select="handleTag(row, $event)"
+              />
             </template>
           </bk-table-column>
-          <bk-table-column :label="$t('操作')">
+          <bk-table-column :label="$t('操作')" width="120">
             <template slot-scope="props">
               <bk-button
                 class="mr10"
@@ -194,20 +168,30 @@
       :before-close="handleBeforeClose"
       @hidden="handleHidden"
     >
-      <div slot="header">
+      <div
+        slot="header"
+        class="volume-slider-header"
+      >
         {{ volumeFormData.id ? $t('编辑') : $t('新增') }}{{ $t('挂载') }}
-        <span class="header-sub-name pl5">
+        <span
+          v-if="volumeFormData.name"
+          class="header-sub-name"
+        >
           {{ volumeFormData.name }}
         </span>
       </div>
-      <div slot="content">
+      <div
+        slot="content"
+        class="volume-slider-body"
+      >
         <div class="slider-volume-content">
           <bk-alert
             type="info"
-            class="mb10"
+            class="volume-slider-alert"
             :title="$t('新增或修改挂载后，需重新部署对应环境才能生效。')"
           ></bk-alert>
           <bk-form
+            class="volume-form"
             :label-width="200"
             form-type="vertical"
             :model="volumeFormData"
@@ -216,7 +200,6 @@
             <bk-form-item
               :label="$t('名称')"
               :required="true"
-              style="width: 560px"
               :property="'name'"
               :rules="rules.name"
             >
@@ -228,7 +211,6 @@
             <bk-form-item
               :label="$t('挂载目录')"
               :required="true"
-              style="width: 560px; margin-top: 15px"
               :property="'mount_path'"
               :rules="rules.mount_path"
             >
@@ -240,7 +222,6 @@
             <bk-form-item
               :label="$t('资源类型')"
               :required="true"
-              style="width: 560px; margin-top: 15px"
               :property="'source_type'"
             >
               <bk-radio-group v-model="volumeFormData.source_type">
@@ -256,7 +237,7 @@
                     :value="'ConfigMap'"
                     :disabled="isInEditMode"
                   >
-                    {{ $t('文件') }}
+                    <span class="source-type-name">{{ $t('文件') }}</span>
                   </bk-radio>
                   <span class="tip">{{ $t('可用于将自定义的配置文件注入到进程内文件系统中') }}</span>
                 </div>
@@ -276,7 +257,7 @@
                     :value="'PersistentStorage'"
                     :disabled="isInEditMode || !enablePersistentStorage || !isClusterPersistentStorageSupported"
                   >
-                    {{ $t('持久存储') }}
+                    <span class="source-type-name">{{ $t('持久存储') }}</span>
                   </bk-radio>
                   <span class="tip">{{ $t('由平台分配的持久存储，可用于模块和进程间共享数据') }}</span>
                 </div>
@@ -298,10 +279,10 @@
             <bk-form-item
               :label="$t('生效环境')"
               :required="true"
-              style="margin-top: 27px"
               :property="'environment_name'"
             >
               <bk-radio-group
+                class="volume-environment-options"
                 v-model="volumeFormData.environment_name"
                 @change="handleEnvironmentChange"
               >
@@ -329,91 +310,185 @@
               v-if="!isPersistentStorage"
               :label="$t('文件内容')"
               :required="true"
-              style="margin-top: 15px"
               :property="'source_config_data'"
               ext-cls="volume-file-content"
             >
               <div class="file-container flex-row">
                 <div class="label-container">
+                  <div class="volume-file-toolbar">
+                    <span>{{ $t('文件列表') }} ({{ volumeFileNames.length }})</span>
+                    <i
+                      v-bk-tooltips="$t('上传文件')"
+                      class="paasng-icon paasng-upload-2"
+                      @click="isUploadDialogVisible = true"
+                    ></i>
+                  </div>
+                  <div class="volume-file-search">
+                    <bk-input
+                      v-model="fileSearch"
+                      :placeholder="$t('搜索文件名')"
+                      right-icon="bk-icon icon-search"
+                      clearable
+                    />
+                  </div>
                   <div class="addFile">
                     <div
                       class="addFileText"
                       v-if="!isAddFile"
                       @click="handleAddFile"
                     >
-                      <i class="icon paasng-icon paasng-plus-circle-shape pr10" />
+                      <i class="icon paasng-icon paasng-plus-circle-shape mr5" />
                       {{ $t('添加文件') }}
                     </div>
                     <div
                       class="addFileInput"
+                      :class="{ 'is-error': addFileNameError }"
                       v-else
                     >
                       <bk-input
                         ref="addFileInputRef"
                         :placeholder="$t('请输入')"
                         v-model="addFileInput"
+                        @input="handleAddFileInput"
                         @blur="handlerAddConfirm"
                         @enter="handleEnter('add')"
                       ></bk-input>
+                      <i
+                        v-if="addFileNameError"
+                        class="bk-icon icon-exclamation-circle-shape add-file-error-icon"
+                        v-bk-tooltips="$t('文件名重复')"
+                      ></i>
                     </div>
                   </div>
                   <div
-                    class="label-container flex-row justify-content-between"
-                    v-for="(item, index) in volumeFormData.sourceConfigArrData"
-                    :key="index"
-                    @mouseenter="hoverKey = item.value"
-                    @mouseleave="hoverKey = ''"
-                    :class="[activeIndex === index ? 'active' : '', item.isEdit ? 'is-edit' : '']"
+                    v-if="isFileSearchEmpty"
+                    class="volume-file-search-empty"
+                  >
+                    <table-empty
+                      :condition="fileSearch"
+                      @clear-filter="clearFileSearch"
+                    />
+                  </div>
+                  <div
+                    v-else
+                    class="volume-file-rows"
                   >
                     <div
-                      class="label-item flex-row justify-content-between align-items-center"
-                      v-if="item.isEdit"
+                      class="label-container flex-row justify-content-between"
+                      v-for="(item, index) in volumeFormData.sourceConfigArrData"
+                      v-show="item.isEdit || item.value.toLowerCase().includes(fileSearchKeyword)"
+                      :key="index"
+                      @mouseenter="hoverKey = item.value"
+                      @mouseleave="hoverKey = ''"
+                      :class="[
+                        activeIndex === index ? 'active' : '',
+                        item.isEdit ? 'is-edit' : '',
+                        showEmptyFileError && isFileContentEmpty(item.value) ? 'is-content-error' : '',
+                      ]"
                     >
-                      <bk-input
-                        ref="editFileInputRef"
-                        :placeholder="$t('请输入')"
-                        v-model="item.value"
-                        @blur="handleBlur(item, index)"
-                        @enter="handleEnter('edit')"
-                      ></bk-input>
-                    </div>
-                    <div
-                      class="label-item flex-row justify-content-between"
-                      @click.stop="handleClickLabelItem(index, item.value)"
-                      v-else
-                    >
-                      <div class="label-text flex-1">
-                        {{ item.value }}
-                        <i
-                          v-if="!volumeFormData.source_config_data[item.value]"
-                          class="icon paasng-icon paasng-paas-remind-fill tips-icon"
-                          v-bk-tooltips="$t('文件内容不能为空')"
-                        ></i>
+                      <div
+                        class="label-item flex-row justify-content-between align-items-center"
+                        v-if="item.isEdit"
+                      >
+                        <bk-input
+                          ref="editFileInputRef"
+                          :placeholder="$t('请输入')"
+                          v-model="item.value"
+                          @blur="handleBlur(item, index)"
+                          @enter="handleEnter('edit')"
+                        ></bk-input>
                       </div>
                       <div
-                        class="label-icon flex-row align-items-center"
-                        v-if="hoverKey === item.value"
+                        class="label-item flex-row justify-content-between align-items-center"
+                        @click.stop="handleClickLabelItem(index, item.value)"
+                        v-else
                       >
-                        <i
-                          class="paasng-icon paasng-edit-2 mr5"
-                          @click="handleEditLabel(item)"
-                        />
-                        <i
-                          class="icon paasng-icon paasng-icon-close"
-                          @click="handleDeleteLabel(item.value, index)"
-                        />
+                        <div class="file-name-wrap flex-row align-items-center">
+                          <div class="label-text" :title="item.value">
+                            {{ item.value }}
+                          </div>
+                          <i
+                            v-if="isFileContentEmpty(item.value)"
+                            class="bk-icon icon-exclamation-circle-shape empty-content-icon"
+                            v-bk-tooltips="$t('文件内容不能为空')"
+                          ></i>
+                        </div>
+                        <div
+                          class="label-icon flex-row align-items-center"
+                          v-if="hoverKey === item.value"
+                        >
+                          <i
+                            class="paasng-icon paasng-edit-2"
+                            @click.stop="handleEditLabel(item, index)"
+                          />
+                          <i
+                            class="icon paasng-icon paasng-icon-close"
+                            @click.stop="handleDeleteLabel(item.value, index)"
+                          />
+                        </div>
                       </div>
                     </div>
                   </div>
                 </div>
-                <div class="editor flex-1">
+                <div
+                  class="editor flex-1"
+                  :class="{ 'is-fullscreen': isVolumeEditorFullscreen }"
+                >
+                  <div class="volume-file-editor-title">
+                    <span class="editor-file-name" :title="curValue">{{ curValue }}</span>
+                    <span
+                      v-if="curValue && showEmptyFileError && isFileContentEmpty(curValue)"
+                      class="editor-file-error"
+                    >
+                      {{ $t('文件不能为空') }}
+                    </span>
+                    <div class="volume-editor-actions">
+                      <button
+                        type="button"
+                        class="volume-editor-action"
+                        :aria-label="$t('上传文件')"
+                        v-bk-tooltips="$t('上传文件')"
+                        @click="isUploadDialogVisible = true"
+                      >
+                        <i class="paasng-icon paasng-upload-2" aria-hidden="true"></i>
+                      </button>
+                      <button
+                        type="button"
+                        class="volume-editor-action"
+                        :aria-label="$t('复制')"
+                        :disabled="!curValue"
+                        v-bk-tooltips="$t('复制')"
+                        v-copy="volumeFormData.source_config_data[curValue]"
+                      >
+                        <i class="paasng-icon paasng-general-copy" aria-hidden="true"></i>
+                      </button>
+                      <button
+                        type="button"
+                        class="volume-editor-action"
+                        :aria-label="isVolumeEditorFullscreen ? $t('收起') : $t('展开')"
+                        :aria-pressed="isVolumeEditorFullscreen"
+                        v-bk-tooltips="isVolumeEditorFullscreen ? $t('收起') : $t('展开')"
+                        @click="toggleVolumeEditorFullscreen"
+                      >
+                        <i
+                          :class="[
+                            'paasng-icon',
+                            isVolumeEditorFullscreen ? 'paasng-un-full-screen' : 'paasng-full-screen',
+                          ]"
+                          aria-hidden="true"
+                        ></i>
+                      </button>
+                    </div>
+                  </div>
                   <resource-editor
                     ref="editorRefSlider"
-                    key="editor"
-                    v-model="sliderEditordetail"
+                    :key="curValue"
+                    :value="sliderEditordetail"
                     :readonly="readonly"
                     v-bkloading="{ isDiaLoading, opacity: 1, color: '#1a1a1a' }"
-                    :height="fullScreen ? clientHeight : fileSliderConfig.height"
+                    theme="vs-dark"
+                    :options="{ fontSize: 12, lineHeight: 20 }"
+                    @change="handleEditorChange"
                   />
                 </div>
               </div>
@@ -422,13 +497,11 @@
               <bk-form-item
                 :label="$t('持久存储')"
                 :required="true"
-                style="margin-top: 27px"
                 :property="'source_name'"
               >
                 <bk-select
                   :disabled="false"
                   v-model="volumeFormData.source_name"
-                  style="width: 560px"
                   searchable
                   :placeholder="persistentStorageTips"
                   ext-popover-cls="store-select-popover-custom"
@@ -494,10 +567,9 @@
       </div>
       <div
         slot="footer"
-        class="ml30"
+        class="volume-slider-footer"
       >
         <bk-button
-          class="mr10"
           theme="primary"
           :loading="addLoading"
           @click="handleConfirm"
@@ -512,6 +584,14 @@
         </bk-button>
       </div>
     </bk-sideslider>
+
+    <volume-file-upload
+      v-model="isUploadDialogVisible"
+      :file-names="volumeFileNames"
+      :content-size="volumeContentSize"
+      :max-size="maxVolumeContentSize"
+      @import-files="handleImportFiles"
+    />
 
     <!-- 持久存储详情 -->
     <bk-dialog
@@ -596,20 +676,35 @@
 import { cloneDeep } from 'lodash';
 import appBaseMixin from '@/mixins/app-base-mixin';
 import ResourceEditor from './comps/deploy-resource-editor';
+import VolumeFileUpload from './comps/volume-file-upload.vue';
 import { ENV_ENUM, PERSISTENT_STORAGE_SIZE_MAP } from '@/common/constants';
-import { isJsonString } from '@/common/utils';
 import sidebarDiffMixin from '@/mixins/sidebar-diff-mixin';
 import createPersistentStorageDailog from '@/components/create-persistent-storage-dailog';
+import OverflowTags from '@/components/overflow-tags';
 import FunctionalDependency from '@blueking/functional-dependency/vue2/index.umd.min.js';
 
 const defaultSourceType = 'PersistentStorage';
-const containerWidth = 400;
-const tagWidth = 90;
+const maxVolumeContentSize = 1024 * 1024;
+
+function createVolumeFormData() {
+  return {
+    name: '',
+    mount_path: '',
+    environment_name: 'stag',
+    source_config_data: {},
+    source_type: 'ConfigMap',
+    sourceConfigArrData: [],
+    // 持久存储名
+    source_name: '',
+  };
+}
 
 export default {
   components: {
     ResourceEditor,
+    VolumeFileUpload,
     createPersistentStorageDailog,
+    OverflowTags,
     FunctionalDependency,
   },
   mixins: [appBaseMixin, sidebarDiffMixin],
@@ -621,26 +716,22 @@ export default {
       isDiaLoading: false,
       isLoading: true,
       fullScreen: false,
+      isVolumeEditorFullscreen: false,
       clientHeight: document.body.clientHeight,
       // 编辑器上面
       addFileInput: '',
+      addFileNameError: false,
       isAddFile: false,
+      isUploadDialogVisible: false,
+      fileSearch: '',
+      showEmptyFileError: false,
+      maxVolumeContentSize,
       volumeList: [],
       fileDialogConfig: {
         visiable: false,
         content: '',
         dialogWidth: 640,
         height: 360,
-      },
-      fileSliderConfig: {
-        content: '',
-        height: 350,
-      },
-      tagTipConfig: {
-        allowHTML: true,
-        theme: 'light',
-        content: '#tooltipContent',
-        extCls: 'ellipsis-display-tips-cls',
       },
       volumeDefaultSettings: {
         isShow: false,
@@ -679,16 +770,7 @@ export default {
         ],
         source_config_data: [],
       },
-      volumeFormData: {
-        name: '',
-        mount_path: '',
-        environment_name: 'stag',
-        source_config_data: {},
-        source_type: 'ConfigMap',
-        sourceConfigArrData: [],
-        // 持久存储名
-        source_name: '',
-      },
+      volumeFormData: createVolumeFormData(),
       envSelectList: [
         { value: 'stag', text: this.$t('仅预发布环境') },
         { value: 'prod', text: this.$t('仅生产环境') },
@@ -730,44 +812,6 @@ export default {
     };
   },
   computed: {
-    formatConfigData() {
-      return function (data) {
-        const tags = data.configmap_source?.source_config_data || {};
-        const tagWidth = 90;
-        const maxVisibleCount = Math.floor(containerWidth / tagWidth);
-        const curTags = Object.keys(tags);
-        if (curTags.length <= maxVisibleCount) {
-          return curTags;
-        }
-        const dataLength = curTags.slice(0, maxVisibleCount).length;
-        return curTags.slice(dataLength);
-      };
-    },
-    visibleTags() {
-      return function (data) {
-        // 持久存储
-        if (data.source_type === defaultSourceType) {
-          const displayName = data.persistent_storage_source?.display_name;
-          return displayName ? [displayName] : [];
-        }
-        // 文件
-        let totalTagWidth = 0;
-        let maxTags = 0;
-        const maxPossibleTags = Math.floor(containerWidth / tagWidth);
-        for (let i = 0; i < maxPossibleTags; i++) {
-          if (totalTagWidth + tagWidth <= containerWidth) {
-            totalTagWidth += tagWidth;
-            // eslint-disable-next-line no-plusplus
-            maxTags++;
-          } else {
-            break;
-          }
-        }
-        const files = data.configmap_source?.source_config_data || {};
-        const tags = Object.keys(files);
-        return tags.slice(0, maxTags);
-      };
-    },
     isPersistentStorage() {
       return this.volumeFormData.source_type === defaultSourceType;
     },
@@ -783,6 +827,24 @@ export default {
     readonly() {
       return this.volumeFormData.sourceConfigArrData?.length <= 0;
     },
+    volumeFileNames() {
+      return this.volumeFormData.sourceConfigArrData.map(item => item.value);
+    },
+    volumeContentSize() {
+      const encoder = new TextEncoder();
+      return Object.values(this.volumeFormData.source_config_data)
+        .reduce((size, content) => size + encoder.encode(content).byteLength, 0);
+    },
+    fileSearchKeyword() {
+      return this.fileSearch.trim().toLowerCase();
+    },
+    isFileSearchEmpty() {
+      if (!this.fileSearchKeyword) {
+        return false;
+      }
+      return !(this.volumeFormData.sourceConfigArrData || []).some(item => item.isEdit || String(item.value || '').toLowerCase()
+        .includes(this.fileSearchKeyword));
+    },
     enablePersistentStorage() {
       return this.curAppInfo.feature?.ENABLE_PERSISTENT_STORAGE;
     },
@@ -790,52 +852,39 @@ export default {
   watch: {
     'volumeDefaultSettings.isShow'(v) {
       if (v) {
-        this.sliderEditordetail = this.readonly ? this.$t('请先在左侧添加文件后，再编辑文件内容') : '';
         this.isAddFile = false;
-        this.curValue = '';
+        this.addFileNameError = false;
+        this.fileSearch = '';
+        this.showEmptyFileError = false;
         if (this.volumeFormData.source_type === defaultSourceType) {
           this.volumeFormData.sourceConfigArrData = [];
           this.volumeFormData.source_config_data = {};
         }
-        this.volumeFormData.sourceConfigArrData = (Object.keys(this.volumeFormData.source_config_data) || []).reduce(
-          (p, v) => {
-            p.push({
-              value: v,
-              isEdit: false,
-            });
-            return p;
-          },
-          [],
-        );
+        this.volumeFormData.sourceConfigArrData = Object.keys(this.volumeFormData.source_config_data)
+          .map(value => ({ value, isEdit: false }));
         // 重置数据
         this.resetData();
         this.initSidebarFormData(this.volumeFormData);
       }
     },
-    // 监听编辑器的值
-    sliderEditordetail() {
-      this.$nextTick(() => {
-        if (!this.curValue) return;
-        // 取值放入source_config_data中
-        const editValue = this.$refs.editorRefSlider?.getValue();
-        this.$set(this.volumeFormData.source_config_data, this.curValue, editValue);
-      });
-    },
   },
   mounted() {
     this.init();
+    document.addEventListener('keydown', this.handleVolumeEditorEscape, true);
+  },
+  beforeDestroy() {
+    document.removeEventListener('keydown', this.handleVolumeEditorEscape, true);
   },
   methods: {
     // 重置数据
     resetData() {
       if (!this.volumeFormData.sourceConfigArrData.length) {
-        this.handleSetEditValue(this.$t('请先在左侧添加文件后，再编辑文件内容'));
+        this.curValue = '';
+        this.activeIndex = -1;
+        this.sliderEditordetail = this.$t('请先在左侧添加文件后，再编辑文件内容');
         return;
       }
-      this.curValue = this.volumeFormData.sourceConfigArrData[0].value || '';
-      const initValue = this.volumeFormData.source_config_data[this.curValue];
-      this.activeIndex = 0;
-      this.handleSetEditValue(initValue);
+      this.handleClickLabelItem(0, this.volumeFormData.sourceConfigArrData[0].value);
     },
     init() {
       this.isLoading = true;
@@ -844,15 +893,7 @@ export default {
     },
     // 新增挂载
     handleCreate() {
-      this.volumeFormData = {
-        name: '',
-        mount_path: '',
-        environment_name: 'stag',
-        source_config_data: {},
-        source_type: 'ConfigMap',
-        sourceConfigArrData: [],
-        source_name: '',
-      };
+      this.volumeFormData = createVolumeFormData();
       this.isInEditMode = false;
       this.volumeDefaultSettings.isShow = true;
       this.initSidebarFormData(this.volumeFormData);
@@ -880,19 +921,19 @@ export default {
     // 编辑挂载券
     async handleEditVolume(row) {
       this.volumeFormData = cloneDeep(row);
+      this.$set(this.volumeFormData, 'sourceConfigArrData', []);
       // 文件
       if (row.source_type === 'ConfigMap') {
-        this.$set(this.volumeFormData, 'sourceConfigArrData', []);
-        this.volumeFormData.source_config_data = row.configmap_source?.source_config_data || {};
+        this.$set(this.volumeFormData, 'source_config_data', this.volumeFormData.configmap_source?.source_config_data || {});
         this.enableSubpathMount = !!row.sub_paths?.length;
       } else {
+        this.$set(this.volumeFormData, 'source_config_data', {});
         this.volumeFormData.source_name = row.persistent_storage_source?.name;
         this.getPersistentStorageList();
       }
       this.isInEditMode = true;
       this.volumeDefaultSettings.isShow = true;
       await this.getPersistentStorageList();
-      this.initSidebarFormData(this.volumeFormData);
     },
     // 确认删除挂载券
     deleteVolume(row) {
@@ -937,25 +978,21 @@ export default {
         },
       });
     },
+    persistentStorageName(row) {
+      return row.persistent_storage_source?.display_name || '';
+    },
+    getVolumeFileTags(row) {
+      return Object.keys(row.configmap_source?.source_config_data || {});
+    },
     // 点击标签
     handleTag(row, item) {
       if (row.source_type === defaultSourceType) {
         return;
       }
-      row = row.configmap_source?.source_config_data || {};
+      const fileContents = row.configmap_source?.source_config_data || {};
       this.fileDialogConfig.visiable = true;
-      const addressDom = document.querySelectorAll('.plusIcon');
-      for (const item of addressDom) {
-        // eslint-disable-next-line no-underscore-dangle
-        if (item._tippy) {
-          // eslint-disable-next-line no-underscore-dangle
-          item._tippy.hide();
-        }
-      }
-      this.detail = row[item];
-      // eslint-disable-next-line no-underscore-dangle
-      const _detail = cloneDeep(this.detail);
-      const resultFormatDetail = this.convertToObjectIfPossible(_detail);
+      this.detail = fileContents[item];
+      const resultFormatDetail = this.convertToObjectIfPossible(cloneDeep(this.detail));
       this.$refs.resourceEditorRef?.setValue(resultFormatDetail);
       if (window.innerWidth < 1366) {
         this.fileDialogConfig.dialogWidth = 800;
@@ -967,12 +1004,8 @@ export default {
         this.fileDialogConfig.height = 520;
       }
     },
-    // 筛选生效环境
+    // 表格列筛选
     sourceFilterMethod(value, row, column) {
-      const { property } = column;
-      return row[property] === value;
-    },
-    resourceTypeFilterMethod(value, row, column) {
       const { property } = column;
       return row[property] === value;
     },
@@ -1016,10 +1049,21 @@ export default {
               });
               return;
             }
-            if (!this.sliderEditordetail) {
+            const emptyFileIndex = this.volumeFormData.sourceConfigArrData
+              .findIndex(item => this.isFileContentEmpty(item.value));
+            if (emptyFileIndex !== -1) {
+              this.showEmptyFileError = true;
+              const emptyFile = this.volumeFormData.sourceConfigArrData[emptyFileIndex];
+              if (this.curValue !== emptyFile.value) {
+                this.handleClickLabelItem(emptyFileIndex, emptyFile.value);
+              }
+              return;
+            }
+            this.showEmptyFileError = false;
+            if (this.volumeContentSize > maxVolumeContentSize) {
               this.$paasMessage({
                 theme: 'error',
-                message: this.$t('挂载内容不可为空'),
+                message: this.$t('文件大小超过限制'),
               });
               return;
             }
@@ -1073,48 +1117,59 @@ export default {
       }
       return value;
     },
+    clearFileSearch() {
+      this.fileSearch = '';
+    },
+    handleImportFiles(files) {
+      files.forEach(({ name, content }) => this.$set(this.volumeFormData.source_config_data, name, content));
+      this.volumeFormData.sourceConfigArrData.unshift(...files.map(({ name }) => ({ value: name, isEdit: false })));
+      this.fileSearch = '';
+      this.handleClickLabelItem(0, files[0].name);
+    },
     // 添加文件
     handleAddFile() {
       this.isAddFile = true;
       this.addFileInput = '';
+      this.addFileNameError = false;
       this.$nextTick(() => {
         this.$refs.addFileInputRef.focus();
       });
+    },
+    isDuplicateFileName(name, excludedIndex = -1) {
+      return this.volumeFormData.sourceConfigArrData
+        .some((item, index) => index !== excludedIndex && item.value === name);
+    },
+    handleAddFileInput(value = this.addFileInput) {
+      this.addFileNameError = !!value && this.isDuplicateFileName(value);
     },
     // 失去焦点添加
     handlerAddConfirm() {
       // 没有内容时 return
       if (!this.addFileInput) {
         this.isAddFile = false;
+        this.addFileNameError = false;
         return;
       }
-      const isValueRepeat = this.volumeFormData.sourceConfigArrData.find(e => e.value === this.addFileInput);
-      // 有相同名称的文件名
-      if (isValueRepeat) {
-        this.$paasMessage({
-          theme: 'error',
-          message: this.$t('文件名重复'),
-        });
-        // this.$refs.addFileInputRef.focus();
-        // this.isAddFile = false;
+      // 重名时留在输入框内，用右侧校验图标提示，不弹窗
+      if (this.isDuplicateFileName(this.addFileInput)) {
+        this.addFileNameError = true;
         return;
       }
+      this.addFileNameError = false;
+      this.$set(this.volumeFormData.source_config_data, this.addFileInput, '');
       this.volumeFormData.sourceConfigArrData.unshift({ value: this.addFileInput, isEdit: false });
-      // 选中第一条
       this.isAddFile = false;
-      this.activeIndex = 0;
-      this.curValue = this.addFileInput;
-      this.sliderEditordetail = '';
-      this.$nextTick(() => {
-        this.$refs.editorRefSlider?.setValue('');
-      });
+      this.fileSearch = '';
+      this.handleClickLabelItem(0, this.addFileInput);
     },
     // 文件名失焦
     handleBlur(item, index) {
-      const sourceConfigArrData = cloneDeep(this.volumeFormData.sourceConfigArrData);
-      sourceConfigArrData.splice(index, 1);
-      const isValueRepeat = sourceConfigArrData.find(e => e.value === item.value);
-      if (isValueRepeat) {
+      if (!item.value) {
+        item.value = this.curValue;
+        item.isEdit = false;
+        return;
+      }
+      if (this.isDuplicateFileName(item.value, index)) {
         this.$paasMessage({
           theme: 'error',
           message: this.$t('文件名重复'),
@@ -1123,82 +1178,78 @@ export default {
         return;
       }
       item.isEdit = false;
-      // 将之前的key对应的数据赋值给新的key并删除旧的key
-      this.volumeFormData.source_config_data[item.value] = this.volumeFormData.source_config_data[this.curValue];
       if (item.value !== this.curValue) {
-        delete this.volumeFormData.source_config_data[this.curValue];
+        const fileContents = this.volumeFormData.source_config_data;
+        this.$set(fileContents, item.value, fileContents[this.curValue]);
+        this.$delete(fileContents, this.curValue);
       }
-      this.curValue = item.value; // 失焦时需要更新curValue的值, 编辑右边yaml时有用到
+      this.curValue = item.value;
     },
 
     // 处理回车键
-    handleEnter(type) {
-      if (type === 'add') {
-        this.$nextTick(() => {
-          this.$refs.addFileInputRef.blur();
-        });
-      } else {
-        this.$nextTick(() => {
-          this.$refs?.editFileInputRef[0].blur();
-        });
+    async handleEnter(type) {
+      await this.$nextTick();
+      const input = type === 'add' ? this.$refs.addFileInputRef : this.$refs.editFileInputRef?.[0];
+      input?.blur();
+      await this.$nextTick();
+      if (type === 'add' && this.addFileNameError) {
+        this.$refs.addFileInputRef?.focus();
+        return;
       }
       this.$refs.editorRefSlider?.handleFocus();
     },
 
     // 点击label
     handleClickLabelItem(i, key) {
-      // 当前点击的文件名
-      this.curValue = cloneDeep(key);
+      this.curValue = key;
       this.activeIndex = i;
       this.volumeFormData.sourceConfigArrData.forEach(e => (e.isEdit = false));
-      // 设置值
-      this.handleSetEditValue(this.volumeFormData.source_config_data[key]);
-      // 判断是否是json字符串
-      const isJsonStr = isJsonString(this.volumeFormData.source_config_data[key]);
-      this.sliderEditordetail = isJsonStr
-        ? JSON.parse(this.volumeFormData.source_config_data[key])
-        : this.volumeFormData.source_config_data[key];
-      this.$refs.editorRefSlider?.setValue(this.sliderEditordetail);
+      // 以新文件的内容初始化 Monaco，避免复用上一个文件的视口行号。
+      this.sliderEditordetail = this.volumeFormData.source_config_data[key];
     },
 
     // 删除一条左边的lable数据
     handleDeleteLabel(k, i) {
       this.volumeFormData.sourceConfigArrData.splice(i, 1);
-      delete this.volumeFormData.source_config_data[k];
-      setTimeout(() => {
-        this.resetData();
-      }, 10);
+      this.$delete(this.volumeFormData.source_config_data, k);
+      this.resetData();
     },
     // 编辑左边的lable数据
-    handleEditLabel(item) {
-      this.volumeFormData.sourceConfigArrData.forEach(e => (e.isEdit = false));
-      setTimeout(() => {
-        item.isEdit = true;
-        this.$nextTick(() => {
-          this.$refs?.editFileInputRef[0].focus();
-        });
-      }, 10);
-      // 当前编辑的文件名
+    handleEditLabel(item, index) {
+      this.handleClickLabelItem(index, item.value);
+      item.isEdit = true;
       this.$nextTick(() => {
-        this.curValue = item.value;
+        this.$refs.editFileInputRef?.[0]?.focus();
       });
     },
 
-    // 设置编辑器中的值
-    handleSetEditValue(value) {
-      // 判断是否是json字符串
-      const isJsonStr = isJsonString(value);
-      this.sliderEditordetail = isJsonStr ? JSON.stringify(JSON.parse(value)) : value;
-      this.$refs.editorRefSlider?.setValue(this.sliderEditordetail);
+    // 与后端 CharField 一致：纯空白（含换行）视为空内容。
+    isFileContentEmpty(name) {
+      const content = this.volumeFormData.source_config_data[name];
+      return !String(content ?? '').trim();
+    },
+
+    handleEditorChange(value) {
+      if (!this.curValue) return;
+      this.sliderEditordetail = value;
+      this.$set(this.volumeFormData.source_config_data, this.curValue, value);
+    },
+
+    async toggleVolumeEditorFullscreen() {
+      this.isVolumeEditorFullscreen = !this.isVolumeEditorFullscreen;
+      await this.$nextTick();
+      this.$refs.editorRefSlider?.getEditor()?.layout();
+      this.$refs.editorRefSlider?.handleFocus();
+    },
+
+    handleVolumeEditorEscape(event) {
+      if (event.key !== 'Escape' || !this.isVolumeEditorFullscreen || this.isUploadDialogVisible) return;
+      event.stopPropagation();
+      this.toggleVolumeEditorFullscreen();
     },
 
     async handleBeforeClose() {
       return this.$isSidebarClosed(JSON.stringify(this.volumeFormData));
-    },
-
-    getCourceConfigDataLength(row) {
-      const files = row.configmap_source?.source_config_data || {};
-      return Object.keys(files).length;
     },
 
     // 持久存储详情
@@ -1264,6 +1315,8 @@ export default {
 
     handleHidden() {
       this.isInEditMode = false;
+      this.isUploadDialogVisible = false;
+      this.isVolumeEditorFullscreen = false;
       this.persistentStorageList = [];
       this.enableSubpathMount = true;
     },
@@ -1328,8 +1381,30 @@ export default {
 <style lang="scss">
 .volume-slider {
   .bk-sideslider-wrapper {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+
+    .bk-sideslider-header,
+    .bk-sideslider-footer {
+      flex-shrink: 0;
+    }
+
+    .bk-sideslider-header,
+    .bk-sideslider-closer,
+    .bk-sideslider-title {
+      height: 52px;
+      line-height: 52px;
+    }
+
+    .bk-sideslider-title {
+      font-size: 16px;
+    }
+
     .bk-sideslider-content {
-      height: calc(100% - 102px);
+      flex: 1;
+      min-height: 0;
+      height: auto;
     }
   }
   .bk-sideslider-footer {
@@ -1342,15 +1417,6 @@ export default {
 }
 .store-select-popover-custom .bk-select-extension {
   padding: 0 10px;
-}
-.ellipsis-display-tips-cls .tippy-tooltip {
-  padding: 8px !important;
-  .bk-tag:first-child {
-    cursor: pointer;
-    &:first-child {
-      margin-left: 0px;
-    }
-  }
 }
 .volume-store-module-table-cls.bk-table table {
   width: 432px !important;
@@ -1369,20 +1435,117 @@ export default {
     color: #979ba5;
   }
 }
-.activeTag:hover {
-  color: #3a84ff;
+.activeTag {
+  cursor: pointer;
+  &:hover {
+    color: #3a84ff;
+  }
+}
+
+.volume-slider-header {
+  display: inline-flex;
+  align-items: center;
+  height: 52px;
+  vertical-align: top;
 }
 
 .header-sub-name {
+  position: relative;
+  margin-left: 8px;
+  padding-left: 9px;
   color: #979ba5 !important;
   font-size: 14px;
+  line-height: 22px;
+
+  &::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 0;
+    width: 1px;
+    height: 14px;
+    background: #dcdee5;
+    transform: translateY(-50%);
+  }
+}
+
+.volume-slider-body {
+  display: flex;
+  height: 100%;
+}
+
+.slider-volume-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 24px 24px 0;
+}
+
+.volume-slider-alert {
+  flex-shrink: 0;
+  margin-bottom: 24px;
+}
+
+.volume-form {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+
+  &::after {
+    flex-shrink: 0;
+    height: 24px;
+  }
+
+  > .bk-form-item {
+    flex-shrink: 0;
+  }
+
+  &.bk-form-vertical > .bk-form-item + .bk-form-item {
+    margin-top: 24px;
+  }
+
+  :deep(.bk-label) {
+    min-height: 20px;
+    margin-bottom: 8px;
+    line-height: 20px;
+  }
+
+  :deep(.bk-form-radio input[type='radio']) {
+    margin-right: 6px;
+  }
+}
+
+.volume-environment-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  :deep(.bk-form-radio) {
+    margin-left: 0 !important;
+  }
+}
+
+.volume-slider-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 24px;
 }
 
 .label-icon i {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  gap: 4px;
   cursor: pointer;
   font-size: 12px;
   color: #979ba5;
-  padding: 3px;
 
   &:hover {
     color: #3a84ff;
@@ -1393,7 +1556,7 @@ export default {
   display: flex;
   align-items: center;
   min-height: 40px;
-  padding: 0 24px;
+  padding: 0 16px;
   background: #ffffff;
   border: 1px solid #c4c6cc;
   border-radius: 2px;
@@ -1403,9 +1566,13 @@ export default {
     flex-shrink: 0;
   }
 
+  .source-type-name {
+    color: #63656e;
+  }
+
   .tip {
     margin-left: 24px;
-    font-size: 14px;
+    font-size: 12px;
     color: #979ba5;
   }
 
@@ -1415,8 +1582,28 @@ export default {
   }
 
   &.disabled {
-    span {
+    cursor: not-allowed;
+
+    :deep(*) {
+      cursor: not-allowed;
+    }
+  }
+
+  // 未选中的禁用项维持置灰。选中项的名称保持正文色，说明保持次要色。
+  &.disabled:not(.active) {
+    .source-type-name,
+    .tip {
       color: #c4c6cc;
+    }
+  }
+
+  &.active.disabled {
+    background: #f0f4ff;
+
+    // 圆点沿用 bk-radio 的选中画法（padding + currentColor）。这里只把禁用色换成组件的禁用选中色。
+    :deep(input[type='radio'].is-checked) {
+      color: #a3c5fd;
+      border-color: currentColor;
     }
   }
 
@@ -1489,81 +1676,304 @@ export default {
   }
 }
 
-.tag-container {
-  & > .bk-tag:first-child {
-    margin-left: 0px;
-  }
-  .bk-tag {
-    cursor: pointer;
+.volume-form > .volume-file-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 388px;
+
+  :deep(.bk-form-content) {
+    display: flex;
+    flex: 1;
+    min-height: 0;
   }
 }
 
-.bk-sideslider {
-  .bk-sideslider-wrapper {
-    .bk-sideslider-content {
-      .slider-volume-content {
-        padding: 20px 40px;
-        .name-tip {
-          color: #979ba5;
+.file-container {
+  flex: 1;
+  min-width: 0;
+  min-height: 360px;
+  background: #f5f7fa;
+
+  > .label-container {
+    display: flex;
+    flex: 0 0 270px;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .volume-file-toolbar {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: space-between;
+    height: 48px;
+    padding: 0 16px;
+    font-size: 12px;
+    color: #63656e;
+
+    .paasng-upload-2 {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      font-size: 16px;
+      line-height: 1;
+      color: #979ba5;
+      border-radius: 2px;
+      cursor: pointer;
+
+      &:hover {
+        color: #3a84ff;
+        background: #e1ecff;
+      }
+    }
+  }
+
+  .volume-file-search {
+    flex-shrink: 0;
+    padding: 0 16px;
+  }
+
+  .volume-file-search-empty {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+    overflow: auto;
+
+    :deep(.paas-table-serch) {
+      width: 100%;
+    }
+  }
+
+  .addFile {
+    flex-shrink: 0;
+    height: 40px;
+    line-height: 40px;
+    color: #3a84ff;
+    cursor: pointer;
+
+    .addFileText,
+    .addFileInput {
+      padding: 0 16px;
+      font-size: 12px;
+    }
+
+    .addFileInput {
+      position: relative;
+      display: flex;
+      align-items: center;
+      height: 40px;
+      line-height: normal;
+
+      :deep(.bk-form-control) {
+        width: 100%;
+      }
+
+      &.is-error {
+        // 组件 focus 态用 !important 把边框锁成主题蓝，校验出现时需要盖过它。
+        :deep(.bk-form-input),
+        :deep(.bk-form-input:focus) {
+          padding-right: 28px;
+          border-color: #ea3636 !important;
         }
-        .bk-form-content {
-          position: relative;
-          .file-container {
-            background-color: #f5f7fa;
-            .label-container {
-              width: 200px;
-              .addFile {
-                color: #3a84ff;
-                height: 40px;
-                line-height: 40px;
-                cursor: pointer;
-                .addFileText {
-                  padding: 0 24px;
-                }
-                .addFileInput {
-                  padding: 0 12px;
-                }
-              }
-              .label-container {
-                color: #63656e;
-                height: 40px;
-                line-height: 40px;
-                padding: 0 20px;
-                cursor: pointer;
-                .label-item {
-                  width: 100%;
-                }
-                .label-text {
-                  padding-left: 4px;
-                  .tips-icon {
-                    color: #ea3636;
-                  }
-                }
-                .paasng-icon-close {
-                  cursor: pointer;
-                  font-size: 24px;
-                }
-                &:hover {
-                  background: #f0f1f5;
-                }
-              }
-              .label-container.active {
-                color: #3a84ff;
-                border-left: 4px solid #3a84ff;
-                background: #fff;
-                .label-text {
-                  padding-left: 0px;
-                }
-              }
-              .is-edit {
-                padding: 0 12px;
-              }
-            }
-            .editor {
-              flex: 1;
-            }
-          }
-        }
+      }
+
+      .add-file-error-icon {
+        position: absolute;
+        top: 50%;
+        right: 24px;
+        z-index: 2;
+        font-size: 16px;
+        line-height: 1;
+        color: #ea3636;
+        cursor: pointer;
+        transform: translateY(-50%);
+      }
+    }
+  }
+
+  .volume-file-rows {
+    min-height: 0;
+    margin: 0 16px 16px;
+    overflow-y: auto;
+    background: #fff;
+
+    &:empty {
+      border: 0;
+    }
+
+    .label-container {
+      height: 40px;
+      padding: 0 16px;
+      line-height: 40px;
+      color: #63656e;
+      cursor: pointer;
+
+      &:hover {
+        background: #f5f7fa;
+      }
+
+      &.active {
+        padding-left: 12px;
+        color: #3a84ff;
+        background: #e1ecff;
+        border-left: 4px solid #3a84ff;
+      }
+
+      &.is-content-error {
+        color: #ea3636;
+        background: #fff2f2;
+      }
+
+      &.active.is-content-error {
+        border-left-color: #ea3636;
+      }
+
+      &.is-edit {
+        padding: 0 8px;
+      }
+    }
+
+    .label-item {
+      width: 100%;
+      min-width: 0;
+      font-size: 12px;
+    }
+
+    .label-icon {
+      flex: none;
+      // 抵消图标按钮的内部留白，保持左右视觉间距一致。
+      margin-right: -8px;
+    }
+
+    .file-name-wrap {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .label-text {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .empty-content-icon {
+      flex: none;
+      margin-left: 6px;
+      font-size: 16px;
+      line-height: 1;
+      color: #ea3636;
+      cursor: pointer;
+    }
+
+    .paasng-icon-close {
+      font-size: 24px;
+      cursor: pointer;
+    }
+  }
+
+  .editor {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+
+    &.is-fullscreen {
+      position: fixed;
+      inset: 0;
+      z-index: 99;
+      background: #1a1a1a;
+    }
+
+    .volume-file-editor-title {
+      display: flex;
+      flex-shrink: 0;
+      align-items: center;
+      height: 40px;
+      padding: 0 24px;
+      font-size: 12px;
+      line-height: 40px;
+      color: #c4c6cc;
+      background: #2e2e2e;
+    }
+
+    .editor-file-name {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .volume-editor-actions {
+      display: flex;
+      flex-shrink: 0;
+      align-items: center;
+      gap: 8px;
+      margin-left: auto;
+      padding-left: 16px;
+    }
+
+    .volume-editor-action {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      font-size: 16px;
+      line-height: 1;
+      color: #979ba5;
+      background: transparent;
+      border: 0;
+      border-radius: 2px;
+      cursor: pointer;
+
+      i.paasng-un-full-screen,
+      i.paasng-full-screen {
+        font-size: 14px;
+      }
+
+      &:hover,
+      &:focus-visible {
+        color: #3a84ff;
+        background: #3a3b3f;
+      }
+
+      &:disabled {
+        color: #63656e;
+        background: transparent;
+        cursor: not-allowed;
+      }
+    }
+
+    .editor-file-error {
+      flex: none;
+      margin-left: 8px;
+      font-size: 12px;
+      line-height: 1;
+      color: #ea3636;
+    }
+
+    .resource-editor {
+      flex: 1;
+      min-height: 0;
+      border-radius: 0;
+
+      :deep(.monaco-editor),
+      :deep(.monaco-editor-background),
+      :deep(.margin) {
+        background-color: #1a1a1a;
+      }
+
+      &.readonly-cls :deep(.view-line span) {
+        color: #979ba5 !important;
       }
     }
   }

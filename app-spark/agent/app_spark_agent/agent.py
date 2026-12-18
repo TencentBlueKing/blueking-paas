@@ -321,6 +321,7 @@ def create_agent(
         # answerer=None 让提问走 DeferredToolRequests 暂停本轮，而不是在进程内挂住 Future：
         # 沙箱可随时空闲回收，暂停后会话回到 idle，用户既可以点卡片回答，也可以直接发新消息。
         AskUser(answerer=None),
+        # DetectLoops.for_run() 每轮会用 dataclasses.replace 返回干净实例，挂在 Agent 级不会跨 run 累积状态。
         build_loop_detector(),
         build_compaction(model),
     ]

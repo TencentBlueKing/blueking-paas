@@ -694,7 +694,8 @@ async def test_the_agent_is_started_with_its_whole_configuration(e2b, provider):
     assert envs[f"{ENV_PREFIX}GIT_REMOTE_URL"] == GIT_REMOTE.clone_url
     assert envs[f"{ENV_PREFIX}GIT_TOKEN"] == "repo-token"
     assert envs[f"{ENV_PREFIX}MODEL"] == "fake:write-file"
-    # Nothing of this service's own environment, unlike the local provider's allow-listed part.
+    # 时区使用镜像里的 TZ，启动时不再单独传入。
+    assert "TZ" not in envs
     assert all(name.startswith(ENV_PREFIX) for name in envs)
 
     # The pid is written only once the Agent answered, and the start's event stream is let go.

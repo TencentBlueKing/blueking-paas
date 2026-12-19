@@ -35,8 +35,8 @@ class PublishRequest(Schema):
         min_length=1,
         max_length=64,
         description=(
-            "要发布的版本，须属于该项目。暂不支持选版本，前端不传，发最新版本（见 latest_version_id）。"
-            "暂时为会话检查点的 tag，如 app-spark/checkpoint/<run_id>"
+            "本项目可发布版本的真实 Git tag，如 v20261125-123456。旧版本沿用原 tag。"
+            "不传时发布最新可用版本（见 latest_version_id）。"
         ),
     )
     app_name: str | None = Field(

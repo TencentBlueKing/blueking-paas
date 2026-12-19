@@ -75,13 +75,15 @@ def record(
     context_version: int,
     run_id: str = "run-a",
     completed: bool = True,
+    tag: str | None = None,
 ) -> None:
     """Report one checkpoint the way the ingest endpoint does."""
     checkpoints.record(
         conversation.id,
         run_id=run_id,
         commit=commit,
-        tag=f"app-spark/checkpoint/{run_id}",
+        # 新检查点的标签是保存时间。同一会话里用上下文版本错开秒数。
+        tag=tag or f"v20261125-1234{context_version % 60:02d}",
         context_version=context_version,
         completed=completed,
         log_seq=0,
@@ -117,7 +119,8 @@ class TestLatest:
         assert latest_commit(conversation) is None
 
     def test_an_interrupted_commit_is_offered(self, conversation):
-        """Its files are on the Project's branch either way; the flag is only a record."""
+        """中断时保存的提交可以恢复工作区，但不能发布。"""
+
         state.save_context(conversation.id, context(1))
         record(conversation, commit="9" * 40, context_version=1, run_id="run-interrupted", completed=False)
 
@@ -159,6 +162,18 @@ class TestReReporting:
         record(conversation, commit="a" * 40, context_version=1)
 
         assert ConversationCheckpoint.objects.filter(conversation=conversation).count() == 1
+
+
+def test_only_the_ten_newest_checkpoints_remain(conversation, settings):
+    settings.AGENT_CHECKPOINTS_KEPT = 10
+
+    for version in range(1, 13):
+        record(conversation, commit=f"{version:040x}", context_version=version, run_id=f"run-{version}")
+
+    checkpoints.reclaim(conversation.id)
+
+    assert kept_checkpoints(conversation) == set(range(3, 13))
+    assert latest_commit(conversation) == f"{12:040x}"
 
 
 def kept_checkpoints(conversation: Conversation) -> set[int]:

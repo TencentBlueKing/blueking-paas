@@ -25,10 +25,12 @@ from pathlib import Path
 from ag_ui.core import CustomEvent
 
 from app_spark_agent import settings
+from app_spark_agent.app_arch.addons import MYSQL_ADDON, workspace_has_mysql
 from app_spark_agent.app_arch.architecture import AppArchitecture
 from app_spark_agent.app_arch.files import FileSyncStatus
-from app_spark_agent.app_arch.stacks import get_stack_spec, resolve_workspace_stack
+from app_spark_agent.app_arch.stacks import AppStack, get_stack_spec, resolve_workspace_stack
 from app_spark_agent.app_supervisor.app_spec import build_app_spec
+from app_spark_agent.app_supervisor.preview_addons import PreviewAddonEnv
 from app_spark_agent.app_supervisor.process import (
     ManagedProcess,
     ProcessRegistry,
@@ -57,6 +59,7 @@ from app_spark_agent.app_supervisor.types import (
     DevServerStatus,
     LaunchResult,
 )
+from app_spark_agent.control_plane import ControlPlaneClient, ControlPlaneError
 from app_spark_agent.state import AppendLog
 from app_spark_agent.ui_events import persist_ui_events
 
@@ -66,7 +69,14 @@ logger = logging.getLogger(__name__)
 class AppSupervisor:
     """Launch, restart, and watch the single workspace application process."""
 
-    def __init__(self, workspace: Path, processes: ProcessRegistry, ui_events: AppendLog) -> None:
+    def __init__(
+        self,
+        workspace: Path,
+        processes: ProcessRegistry,
+        ui_events: AppendLog,
+        control_plane: ControlPlaneClient | None = None,
+        preview_addon_env: PreviewAddonEnv | None = None,
+    ) -> None:
         # uvicorn 的 cwd，必须能 import 到应用的入口。
         self.workspace = workspace
 
@@ -77,6 +87,8 @@ class AppSupervisor:
         # 怎么算就绪也由这边的探针决定。processes 把子进程挂到 SIGTERM / 空闲退出名单上。
         self._process = ManagedProcess(processes, probe=self._app_answers)
         self._app_arch = AppArchitecture(workspace)
+        self._control_plane = control_plane
+        self._preview_addon_env = preview_addon_env if preview_addon_env is not None else PreviewAddonEnv()
 
         # 与 RunGuard 分开：run 进行中仍允许 launch，第二次 launch 才冲突。
         self._lock = asyncio.Lock()
@@ -325,13 +337,10 @@ class AppSupervisor:
         # 多少时间，不值得为跳过它去自己判断锁文件变没变。
         await sync_project_environment(self.workspace, log_path)
 
-        spec = build_app_spec(self.workspace, self.port, stack=stack)
+        extra_env, pre_start_args = await self._prepare_addons(stack)
+        spec = build_app_spec(self.workspace, self.port, stack=stack, extra_env=extra_env)
 
-        # Django 项目启动前自动执行 migrate：db.sqlite3 不进 Git，冷恢复后的沙箱没有表，
-        # 不先迁移直接拉起预览会立刻报 no such table。存量 FastAPI 项目无 pre_start_args，跳过。
-        pre_start_args = get_stack_spec(stack).pre_start_args
         if pre_start_args is not None:
-            # 命令本身不带解释器。沙箱预览用项目 venv 的 python；部署命令另写在 procCommand 里。
             await run_pre_start_command(
                 self.workspace,
                 (str(project_python(self.workspace)), *pre_start_args),
@@ -340,6 +349,36 @@ class AppSupervisor:
             )
 
         return spec
+
+    async def _prepare_addons(self, stack: AppStack) -> tuple[dict[str, str], tuple[str, ...] | None]:
+        """Prepare preview add-on credentials and the required pre-start command."""
+        extra_env: dict[str, str] = {}
+        pre_start_args = None
+
+        if stack is AppStack.DJANGO and workspace_has_mysql(self.workspace):
+            extra_env = await self._fetch_mysql_env()
+            pre_start_args = get_stack_spec(stack).pre_start_args
+
+        # 没有标记时也要清除 Shell 中残留的连接信息，保持与应用进程一致。
+        self._preview_addon_env.replace(extra_env)
+        return extra_env, pre_start_args
+
+    async def _fetch_mysql_env(self) -> dict[str, str]:
+        """Fetch preview MySQL credentials or fail the launch."""
+
+        if self._control_plane is None:
+            raise AppLaunchFailed(
+                "MySQL is enabled for this project, but the control plane is not configured, "
+                "so connection details cannot be fetched."
+            )
+
+        try:
+            return await self._control_plane.ensure_addon(MYSQL_ADDON)
+        except ControlPlaneError as exc:
+            # Never include the exception's raw payload if it somehow echoed credentials; the
+            # control plane's public detail is already safe for the model.
+            detail = exc.detail or str(exc)
+            raise AppLaunchFailed(f"Could not get MySQL connection details: {detail}") from exc
 
     async def _wait_until(self, predicate: Callable[[], bool], seconds: float) -> None:
         # 重启前等旧端口放开，避免立刻 bind 失败。到期没等到就继续，由后面的实听等待收场。

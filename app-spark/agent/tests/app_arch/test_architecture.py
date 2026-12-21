@@ -23,13 +23,16 @@ from app_spark_agent.app_supervisor.app_spec import build_app_spec
 def test_app_desc_contains_the_canonical_command_and_service_port(tmp_path: Path) -> None:
     django_command = build_proc_command(DEPLOY_PORT, stack=AppStack.DJANGO)
     assert shlex.split(django_command) == [
-        "sh",
-        "-c",
-        (
-            "python manage.py migrate --noinput && "
-            "exec python -m gunicorn config.wsgi:application --bind 0.0.0.0:5000 "
-            "--workers 1 --access-logfile - --error-logfile -"
-        ),
+        "python",
+        "-m",
+        "gunicorn",
+        "config.wsgi:application",
+        "--bind",
+        "0.0.0.0:5000",
+        "--access-logfile",
+        "-",
+        "--error-logfile",
+        "-",
     ]
     assert (
         render_app_desc(stack=AppStack.DJANGO)
@@ -46,6 +49,27 @@ module:
               name: bk/http
             targetPort: 5000
             port: 80
+"""
+    )
+    assert (
+        render_app_desc(stack=AppStack.DJANGO, mysql_enabled=True)
+        == f"""specVersion: 3
+module:
+  language: Python
+  spec:
+    processes:
+      - name: web
+        procCommand: {django_command}
+        services:
+          - name: web
+            exposedType:
+              name: bk/http
+            targetPort: 5000
+            port: 80
+
+    hooks:
+      preRelease:
+        procCommand: python manage.py migrate --noinput
 """
     )
 

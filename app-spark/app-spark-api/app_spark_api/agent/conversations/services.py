@@ -45,7 +45,7 @@ from app_spark_api.agent.conversations.exceptions import (
     RunNotFoundError,
     RunNotInProgressError,
 )
-from app_spark_api.agent.conversations.internal_api import state_ingest_path
+from app_spark_api.agent.conversations.internal_api import control_plane_path
 from app_spark_api.agent.conversations.models import (
     Conversation,
     ConversationAttachment,
@@ -485,7 +485,7 @@ async def _has_recorded_run(conversation: Conversation, run_id: str) -> bool:
 
 
 def _state_callback(conversation: Conversation) -> StateCallback:
-    """Describe where a Runtime for this conversation should replicate its state.
+    """Describe how the Runtime reaches the control plane for this conversation.
 
     The path only; the provider adds the host, because only it knows where this service is
     reachable from wherever the Runtime is about to run.
@@ -494,7 +494,7 @@ def _state_callback(conversation: Conversation) -> StateCallback:
     revocation is authorized while its predecessor stays cut off.
     """
     return StateCallback(
-        path=state_ingest_path(conversation.id),
+        path=control_plane_path(conversation.id),
         token=mint_state_token(conversation.id, epoch=conversation.state_epoch),
     )
 

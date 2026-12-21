@@ -180,13 +180,14 @@ DeepSeek V4 Flash 的上下文窗口是 1,000,000 token，但输入和生成共�
 
 单次 `POST /runs` 允许向模型发起的最大请求次数（包含工具调用循环、重试与摘要压缩调用）。pydantic-ai 缺省的 `request_limit` 只有 `50`，编码任务单轮很容易触顶；缺省放宽到 `500` 并配合 `WarnNearLimits` 在接近上限（`RUN_LIMIT_WARNING_THRESHOLD = 0.9`）时提前提醒模型收尾。设为 `0` 关闭请求次数上限（同时关闭 `WarnNearLimits`）。
 
-## 状态回写（复制到控制面）
+## 控制面
 
 ### `APP_SPARK_AGENT_CONTROL_PLANE_URL`
 
 缺省为空。
 
-控制面的会话级状态写入地址，例如 `http://api/api/internal/conversations/<uuid>/state/`。
+控制面的会话根地址，例如 `http://api/api/internal/conversations/<uuid>/`。
+Runtime 在该地址下通过 `state/` 回写状态和读取附件，通过 `addons/` 申请增强服务。
 
 留空即关闭回写：此时 Runtime 完全独立，状态只存在于 `STATE_DIR`，也就是本地开发和单测的形态。
 地址由控制面在拉起 Runtime 时给出，且已经带上会话路径，所以 Runtime 自己不需要知道「会话」是什么，

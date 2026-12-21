@@ -37,8 +37,8 @@ from app_spark_api.agent.runtime.exceptions import AgentProvisionError, AgentRes
 from app_spark_api.agent.runtime.providers import local as local_mod
 from app_spark_api.agent.runtime.providers.local import LocalProcessProvider
 
-PUBLIC_PATH = "/api-svc/api/internal/conversations/x/state/"
-PATH_INFO = "/api/internal/conversations/x/state/"
+PUBLIC_PATH = "/api-svc/api/internal/conversations/x/"
+PATH_INFO = "/api/internal/conversations/x/"
 
 REMOTE = GitRemote(
     clone_url="http://git.example/app-spark/p.git",

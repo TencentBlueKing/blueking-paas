@@ -200,6 +200,13 @@ def load_template_settings() -> Any:
     return module
 
 
+_MYSQL_ENV_KEYS = tuple(
+    f"{prefix}_{suffix}"
+    for prefix in ("MYSQL", "GCS_MYSQL")
+    for suffix in ("HOST", "PORT", "NAME", "USER", "PASSWORD")
+)
+
+
 def _clear_template_auth_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for key in (
         "BKPAAS_ENVIRONMENT",
@@ -212,8 +219,44 @@ def _clear_template_auth_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "BK_API_URL_TMPL",
         "DJANGO_SECRET_KEY",
         "DJANGO_DEBUG",
+        *_MYSQL_ENV_KEYS,
     ):
         monkeypatch.delenv(key, raising=False)
+
+
+def test_django_template_defaults_to_no_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_template_auth_env(monkeypatch)
+    loaded = load_template_settings()
+    assert loaded.DATABASES == {}
+    assert loaded.SESSION_ENGINE == "django.contrib.sessions.backends.signed_cookies"
+
+
+@pytest.mark.parametrize("prefix", ["MYSQL", "GCS_MYSQL"])
+def test_django_template_builds_mysql_from_complete_env(monkeypatch: pytest.MonkeyPatch, prefix: str) -> None:
+    _clear_template_auth_env(monkeypatch)
+    for suffix, value in (
+        ("HOST", "10.0.0.1"),
+        ("PORT", "3306"),
+        ("NAME", "app_db"),
+        ("USER", "app_user"),
+        ("PASSWORD", "secret"),
+    ):
+        monkeypatch.setenv(f"{prefix}_{suffix}", value)
+
+    loaded = load_template_settings()
+    db = loaded.DATABASES["default"]
+    assert db["ENGINE"] == "django.db.backends.mysql"
+    assert db["HOST"] == "10.0.0.1"
+    assert db["NAME"] == "app_db"
+    assert db["OPTIONS"]["charset"] == "utf8mb4"
+    assert db["CONN_HEALTH_CHECKS"] is True
+
+
+def test_django_template_rejects_partial_mysql_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_template_auth_env(monkeypatch)
+    monkeypatch.setenv("MYSQL_HOST", "10.0.0.1")
+    with pytest.raises(RuntimeError, match="Incomplete MySQL"):
+        load_template_settings()
 
 
 def test_django_template_settings_switch_by_bkpaas_environment(monkeypatch: pytest.MonkeyPatch) -> None:

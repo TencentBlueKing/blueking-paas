@@ -32,7 +32,15 @@ from app_spark_agent.app_arch.python import sync_python_project
 from app_spark_agent.app_supervisor import uv_environ
 
 _CASES_DIR = Path(__file__).resolve().parent
-_STRIPPED_ENV_PREFIXES = ("BKPAAS_", "BK_LOGIN_", "BK_API_", "DJANGO_")
+_STRIPPED_ENV_PREFIXES = ("BKPAAS_", "BK_LOGIN_", "BK_API_", "DJANGO_", "MYSQL_", "GCS_MYSQL_")
+
+_MYSQL_ENV = {
+    "MYSQL_HOST": "mysql.invalid",
+    "MYSQL_PORT": "3306",
+    "MYSQL_NAME": "test",
+    "MYSQL_USER": "test",
+    "MYSQL_PASSWORD": "test",
+}
 
 _PAAS_ENV = {
     "BKPAAS_ENVIRONMENT": "prod",
@@ -65,17 +73,17 @@ def synced_template_project(tmp_path_factory: pytest.TempPathFactory) -> tuple[P
     assert sync.returncode == 0, f"uv sync failed:\n{sync.stdout}\n{sync.stderr}"
 
     python = workspace / ".venv" / "bin" / "python"
-    clean_env = {k: v for k, v in os.environ.items() if not k.startswith("BKPAAS_")}
-    for args in (("manage.py", "check"), ("manage.py", "migrate", "--noinput")):
-        proc = subprocess.run(
-            [str(python), *args],
-            cwd=workspace,
-            env=clean_env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert proc.returncode == 0, f"{' '.join(args)} failed:\n{proc.stdout}\n{proc.stderr}"
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith(_STRIPPED_ENV_PREFIXES)}
+    # Default template has no database; migrate is only meaningful after enable_mysql.
+    proc = subprocess.run(
+        [str(python), "manage.py", "check"],
+        cwd=workspace,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"manage.py check failed:\n{proc.stdout}\n{proc.stderr}"
     return workspace, python
 
 
@@ -104,3 +112,9 @@ def test_preview_mode_auth(synced_template_project: tuple[Path, Path]) -> None:
 def test_paas_mode_auth(synced_template_project: tuple[Path, Path]) -> None:
     workspace, python = synced_template_project
     _run_template_suite(workspace, python, "PaasModeTests", _PAAS_ENV)
+
+
+@pytest.mark.parametrize("deployment_env", [{}, _PAAS_ENV], ids=["preview", "paas"])
+def test_mysql_mode_auth(synced_template_project: tuple[Path, Path], deployment_env: dict[str, str]) -> None:
+    workspace, python = synced_template_project
+    _run_template_suite(workspace, python, "MySQLModeTests", {**_MYSQL_ENV, **deployment_env})

@@ -43,8 +43,8 @@ if TYPE_CHECKING:
 
 BK_REPO_KEY_PREFIX = "attachments"
 
-# Runtime 经本服务取附件内容的地址，相对它手里的会话级 state 根。内部路由也由它拼出，两边不会漂移。
-AGENT_CONTENT_PATH = "attachments/{attachment_id}/content"
+# 相对于 Runtime 会话根地址的附件下载路径，与内部路由共用。
+AGENT_CONTENT_PATH = "state/attachments/{attachment_id}/content"
 
 # 预签名下载地址的有效期。Runtime 拿到就立即下载，短一些，泄露了也很快作废。
 PRESIGNED_URL_EXPIRES_IN = 300
@@ -66,7 +66,7 @@ class AttachmentStorageConfig:
 class AgentAttachmentSource:
     """Where the Runtime gets one attachment.
 
-    :param url: Absolute, or relative to the Runtime's conversation-scoped state root.
+    :param url: Absolute, or relative to the Runtime's conversation-scoped control plane URL.
     :param authenticated: Whether the Runtime must send its token. A presigned URL carries its
         own authorization, and sending the token along would hand it to the storage service.
     """

@@ -653,7 +653,7 @@ async def test_an_unbound_claim_has_nothing_to_preview_or_peek_at(e2b, provider)
 
 # --- 在沙箱里启动 Agent ----------------------------------------------------------------------
 
-STATE_CALLBACK = StateCallback(path="/api-svc/api/internal/conversations/c-1/state/", token="state-token")
+STATE_CALLBACK = StateCallback(path="/api-svc/api/internal/conversations/c-1/", token="state-token")
 GIT_REMOTE = GitRemote(
     clone_url="https://git.example/app-spark/p.git", branch="main", username="app-spark-bot", token="repo-token"
 )

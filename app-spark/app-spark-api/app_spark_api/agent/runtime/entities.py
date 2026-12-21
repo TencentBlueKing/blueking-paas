@@ -193,14 +193,14 @@ class E2BConfig:
 
 @attrs.frozen
 class StateCallback:
-    """How a Runtime is told to write its state back to this service.
+    """How a Runtime reaches this service's conversation-scoped control plane.
 
     :param path: Conversation-scoped public root, including FORCE_SCRIPT_NAME when the
-        service is published under a sub-path. The Runtime appends its own channel names
+        service is published under a sub-path. The Runtime appends state/ or addons/ paths
         and never has to parse it. A provider that reaches this process without going
         through Ingress must strip the prefix; one that calls in through the public
         prefix must keep it.
-    :param token: Bearer token authorizing writes to that one conversation.
+    :param token: Bearer token authorizing requests for that one conversation.
     """
 
     path: str

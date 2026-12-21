@@ -19,7 +19,6 @@
 
 import logging
 
-from django.core.exceptions import ObjectDoesNotExist
 from django.dispatch import receiver
 
 from paasng.platform.applications.models import Application, ModuleEnvironment
@@ -28,7 +27,7 @@ from paasng.platform.engine.constants import AppEnvName
 from paasng.platform.engine.models import Deployment
 from paasng.platform.engine.signals import pre_appenv_deploy, pre_appenv_offline
 
-from .apigw import safe_sync_apigw, safe_update_gateway_status
+from .apigw import get_profile_or_none, safe_sync_apigw, safe_update_gateway_status
 from .models import BkPluginProfile, is_bk_plugin
 from .tasks import remove_plugin_apigw_maintainers, sync_plugin_apigw_maintainers
 
@@ -58,10 +57,8 @@ def on_pre_deployment(sender, deployment: Deployment, **kwargs):
         logger.debug('Syncing plugin\'s api-gw resource: "%s" is not plugin type, will not proceed.', application)
         return
 
-    try:
-        profile = application.bk_plugin_profile
-    except ObjectDoesNotExist:
-        logger.info("Plugin %s has no profile, skip api-gw operations.", application.code)
+    profile = get_profile_or_none(application)
+    if profile is None:
         return
 
     if not profile.is_synced:
@@ -84,16 +81,6 @@ def on_pre_offline(sender, env: ModuleEnvironment, **kwargs):
 
     # 仅正式环境下架才停用网关, 预发布等其他环境不影响网关状态
     if not env.is_production():
-        return
-
-    try:
-        profile = application.bk_plugin_profile
-    except ObjectDoesNotExist:
-        logger.info("Plugin %s has no profile, skip disabling api-gw resource.", application.code)
-        return
-
-    if not profile.is_synced:
-        logger.info("Gateway for %s is not synced yet, skip disabling api-gw resource.", application.code)
         return
 
     # 应用还有其他仍在运行的正式环境时, 停用网关会影响其他模块的线上流量

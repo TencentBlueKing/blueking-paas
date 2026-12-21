@@ -100,14 +100,6 @@ def test_on_pre_offline_skip_non_plugin(safe_update_gateway_status, bk_app, bk_p
 
 
 @patch("paasng.bk_plugins.bk_plugins.handlers.safe_update_gateway_status")
-def test_on_pre_offline_skip_not_synced(safe_update_gateway_status, bk_plugin_app, bk_prod_env):
-    # 网关尚未同步 (从未部署成功创建过网关) 时, 不调用网关
-    on_pre_offline(None, env=bk_prod_env)
-
-    safe_update_gateway_status.assert_not_called()
-
-
-@patch("paasng.bk_plugins.bk_plugins.handlers.safe_update_gateway_status")
 def test_on_pre_offline_skip_other_running_prod_env(
     safe_update_gateway_status, synced_plugin_app, bk_prod_env, bk_module_2
 ):

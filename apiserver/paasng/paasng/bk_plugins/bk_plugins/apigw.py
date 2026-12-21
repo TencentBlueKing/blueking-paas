@@ -33,7 +33,7 @@ from paasng.infras.oauth2.utils import get_oauth2_client_secret
 from paasng.platform.applications.models import Application
 
 from .exceptions import PluginApiGatewayServiceError
-from .models import BkPluginDistributor
+from .models import BkPluginDistributor, BkPluginProfile
 
 logger = logging.getLogger(__name__)
 
@@ -113,20 +113,35 @@ def safe_remove_apigw_maintainers(plugin_app: Application, usernames: Collection
     logger.info("Removed API Gateway maintainers %s of %s", deleted, plugin_app.code)
 
 
+def get_profile_or_none(plugin_app: Application) -> Optional[BkPluginProfile]:
+    """获取插件应用的 profile, 不存在时返回 None"""
+    try:
+        return plugin_app.bk_plugin_profile
+    except ObjectDoesNotExist:
+        logger.info("Plugin %s has no profile, skip api-gw operation.", plugin_app.code)
+        return None
+
+
+def get_synced_profile_or_none(plugin_app: Application) -> Optional[BkPluginProfile]:
+    """获取插件应用已同步网关的 profile, 无 profile 或网关尚未同步时返回 None"""
+    profile = get_profile_or_none(plugin_app)
+    if profile is None:
+        return None
+
+    if not profile.is_synced:
+        logger.info("Gateway for %s is not synced yet, skip api-gw operation.", plugin_app.code)
+        return None
+    return profile
+
+
 def safe_update_gateway_status(plugin_app: Application, enabled: bool):
     """Update a plugin's API Gateway status, ignore errors.
 
     Only works on the synced plugin gateway: skip when the gateway has not been created yet,
     and never create a gateway when offlining or deploying.
     """
-    try:
-        profile = plugin_app.bk_plugin_profile
-    except ObjectDoesNotExist:
-        logger.info("Plugin %s has no profile, skip updating gateway status.", plugin_app.code)
-        return
-
-    if not profile.is_synced:
-        logger.info("Gateway for %s is not synced yet, skip updating status.", plugin_app.code)
+    profile = get_synced_profile_or_none(plugin_app)
+    if profile is None:
         return
 
     try:

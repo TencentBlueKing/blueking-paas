@@ -49,7 +49,6 @@ def build_child_environ(
     workspace: Path,
     port: int,
     source: Mapping[str, str] | None = None,
-    *,
     extra_env: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """Copy the parent environment, drop every agent setting, and inject the app port.

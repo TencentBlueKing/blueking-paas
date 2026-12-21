@@ -304,8 +304,6 @@ async def test_launch_fetches_mysql_and_migrates_when_marked(tmp_path: Path, mon
     workspace = tmp_path / "workspace"
     (workspace / "pyproject.toml").write_text('[tool.app-spark]\ntemplate = "django"\naddons = ["mysql"]\n')
     addon_env = PreviewAddonEnv()
-    shell_env = {"PATH": "/usr/bin"}
-    addon_env.attach_shell(shell_env)
     app.supervisor = AppSupervisor(
         workspace,
         AppProcessRegistry(),
@@ -318,14 +316,12 @@ async def test_launch_fetches_mysql_and_migrates_when_marked(tmp_path: Path, mon
 
     assert app.pre_start_calls == [(str(workspace / ".venv" / "bin" / "python"), "manage.py", "migrate", "--noinput")]
     assert addon_env.as_dict() == mysql_env
-    assert shell_env["MYSQL_HOST"] == mysql_env["MYSQL_HOST"]
     assert len(app.spawned) == 1
 
     # A launch without the MySQL marker must clear stale Shell credentials and skip migrations.
     (workspace / "pyproject.toml").write_text('[tool.app-spark]\ntemplate = "django"\n')
     app.pre_start_calls.clear()
     await app.supervisor.restart()
-    assert shell_env == {"PATH": "/usr/bin"}
     assert not addon_env.as_dict()
     assert not app.pre_start_calls
     assert "preRelease" not in (workspace / "app_desc.yaml").read_text()
@@ -336,7 +332,7 @@ async def test_marked_project_fails_launch_on_empty_mysql_env(tmp_path: Path, mo
     workspace = tmp_path / "workspace"
     (workspace / "pyproject.toml").write_text('[tool.app-spark]\ntemplate = "django"\naddons = ["mysql"]\n')
     client = ControlPlaneClient(
-        base_url="http://api.invalid/c/state/",
+        base_url="http://api.invalid/c/",
         token="t",
         transport=httpx2.MockTransport(lambda _: httpx2.Response(HTTPStatus.OK, json={"kind": "mysql", "env": {}})),
     )

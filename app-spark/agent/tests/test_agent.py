@@ -40,7 +40,9 @@ from app_spark_agent.agent import (
     create_agent,
     file_read_key,
 )
+from app_spark_agent.app_supervisor.preview_addons import PreviewAddonEnv
 from app_spark_agent.bkaidev.auth import BKAPI_AUTHORIZATION_HEADER, OPENAI_API_KEY_PLACEHOLDER
+from app_spark_agent.control_plane import ControlPlaneClient
 from tests.support.fake_models import text_model
 from tests.support.file_tools import read_file_result
 
@@ -189,25 +191,67 @@ async def test_the_shell_lets_the_model_delete_files(tmp_path: Path, monkeypatch
     """The harness denies rm by default, which leaves the model unable to drop a file it wrote."""
     monkeypatch.setattr(settings, "MODEL_API_KEY", "not-used-by-this-test")
     (tmp_path / "stale.txt").write_text("unused")
-    model = command_model("rm stale.txt")
+    model = tool_sequence_model(("run_command", {"command": "rm stale.txt"}))
 
     await create_agent(tmp_path).run("clean up", model=model)
 
     assert not (tmp_path / "stale.txt").exists()
 
 
-def command_model(command: str) -> FunctionModel:
-    """Run command once through the shell, then answer."""
-    issued = False
+async def test_shell_uses_current_mysql_env_for_each_command(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    """Run real Shell commands before and after enable_mysql in the same agent turn."""
+    (tmp_path / "pyproject.toml").write_text('[tool.app-spark]\ntemplate = "django"\n')
+    monkeypatch.setenv("MYSQL_HOST", "inherited")
+    monkeypatch.setenv("OPENAI_API_KEY", "not-for-shell")
+    addons = PreviewAddonEnv()
+    responses = iter(
+        [
+            {"MYSQL_HOST": "first", "MYSQL_PASSWORD": "test-only", "APP_SPARK_AGENT_RUNTIME_TOKEN": "blocked"},
+            {"GCS_MYSQL_HOST": "second"},
+        ]
+    )
+    client = ControlPlaneClient(
+        base_url="http://api.invalid/conversations/x/",
+        token="test",
+        transport=httpx2.MockTransport(lambda _: httpx2.Response(200, json={"env": next(responses)})),
+    )
+    agent = create_agent(tmp_path, control_plane=client, preview_addon_env=addons)
+    # Only record successful checks, never the connection details.
+    empty = 'test -z "$MYSQL_HOST$MYSQL_PASSWORD$GCS_MYSQL_HOST"'
+    enabled = (
+        'test "$MYSQL_HOST" = first && test -n "$MYSQL_PASSWORD" && '
+        'test -z "$APP_SPARK_AGENT_RUNTIME_TOKEN$OPENAI_API_KEY"'
+    )
+    refreshed = 'test "$GCS_MYSQL_HOST" = second && test -z "$MYSQL_HOST$MYSQL_PASSWORD"'
+    model = tool_sequence_model(
+        ("run_command", {"command": f"{empty} && echo empty >> checks"}),
+        ("enable_mysql", {}),
+        ("run_command", {"command": f"{enabled} && echo enabled >> checks"}),
+        ("enable_mysql", {}),
+        ("run_command", {"command": f"{refreshed} && echo refreshed >> checks"}),
+    )
+    try:
+        await agent.run("enable and refresh", model=model)
+        addons.replace({})
+        cleared = tool_sequence_model(("run_command", {"command": f"{empty} && echo cleared >> checks"}))
+        await agent.run("check cleared", model=cleared)
+    finally:
+        await client.aclose()
+
+    assert (tmp_path / "checks").read_text().splitlines() == ["empty", "enabled", "refreshed", "cleared"]
+
+
+def tool_sequence_model(*calls: tuple[str, dict[str, str]]) -> FunctionModel:
+    """Issue one tool call per model response so later calls see earlier results."""
+    steps = iter(calls)
 
     async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-        nonlocal issued
-        if issued:
+        step = next(steps, None)
+        if step is None:
             yield "done"
             return
-        issued = True
-        args = json.dumps({"command": command})
-        yield {0: DeltaToolCall(name="run_command", json_args=args, tool_call_id="command-1")}
+        name, args = step
+        yield {0: DeltaToolCall(name=name, json_args=json.dumps(args), tool_call_id=f"call-{len(messages)}")}
 
     return FunctionModel(stream_function=stream)
 

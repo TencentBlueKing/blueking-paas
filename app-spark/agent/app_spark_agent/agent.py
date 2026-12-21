@@ -8,7 +8,7 @@ from typing import Any, Protocol, cast
 import httpx2
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from pydantic_ai import Agent, DeferredToolRequests, UsageLimits
-from pydantic_ai.capabilities import AbstractCapability, LocalWorkspace
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelMessage, ToolCallPart
 from pydantic_ai.models import Model, infer_model
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -33,7 +33,7 @@ from pydantic_ai_harness.shell import LLM_API_KEY_ENV_PATTERNS
 
 from app_spark_agent import settings
 from app_spark_agent.app_arch.stacks import resolve_workspace_stack
-from app_spark_agent.app_supervisor.preview_addons import PreviewAddonEnv
+from app_spark_agent.app_supervisor.preview_addons import PreviewAddonEnv, PreviewWorkspace
 from app_spark_agent.app_supervisor.project_env import uv_environ
 from app_spark_agent.bkaidev.auth import (
     OPENAI_API_KEY_PLACEHOLDER,
@@ -306,20 +306,14 @@ def create_agent(
         *extra_tools,
     ]
 
-    # Shell.env 与 PreviewAddonEnv 共享同一 dict：enable_mysql / launch 写入后，后续 uv run 立刻可见。
-    shell_env = uv_environ(os.environ)
-    addon_env.attach_shell(shell_env)
-
     capabilities: list[AbstractCapability[object]] = [
         # 文件工具、shell、RepoContext 都经 ctx.workspace 访问，工作目录只能设在这里：它们自己的
         # cwd / workspace_dir 已被 harness 弃用并忽略，留着也不生效。FileSystem 的边界默认就是它。
-        LocalWorkspace(workspace_path),
+        PreviewWorkspace(workspace_path, addon_env=addon_env),
         FileSystem(),
         Shell(
-            # 模型可能会触发 uv 相关命令操作依赖源，传入 uv 相关环境变量比如 INDEX_URL 等
-            # 以保持一致性。env 放在 Shell 而不是 LocalWorkspace 上：denied_env_patterns
-            # 只过滤 Shell.env。
-            env=shell_env,
+            # 静态环境仍交给 Shell 过滤；PreviewWorkspace 只补充每次执行时的增强服务连接信息。
+            env=uv_environ(os.environ),
             # harness 默认按命令首词拦 rm、rmdir、dd、shutdown 等，模型正常删文件都会被拒；
             # 而首词黑名单 `/bin/rm` 或 `python -c` 就能绕过，本来也不构成安全边界。真正的隔离
             # 由容器沙箱负责（本机直跑仅限本地开发与测试），这里直接关掉整份默认黑名单。

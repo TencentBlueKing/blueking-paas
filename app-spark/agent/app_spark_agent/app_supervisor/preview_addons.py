@@ -14,16 +14,25 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-"""In-memory preview add-on credentials shared by Shell and the app process.
-
-Credentials are fetched from the control plane on enable_mysql / launch and never written to
-disk. The Shell env dict is mutated in place so mid-turn enable_mysql is visible to later
-`uv run` commands without rebuilding the agent.
-"""
+"""Keep preview credentials in memory and apply them when each workspace command starts."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
+
+from pydantic_ai import RunContext
+from pydantic_ai.capabilities import LocalWorkspace
+from pydantic_ai.workspaces import (
+    CommandResult,
+    Workspace,
+    WorkspaceBackend,
+    WorkspaceCommand,
+    WorkspaceRef,
+    WrapperWorkspace,
+)
+
+from app_spark_agent.app_supervisor.project_env import MYSQL_CONNECTION_KEYS
 
 
 class PreviewAddonEnv:
@@ -31,37 +40,54 @@ class PreviewAddonEnv:
 
     def __init__(self) -> None:
         self._values: dict[str, str] = {}
-        self._shell_env: dict[str, str] | None = None
-        self._shell_keys: set[str] = set()
-
-    def attach_shell(self, shell_env: dict[str, str]) -> None:
-        """Keep a reference to the Shell capability's env dict and apply any cached values."""
-
-        self._shell_env = shell_env
-        self._apply_shell()
 
     def replace(self, values: Mapping[str, str]) -> None:
-        """Replace the cached credentials and push them into the attached Shell env."""
+        """Replace the credentials for subsequent commands, dropping stale keys."""
 
-        if self._shell_env is not None:
-            for key in self._shell_keys:
-                self._shell_env.pop(key, None)
-
-        self._values = dict(values)
-        self._shell_keys = set(values)
-        self._apply_shell()
+        # 工作区注入发生在 Shell 的 denied_env_patterns 过滤之后，只允许预览库连接字段。
+        self._values = {key: value for key, value in values.items() if key in MYSQL_CONNECTION_KEYS}
 
     def as_dict(self) -> dict[str, str]:
         """Return a copy of the cached credentials."""
 
         return dict(self._values)
 
-    def merge_into(self, env: dict[str, str]) -> None:
-        """Copy cached credentials onto env (used when spawning the app process)."""
 
-        env.update(self._values)
+@dataclass(kw_only=True)
+class PreviewWorkspace(LocalWorkspace[object]):
+    """为 Agent 创建支持动态注入增强服务环境变量的本地工作区。
 
-    def _apply_shell(self) -> None:
-        if self._shell_env is None:
-            return
-        self._shell_env.update(self._values)
+    由 LocalWorkspace 完成目录和访问权限校验，再用 _AddonEnvWorkspace 包装执行命令的入口。
+    这里只传递共享的 addon_env，因为工作区创建后，模型仍可能在同一轮对话中开通 MySQL。
+    """
+
+    addon_env: PreviewAddonEnv
+
+    def get_workspace(self, ctx: RunContext[object], *, ref: WorkspaceRef | None) -> WorkspaceBackend | None:
+        backend = super().get_workspace(ctx, ref=ref)
+        if backend is None:
+            return None
+        return _AddonEnvWorkspace(Workspace(backend), self.addon_env)
+
+
+class _AddonEnvWorkspace(WrapperWorkspace):
+    """每次执行 Shell 命令前，将最新的增强服务连接信息合并到本次命令的环境变量中。
+
+    ShellToolset 在 Agent 构造时会复制 env，之后修改原字典不会生效，因此要在 run 时读取。
+    文件读写等其他操作仍由原工作区处理。
+    """
+
+    def __init__(self, wrapped: Workspace, addon_env: PreviewAddonEnv) -> None:
+        super().__init__(wrapped)
+        self._addon_env = addon_env
+
+    async def run(
+        self,
+        command: WorkspaceCommand,
+        *,
+        shell: bool = False,
+        env: Mapping[str, str] | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109 - matches Workspace.run
+    ) -> CommandResult:
+        command_env = {**(env or {}), **self._addon_env.as_dict()}
+        return await self.wrapped.run(command, shell=shell, env=command_env, timeout=timeout)

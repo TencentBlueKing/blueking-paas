@@ -18,7 +18,7 @@ async def test_structured_api_errors_keep_the_code_detail_and_http_status(operat
         )
 
     client = ControlPlaneClient(
-        base_url="http://api.invalid/state/", token="secret", transport=httpx2.MockTransport(respond)
+        base_url="http://api.invalid/conversations/x/", token="secret", transport=httpx2.MockTransport(respond)
     )
     try:
         call = client.append(Channel.MESSAGE, []) if operation == "append" else getattr(client, operation)({})
@@ -43,7 +43,7 @@ async def test_structured_api_errors_keep_the_code_detail_and_http_status(operat
 )
 async def test_malformed_error_envelopes_preserve_http_status(body, expected_detail):
     client = ControlPlaneClient(
-        base_url="http://api.invalid/state/",
+        base_url="http://api.invalid/conversations/x/",
         token="secret",
         transport=httpx2.MockTransport(lambda request: httpx2.Response(403, json=body)),
     )
@@ -59,7 +59,7 @@ async def test_malformed_error_envelopes_preserve_http_status(body, expected_det
 
 async def test_proxy_error_pages_are_not_copied_into_exceptions():
     client = ControlPlaneClient(
-        base_url="http://api.invalid/state/",
+        base_url="http://api.invalid/conversations/x/",
         token="secret",
         transport=httpx2.MockTransport(lambda request: httpx2.Response(502, text="<html>private-proxy-dump</html>")),
     )
@@ -79,7 +79,7 @@ async def test_transport_failures_do_not_invent_a_server_error_code():
         raise httpx2.ConnectError("unreachable")
 
     client = ControlPlaneClient(
-        base_url="http://api.invalid/state/", token="secret", transport=httpx2.MockTransport(respond)
+        base_url="http://api.invalid/conversations/x/", token="secret", transport=httpx2.MockTransport(respond)
     )
     try:
         with pytest.raises(ControlPlaneError) as caught:
@@ -90,32 +90,48 @@ async def test_transport_failures_do_not_invent_a_server_error_code():
         await client.aclose()
 
 
-async def test_ensure_addon_posts_beside_state_and_returns_env():
+@pytest.mark.parametrize("trailing_slash", ["/", ""])
+async def test_state_and_addons_share_conversation_root(trailing_slash: str) -> None:
     seen: list[httpx2.Request] = []
 
     def respond(request: httpx2.Request) -> httpx2.Response:
         seen.append(request)
+        if request.url.path.endswith("/messages") or request.url.path.endswith("/ui-events"):
+            return httpx2.Response(HTTPStatus.OK, json={"last_seq": 1})
+        if request.url.path.endswith("/context"):
+            return httpx2.Response(HTTPStatus.OK, json={"context_version": 1})
+        if request.url.path.endswith("/checkpoint"):
+            return httpx2.Response(HTTPStatus.OK, json={})
         return httpx2.Response(HTTPStatus.OK, json={"kind": "mysql", "env": {"MYSQL_HOST": "10.0.0.1"}})
 
     client = ControlPlaneClient(
-        base_url="http://api.invalid/conversations/x/state/",
+        base_url=f"http://api.invalid/api-svc/conversations/x{trailing_slash}",
         token="secret",
         transport=httpx2.MockTransport(respond),
     )
     try:
         env = await client.ensure_addon("mysql")
+        await client.append(Channel.MESSAGE, [])
+        await client.append(Channel.UI_EVENT, [])
+        await client.put_context({})
+        await client.put_checkpoint({})
     finally:
         await client.aclose()
 
     assert env == {"MYSQL_HOST": "10.0.0.1"}
-    assert seen[0].method == "POST"
-    assert seen[0].url.path == "/conversations/x/addons/mysql/"
+    assert [(req.method, req.url.path) for req in seen] == [
+        ("POST", "/api-svc/conversations/x/addons/mysql/"),
+        ("POST", "/api-svc/conversations/x/state/messages"),
+        ("POST", "/api-svc/conversations/x/state/ui-events"),
+        ("PUT", "/api-svc/conversations/x/state/context"),
+        ("PUT", "/api-svc/conversations/x/state/checkpoint"),
+    ]
 
 
 @pytest.mark.parametrize("payload", [{}, {"env": None}, {"env": []}, {"env": {}}])
 async def test_ensure_addon_rejects_missing_invalid_or_empty_env(payload: dict[str, object]) -> None:
     client = ControlPlaneClient(
-        base_url="http://api.invalid/conversations/x/state/",
+        base_url="http://api.invalid/conversations/x/",
         token="secret",
         transport=httpx2.MockTransport(lambda _: httpx2.Response(HTTPStatus.OK, json=payload)),
     )

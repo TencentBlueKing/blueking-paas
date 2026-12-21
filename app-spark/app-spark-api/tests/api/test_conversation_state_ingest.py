@@ -33,7 +33,7 @@ from asgiref.sync import async_to_sync
 from django.test import Client
 
 from app_spark_api.agent.conversations import internal_api, services, state
-from app_spark_api.agent.conversations.internal_api import state_ingest_path
+from app_spark_api.agent.conversations.internal_api import control_plane_path
 from app_spark_api.agent.conversations.models import Conversation
 from app_spark_api.agent.conversations.tokens import mint_state_token
 from app_spark_api.core.projects.models import Project
@@ -85,7 +85,7 @@ class RuntimeCaller:
 
     def __init__(self, conversation: Conversation, token: str | None = None) -> None:
         self.conversation = conversation
-        self.root = state_ingest_path(conversation.id)
+        self.root = control_plane_path(conversation.id)
         self.client = Client()
         if token is None:
             token = mint_state_token(conversation.id, epoch=conversation.state_epoch)
@@ -93,7 +93,7 @@ class RuntimeCaller:
 
     def post(self, channel: str, records: list[dict[str, Any]]) -> Any:
         return self.client.post(
-            f"{self.root}{channel}",
+            f"{self.root}state/{channel}",
             data=json.dumps({"records": records}),
             content_type="application/json",
             headers=self._headers(),
@@ -101,7 +101,7 @@ class RuntimeCaller:
 
     def put_context(self, document: Any) -> Any:
         return self.client.put(
-            f"{self.root}context",
+            f"{self.root}state/context",
             data=json.dumps(document),
             content_type="application/json",
             headers=self._headers(),
@@ -347,7 +347,7 @@ def test_a_replacement_runtime_is_authorized_after_a_revocation(conversation) ->
 def test_a_logged_in_user_has_no_reason_to_reach_this_and_cannot(api_client, conversation) -> None:
     """Session auth is not enough: these endpoints only ever answer to a Runtime's token."""
     response = api_client.post(
-        f"{state_ingest_path(conversation.id)}messages",
+        f"{control_plane_path(conversation.id)}state/messages",
         data=json.dumps({"records": messages(1)}),
         content_type="application/json",
     )

@@ -34,6 +34,11 @@ SUCCESS_DETAIL = (
     "(and into the shell). Define models, run makemigrations --noinput, then call launch_app again."
 )
 
+ALREADY_ENABLED_DETAIL = (
+    "MySQL was already enabled for this project. Connection details were refreshed; "
+    "call launch_app to apply them to the running app."
+)
+
 FASTAPI_DETAIL = "MySQL is only supported for Django projects. This workspace uses FastAPI."
 
 NO_CONTROL_PLANE_DETAIL = "MySQL cannot be enabled here: the control plane is not configured in this environment."
@@ -119,12 +124,4 @@ async def _enable_mysql(
             ),
         )
 
-    detail = (
-        SUCCESS_DETAIL
-        if not already
-        else (
-            "MySQL was already enabled for this project. Connection details were refreshed; "
-            "call launch_app to apply them to the running app."
-        )
-    )
-    return EnableMysqlResult(status="ok", detail=detail)
+    return EnableMysqlResult(status="ok", detail=ALREADY_ENABLED_DETAIL if already else SUCCESS_DETAIL)

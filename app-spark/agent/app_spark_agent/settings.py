@@ -314,11 +314,11 @@ LOOP_DETECT_WINDOW = 16
 LOOP_DETECT_REPEATED_CALL_THRESHOLD = 8
 
 # -----------------------------------------------------------------------
-# 状态回写（复制到控制面）
+# 控制面
 # -----------------------------------------------------------------------
 
-# 控制面的会话级状态写入地址，例如
-# http://api/api/internal/conversations/<uuid>/state/。
+# 控制面的会话根地址，例如 http://api/api/internal/conversations/<uuid>/。
+# Runtime 在此基础上拼接 state/ 和 addons/ 下的接口路径。
 #
 # 留空即关闭回写：此时 Runtime 完全独立，状态只存在于 STATE_DIR，也就是本地开发和单测的形态。
 # 地址由控制面在拉起 Runtime 时给出，且已经带上会话路径，所以 Runtime 自己不需要知道

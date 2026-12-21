@@ -18,7 +18,7 @@ from uuid import uuid4
 
 from django.urls import reverse, set_script_prefix
 
-from app_spark_api.agent.conversations.internal_api import APPEND_MESSAGES_URL_NAME, state_ingest_path
+from app_spark_api.agent.conversations.internal_api import APPEND_MESSAGES_URL_NAME, control_plane_path
 from app_spark_api.utils.urls import reverse_path_info, reverse_public, to_path_info
 
 USERINFO_PATH = "/api/accounts/userinfo/"
@@ -71,23 +71,22 @@ def test_reverse_path_info_strips_thread_local_prefix_alone():
     assert not path_info.startswith("/api-svc/")
 
 
-def test_state_ingest_path_includes_force_script_name(settings):
+def test_control_plane_path_includes_force_script_name(settings):
     conversation_id = uuid4()
     settings.FORCE_SCRIPT_NAME = "/api-svc"
 
-    path = state_ingest_path(conversation_id)
+    path = control_plane_path(conversation_id)
 
-    assert path.startswith(f"/api-svc/api/internal/conversations/{conversation_id}/")
-    assert path.endswith("/state/")
+    assert path == f"/api-svc/api/internal/conversations/{conversation_id}/"
 
 
 def test_to_path_info_strips_force_script_name(settings):
     settings.FORCE_SCRIPT_NAME = "/api-svc"
 
-    assert to_path_info("/api-svc/api/internal/conversations/x/state/") == "/api/internal/conversations/x/state/"
+    assert to_path_info("/api-svc/api/internal/conversations/x/") == "/api/internal/conversations/x/"
 
 
 def test_to_path_info_leaves_unprefixed_paths_alone(settings):
     settings.FORCE_SCRIPT_NAME = "/api-svc"
 
-    assert to_path_info("/api/internal/conversations/x/state/") == "/api/internal/conversations/x/state/"
+    assert to_path_info("/api/internal/conversations/x/") == "/api/internal/conversations/x/"

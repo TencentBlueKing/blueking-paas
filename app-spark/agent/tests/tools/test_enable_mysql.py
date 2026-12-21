@@ -53,13 +53,11 @@ async def test_enable_mysql_marks_project_injects_env_and_hides_password(tmp_pat
         )
 
     client = ControlPlaneClient(
-        base_url="http://api.invalid/c/state/",
+        base_url="http://api.invalid/c/",
         token="t",
         transport=httpx2.MockTransport(respond),
     )
     addon_env = PreviewAddonEnv()
-    shell_env: dict[str, str] = {}
-    addon_env.attach_shell(shell_env)
     tool = build_enable_mysql_tool(workspace, control_plane=client, preview_addon_env=addon_env)
 
     try:
@@ -71,8 +69,8 @@ async def test_enable_mysql_marks_project_injects_env_and_hides_password(tmp_pat
     assert "s3cret-password" not in result.detail
     assert "MYSQL_PASSWORD" not in result.detail
     assert workspace_has_mysql(workspace)
-    assert shell_env["MYSQL_PASSWORD"] == "s3cret-password"
-    assert captured[0].url.path.endswith("/addons/mysql/")
+    assert addon_env.as_dict()["MYSQL_PASSWORD"] == "s3cret-password"
+    assert captured[0].url.path == "/c/addons/mysql/"
     assert "preRelease" in (workspace / "app_desc.yaml").read_text()
 
 
@@ -80,7 +78,7 @@ async def test_empty_mysql_env_does_not_mark_project(tmp_path: Path) -> None:
     workspace = _django_workspace(tmp_path)
     addon_env = PreviewAddonEnv()
     client = ControlPlaneClient(
-        base_url="http://api.invalid/c/state/",
+        base_url="http://api.invalid/c/",
         token="t",
         transport=httpx2.MockTransport(lambda _: httpx2.Response(HTTPStatus.OK, json={"kind": "mysql", "env": {}})),
     )
@@ -99,17 +97,13 @@ async def test_empty_mysql_env_does_not_mark_project(tmp_path: Path) -> None:
 async def test_failed_marker_write_keeps_shell_database_free(tmp_path: Path) -> None:
     workspace = _django_workspace(tmp_path)
     addon_env = PreviewAddonEnv()
-    shell_env: dict[str, str] = {}
-    addon_env.attach_shell(shell_env)
 
     def respond(_request: httpx2.Request) -> httpx2.Response:
         # The workspace changed while the provisioning request was in flight.
         (workspace / "pyproject.toml").unlink()
         return httpx2.Response(HTTPStatus.OK, json={"kind": "mysql", "env": {"MYSQL_HOST": "preview"}})
 
-    client = ControlPlaneClient(
-        base_url="http://api.invalid/c/state/", token="t", transport=httpx2.MockTransport(respond)
-    )
+    client = ControlPlaneClient(base_url="http://api.invalid/c/", token="t", transport=httpx2.MockTransport(respond))
     tool = build_enable_mysql_tool(workspace, control_plane=client, preview_addon_env=addon_env)
     try:
         result = await tool()
@@ -118,7 +112,6 @@ async def test_failed_marker_write_keeps_shell_database_free(tmp_path: Path) -> 
 
     assert result.status == "failed"
     assert "marker" in result.detail
-    assert not shell_env
     assert not addon_env.as_dict()
 
 

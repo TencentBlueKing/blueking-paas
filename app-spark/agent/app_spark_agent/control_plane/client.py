@@ -1,9 +1,8 @@
 """Speaking the control plane's conversation-scoped HTTP contract.
 
 The Runtime knows nothing about conversations, projects, or tenants on the other side. It is
-handed one already conversation-scoped base URL and one token, and it calls paths underneath
-that URL. Everything the control plane needs to route a request is therefore already in the
-address it chose to hand out, which is what keeps this module free of any notion of identity.
+handed a conversation-scoped base URL and a token. The URL already contains everything
+the control plane needs to route requests for that conversation.
 """
 
 from __future__ import annotations
@@ -27,16 +26,13 @@ DEFAULT_TIMEOUT_SECONDS = 30.0
 # table rather than derived from the enum value, because the wire spelling is the control
 # plane's REST convention (`ui-events`) and the channel name is ours (`ui_event`).
 _CHANNEL_PATHS = {
-    Channel.MESSAGE: "messages",
-    Channel.UI_EVENT: "ui-events",
+    Channel.MESSAGE: "state/messages",
+    Channel.UI_EVENT: "state/ui-events",
 }
 
-CONTEXT_PATH = "context"
-CHECKPOINT_PATH = "checkpoint"
-# Read rather than written, but hung off the same conversation-scoped root: the Runtime holds one
-# address and one token, and the control plane checks the token against that conversation here too.
-ATTACHMENTS_PATH = "attachments"
-# Sibling of state/: POST .../conversations/<id>/addons/<kind>/ — not under the state/ prefix.
+CONTEXT_PATH = "state/context"
+CHECKPOINT_PATH = "state/checkpoint"
+ATTACHMENTS_PATH = "state/attachments"
 ADDONS_PATH = "addons"
 
 
@@ -95,12 +91,12 @@ class ControlPlaneClient:
     Example::
 
         client = ControlPlaneClient(
-            base_url="http://api/api/internal/conversations/<uuid>/state/",
+            base_url="http://api/api/internal/conversations/<uuid>/",
             token="...",
         )
         acknowledged = await client.append(Channel.MESSAGE, records)
 
-    :param base_url: Conversation-scoped root the endpoints hang off (typically the state URL).
+    :param base_url: Conversation-scoped root shared by state and add-on endpoints.
     :param token: Bearer token minted by the control plane when it started this Runtime.
     :param timeout_seconds: Timeout for a single call.
     :param transport: What to send requests over, defaulting to httpx2's own. This is httpx2's
@@ -231,16 +227,12 @@ class ControlPlaneClient:
     async def ensure_addon(self, kind: str) -> dict[str, str]:
         """Open (or reclaim) a preview add-on and return its connection environment variables.
 
-        The control plane endpoint sits next to ``state/``, not under it, so this call leaves the
-        ingest base URL and posts to ``../addons/{kind}/``.
-
-        :param kind: Add-on kind registered on the control plane (for example ``mysql``).
+        :param kind: Add-on kind registered on the control plane (for example mysql).
         :return: Environment variables to inject into the app process and model Shell. Includes
             secrets; callers must not return them to the model or write them to disk.
         :raises ControlPlaneError: If the request fails or the response lacks a non-empty env object.
         """
-        path = f"../{ADDONS_PATH}/{kind}/"
-        # No request body; an empty JSON object keeps the shared _send path.
+        path = f"{ADDONS_PATH}/{kind}/"
         payload = await self._send("POST", path, {})
         env = payload.get("env")
         if not isinstance(env, dict) or not env:
@@ -253,7 +245,7 @@ class ControlPlaneClient:
         await self._anonymous_client.aclose()
 
     async def _send(self, method: str, path: str, body: dict[str, Any]) -> dict[str, Any]:
-        """Perform one ingest call and return its decoded body."""
+        """Perform one control-plane call and return its decoded body."""
         try:
             response = await self._client.request(method, path, json=body)
         except httpx2.HTTPError as exc:

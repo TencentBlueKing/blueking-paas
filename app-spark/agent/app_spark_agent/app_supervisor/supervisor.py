@@ -74,7 +74,6 @@ class AppSupervisor:
         workspace: Path,
         processes: ProcessRegistry,
         ui_events: AppendLog,
-        *,
         control_plane: ControlPlaneClient | None = None,
         preview_addon_env: PreviewAddonEnv | None = None,
     ) -> None:

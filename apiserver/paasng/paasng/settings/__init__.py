@@ -728,7 +728,7 @@ BK_IAM_SKIP = settings.get("BK_IAM_SKIP", False)
 # 退出用户组同理，因此在退出的一定时间内，需要先 exclude 掉避免退出后还可以看到应用的问题
 IAM_PERM_EFFECTIVE_TIMEDELTA = settings.get("BK_IAM_PERM_EFFECTIVE_TIMEDELTA", 5 * 60)
 
-# 蓝鲸 ESB 是否可用，用于内置环境变量的配置项，同时也决定前端是否展示组件 API 权限
+# 蓝鲸 ESB 是否可用，用于内置环境变量的配置项，同时也决定是否允许申请组件 API 权限
 BK_ESB_ENABLED = settings.get("BK_ESB_ENABLED", False)
 # 蓝鲸的云 API 地址，用于内置环境变量的配置项
 BK_COMPONENT_API_URL = settings.get("BK_COMPONENT_API_URL", "")

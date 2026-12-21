@@ -49,6 +49,10 @@ export function formatAbsoluteTime(value) {
   return parseSandboxTime(value)?.format('YYYY-MM-DD HH:mm:ss') || EMPTY_TEXT;
 }
 
+export function getSandboxTimestamp(value) {
+  return parseSandboxTime(value)?.valueOf() ?? null;
+}
+
 /**
  * Day.js 的 humanize() 会取近似值，例如将 90 分钟显示为 2 小时。
  * 为精确展示闲置回收阈值，这里选用能整除总秒数的最大时间单位。

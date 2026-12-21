@@ -283,7 +283,7 @@ export default {
     tabPanels() {
       const panels = [{ name: 'instances', label: this.$t('沙箱实例') }];
       if (this.$store.state.appInfo[this.appCode]?.application?.is_ai_agent_app) {
-        panels.push({ name: 'native', label: this.$t('智能体沙箱') });
+        panels.push({ name: 'native', label: this.$t('AIDEV 沙箱') });
       }
       panels.push({ name: 'templates', label: this.$t('沙箱模板') });
       return panels;

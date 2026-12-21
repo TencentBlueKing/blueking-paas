@@ -17,7 +17,6 @@
  -->
 <template>
   <div class="native-sandboxes">
-    <bk-alert type="info" :title="$t('当前应用关联的 AIDEV 智能体使用的沙箱。')" />
     <div class="native-toolbar">
       <bk-input
         v-model="keyword"
@@ -36,10 +35,11 @@
       :size="tableSize"
       :outer-border="false"
       @filter-change="changeFilters"
+      @sort-change="changeSort"
       @page-change="page = $event"
       @page-limit-change="changeLimit"
     >
-      <bk-table-column :label="$t('沙箱名称/沙箱 ID')" min-width="210">
+      <bk-table-column :label="$t('沙箱名称 / ID')" min-width="210">
         <template slot-scope="{ row }">
           <div class="sandbox-name-cell">
             <bk-button text theme="primary" class="sandbox-name" @click="selectedSandbox = row">
@@ -65,6 +65,7 @@
         :filters="column.filters"
         :filtered-value="filters[column.id] ? [filters[column.id]] : []"
         :filter-multiple="false"
+        :sortable="column.sortable"
       >
         <template slot-scope="{ row }">
           <span v-if="column.id === 'status'">
@@ -110,7 +111,7 @@
           :is-error="loadError"
           :condition="hasFilters"
           :empty-title="$t('暂无智能体沙箱')"
-          :explanation="!loadError && !hasFilters ? $t('智能体在 AIDEV 平台运行任务时使用的沙箱会显示在这里。') : ''"
+          :explanation="!loadError && !hasFilters ? $t('与当前应用关联的 AIDEV 智能体使用沙箱后，可在此查看。') : ''"
           @clear-filter="clearFilters"
           @reacquire="loadSandboxes"
         />
@@ -128,7 +129,7 @@
 <script>
 import NativeSandboxDetail from './native-sandbox-detail.vue';
 import { filterListByKeywordInFields } from '@/common/utils';
-import { formatAbsoluteTime, formatIdleDuration, formatRelativeTime } from '../format';
+import { formatAbsoluteTime, formatIdleDuration, formatRelativeTime, getSandboxTimestamp } from '../format';
 import { clampPage, DEFAULT_PAGE_LIMIT, isNil } from '../utils';
 
 const SETTINGS_KEY = 'paas-native-sandbox-table';
@@ -144,6 +145,15 @@ function getTableSettings() {
 
 function filterOptions(labels) {
   return Object.entries(labels).map(([value, text]) => ({ value, text }));
+}
+
+function compareSandboxTime(left, right, direction) {
+  const leftTime = getSandboxTimestamp(left);
+  const rightTime = getSandboxTimestamp(right);
+  if (leftTime === null && rightTime === null) return 0;
+  if (leftTime === null) return 1;
+  if (rightTime === null) return -1;
+  return (leftTime - rightTime) * direction;
 }
 
 export default {
@@ -162,6 +172,7 @@ export default {
       requestSequence: 0,
       keyword: '',
       filters: { status: '', workload_type: '', policy: '' },
+      sort: { prop: '', order: '' },
       page: 1,
       limit: DEFAULT_PAGE_LIMIT,
       selectedColumnIds: settings.columns || DEFAULT_COLUMNS,
@@ -189,7 +200,7 @@ export default {
         { id: 'status', label: this.$t('状态'), width: 105, filters: filterOptions(this.statusLabels) },
         { id: 'workload_type', label: this.$t('运行时'), width: 145, filters: filterOptions(this.runtimeLabels) },
         { id: 'snapshot', label: this.$t('镜像'), minWidth: 140 },
-        { id: 'resources', label: this.$t('资源'), width: 120 },
+        { id: 'resources', label: this.$t('资源规格'), width: 120 },
         {
           id: 'policy',
           label: this.$t('回收策略'),
@@ -197,8 +208,8 @@ export default {
           filters: filterOptions({ idle: this.$t('闲置回收'), fixed: this.$t('固定 TTL') }),
         },
         { id: 'created', label: this.$t('创建时间'), width: 115 },
-        { id: 'last_active_at', label: this.$t('最后活跃'), width: 105 },
-        { id: 'expired_at', label: this.$t('过期时间'), width: 105 },
+        { id: 'last_active_at', label: this.$t('最后活跃'), width: 128, sortable: 'custom' },
+        { id: 'expired_at', label: this.$t('过期时间'), width: 128, sortable: 'custom' },
       ];
     },
     visibleColumns() {
@@ -221,9 +232,16 @@ export default {
       const rows = policy ? this.sandboxes.filter(row => row.policy === policy) : this.sandboxes;
       return filterListByKeywordInFields(rows, this.keyword.trim(), ['name', 'uuid', 'snapshot']);
     },
+    // 列表在前端分页，排序必须先作用在完整筛选结果上。
+    sortedSandboxes() {
+      const { prop, order } = this.sort;
+      if (!prop || !order) return this.filteredSandboxes;
+      const direction = order === 'ascending' ? 1 : -1;
+      return [...this.filteredSandboxes].sort((left, right) => compareSandboxTime(left[prop], right[prop], direction));
+    },
     pagedSandboxes() {
       const start = (this.page - 1) * this.limit;
-      return this.filteredSandboxes.slice(start, start + this.limit);
+      return this.sortedSandboxes.slice(start, start + this.limit);
     },
     pagination() {
       return {
@@ -308,6 +326,10 @@ export default {
       });
       this.page = 1;
     },
+    changeSort({ prop, order }) {
+      this.sort = { prop: order ? prop : '', order: order || '' };
+      this.page = 1;
+    },
     clearFilters() {
       // 异常重试也会触发 clear-filter，此时应保留原查询条件。
       if (this.loadError) return;
@@ -323,6 +345,9 @@ export default {
           this.changeFilters({ [key]: [] });
         }
       });
+      if (this.sort.prop && !this.selectedColumnIds.includes(this.sort.prop)) {
+        this.$refs.table.clearSort();
+      }
       localStorage.setItem(SETTINGS_KEY, JSON.stringify({ columns: this.selectedColumnIds, size }));
     },
     async openWebConsole(row) {
@@ -380,6 +405,10 @@ export default {
   // 固定右侧列补丁默认背景（#f5f7fa）与表头（#fafbfd）不一致，设置图标右侧会露出色块
   /deep/ .bk-table-fixed-right-patch {
     background-color: #fafbfd;
+    border-bottom: none;
+  }
+  // 空数据时表格本身没有底边，固定列容器自带的底边会在右下角露出半截线
+  /deep/ .bk-table-fixed-right {
     border-bottom: none;
   }
 }

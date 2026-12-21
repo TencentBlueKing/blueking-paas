@@ -3229,11 +3229,9 @@ export default {
     'This cannot be undone. Requests using this API Key will be rejected immediately.',
   'Agent 沙箱': 'Agent Sandbox',
   沙箱实例: 'Sandbox instances',
-  智能体沙箱: 'Agent sandboxes',
-  '当前应用关联的 AIDEV 智能体使用的沙箱。':
-    'Sandboxes used by the AIDEV agent associated with this application.',
+  'AIDEV 沙箱': 'AIDEV sandboxes',
   '搜索沙箱名称、沙箱 ID、镜像': 'Search by sandbox name, ID or image',
-  '沙箱名称/沙箱 ID': 'Sandbox name / Sandbox ID',
+  '沙箱名称 / ID': 'Sandbox name / ID',
   沙箱名称: 'Sandbox name',
   运行时: 'Runtime',
   '普通 Pod': 'Standard Pod',
@@ -3264,8 +3262,8 @@ export default {
   '该沙箱当前未处于运行中状态，无法打开 WebConsole，已为您刷新列表':
     'This sandbox is not running, so WebConsole cannot be opened. The list has been refreshed.',
   暂无智能体沙箱: 'No agent sandboxes',
-  '智能体在 AIDEV 平台运行任务时使用的沙箱会显示在这里。':
-    'Sandboxes used by the agent to run tasks on AIDEV will appear here.',
+  '与当前应用关联的 AIDEV 智能体使用沙箱后，可在此查看。':
+    'Sandboxes used by the AIDEV agent associated with this application can be viewed here.',
   沙箱模板: 'Sandbox templates',
   '沙箱需通过 SDK 或 HTTP API 创建，请参考「沙箱模板」的「接入示例」。':
     'Create sandboxes using the SDK or HTTP API. See "Integration examples" under "Sandbox templates".',

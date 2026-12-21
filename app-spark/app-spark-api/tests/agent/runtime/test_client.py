@@ -506,6 +506,27 @@ async def test_attaching_that_cannot_reach_the_runtime_is_a_runtime_failure(
         await AgentRuntimeClient(dead_handle).attach_run("run-1")
 
 
+async def test_agent_run_aclose_still_closes_client_when_response_close_fails() -> None:
+    closed_client = False
+
+    class FailingResponse:
+        async def aclose(self) -> None:
+            raise RuntimeError("response close failed")
+
+    class RecordingClient:
+        async def aclose(self) -> None:
+            nonlocal closed_client
+            closed_client = True
+
+    from app_spark_api.agent.runtime.client import AgentRun
+
+    run = AgentRun("run-1", RecordingClient(), FailingResponse())  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match="response close failed"):
+        await run.aclose()
+
+    assert closed_client is True
+
+
 # --- Starting the preview ----------------------------------------------------------------------
 
 

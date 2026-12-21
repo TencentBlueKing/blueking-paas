@@ -542,3 +542,19 @@ async def test_a_page_size_outside_the_allowed_range_is_refused(aapi_client, con
 
     assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert response.json()["code"] == "VALIDATION_ERROR"
+
+
+async def test_history_exclude_run_id_omits_active_run_events_and_returns_prior_watermark(aapi_client, conversation):
+    await seed_turns(conversation, 2, 3)
+
+    response = await aapi_client.get(
+        f"{CONVERSATIONS_URL}{conversation.number}/history/",
+        data={"exclude_run_id": "run-2"},
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    body = response.json()
+    assert inputs_on(body) == ["turn-1", "turn-2"]
+    assert [record["ui_event"]["seq"] for record in body["records"] if record["ui_event"]] == [1, 2]
+    assert body["last_seq"] == 2
+    assert body["next_cursor"] is None

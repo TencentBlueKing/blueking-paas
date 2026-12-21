@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from contextlib import aclosing
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -69,7 +70,7 @@ from app_spark_api.repository.git.factory import get_repo_server_config
 from app_spark_api.repository.git.services import arequire_project_git_ready
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator
     from uuid import UUID
 
     from app_spark_api.agent.runtime import AgentRun, PendingQuestion, PreviewTarget
@@ -540,7 +541,7 @@ def _stored_cursors(conversation_id: UUID) -> tuple[int, int, int]:
     )
 
 
-async def stream_run(run: AgentRun, conversation_id: UUID) -> AsyncIterator[bytes]:
+async def stream_run(run: AgentRun, conversation_id: UUID) -> AsyncGenerator[bytes]:
     """Forward a run's AG-UI events, turning a mid-stream failure into a final event.
 
     Once the first byte is out the status code is spent, so a connection that breaks here cannot
@@ -552,8 +553,9 @@ async def stream_run(run: AgentRun, conversation_id: UUID) -> AsyncIterator[byte
     replicates what it produced as usual. Ending a turn early is :func:`stop_run`.
     """
     try:
-        async for chunk in run.aiter_bytes():
-            yield chunk
+        async with aclosing(run.aiter_bytes()) as chunks:
+            async for chunk in chunks:
+                yield chunk
     except Exception as exc:
         logger.exception("The event stream of conversation %s broke mid-run", conversation_id)
         yield _sse_frame(
@@ -565,10 +567,13 @@ async def stream_run(run: AgentRun, conversation_id: UUID) -> AsyncIterator[byte
             }
         )
     finally:
-        # 一轮开始时 ensure 已经把存活期续成空闲超时。这里再续一次，从流结束起再算同一个秒数。
-        # 流断了、客户端走了也照样续；但那时这一轮可能还在跑，它真正结束时由状态回写那边再续一次，
-        # 见 internal_api.append_ui_events。进行中不再续，一轮按不超过空闲超时来对待。
-        await extend_lifetime_quietly(get_agent_runtime_provider(), conversation_id)
+        try:
+            await run.aclose()
+        finally:
+            # 一轮开始时 ensure 已经把存活期续成空闲超时。这里再续一次，从流结束起再算同一个秒数。
+            # 流断了、客户端走了也照样续；但那时这一轮可能还在跑，它真正结束时由状态回写那边再续一次，
+            # 见 internal_api.append_ui_events。进行中不再续，一轮按不超过空闲超时来对待。
+            await extend_lifetime_quietly(get_agent_runtime_provider(), conversation_id)
 
 
 def _sse_frame(event: dict[str, Any]) -> bytes:

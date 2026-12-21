@@ -29,7 +29,7 @@ from app_spark_api.agent.conversations import services
 from app_spark_api.agent.runtime import AgentRuntimeHandle, RuntimeHealth
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator
 
     import pytest
 
@@ -105,13 +105,22 @@ class FakeRun:
         self.error = error
         # How long the Agent stays silent before each chunk, like a long tool call.
         self.pause = pause
+        self.closed = False
+        self.close_count = 0
 
-    async def aiter_bytes(self) -> AsyncIterator[bytes]:
-        for chunk in self.chunks:
-            await asyncio.sleep(self.pause)
-            yield chunk
-        if self.error is not None:
-            raise self.error
+    async def aiter_bytes(self) -> AsyncGenerator[bytes]:
+        try:
+            for chunk in self.chunks:
+                await asyncio.sleep(self.pause)
+                yield chunk
+            if self.error is not None:
+                raise self.error
+        finally:
+            await self.aclose()
+
+    async def aclose(self) -> None:
+        self.closed = True
+        self.close_count += 1
 
 
 def install_fake_provider(monkeypatch: pytest.MonkeyPatch) -> FakeProvider:

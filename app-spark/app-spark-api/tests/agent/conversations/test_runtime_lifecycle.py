@@ -20,6 +20,8 @@ Only turns count as activity, so the end of every turn renews the Runtime; looki
 conversation must neither renew nor rebuild one, and has to say truthfully when there is none.
 """
 
+from contextlib import aclosing
+
 import attrs
 import pytest
 from django.utils import timezone
@@ -29,6 +31,7 @@ from app_spark_api.agent.conversations.exceptions import RunNotFoundError, RunNo
 from app_spark_api.agent.conversations.models import Conversation, ConversationUiEvent, ConversationUserMessage
 from app_spark_api.agent.runtime import AgentUnavailableError, AskUserOption, AskUserQuestion, PendingQuestion
 from app_spark_api.core.projects.models import Project
+from app_spark_api.utils.http import ClosingStreamingHttpResponse
 from tests.agent.conversations.support import HEALTH, FakeClient, FakeProvider, FakeRun, install_fake_provider
 
 pytestmark = pytest.mark.django_db
@@ -295,3 +298,31 @@ async def test_a_failed_renewal_does_not_break_the_finished_turn(provider, conve
 
     assert chunks == [b"data: {}\n\n"]
     assert any("Could not extend" in r.message for r in caplog.records if r.levelname == "WARNING")
+
+
+async def test_stream_run_closes_underlying_run_when_closed_mid_stream(provider, conversation):
+    run = FakeRun([b"data: 1\n\n", b"data: 2\n\n"])
+    stream = services.stream_run(run, conversation.id)  # type: ignore[arg-type]
+
+    assert await anext(stream) == b"data: 1\n\n"
+    await stream.aclose()
+
+    assert run.closed is True
+    assert run.close_count >= 1
+    assert provider.extended == [str(conversation.id)]
+
+
+async def test_closing_streaming_response_closes_inner_stream_on_mid_stream_disconnect(provider, conversation):
+    """客户端在 chunk 之间断连时，ASGIHandler 经 aclosing(aiter(response)) 立即关闭内层 stream_run。"""
+    run = FakeRun([b"data: 1\n\n", b"data: 2\n\n"])
+    response = ClosingStreamingHttpResponse(
+        services.stream_run(run, conversation.id),  # type: ignore[arg-type]
+        content_type="text/event-stream",
+    )
+
+    async with aclosing(aiter(response)) as content:
+        assert await anext(content) == b"data: 1\n\n"
+
+    assert run.closed is True
+    assert run.close_count >= 1
+    assert provider.extended == [str(conversation.id)]

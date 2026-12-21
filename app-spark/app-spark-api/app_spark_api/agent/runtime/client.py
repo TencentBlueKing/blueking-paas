@@ -55,7 +55,7 @@ PREVIEW_NO_PROJECT_CODE = "no_project"
 PREVIEW_PORT_TAKEN_CODE = "port_taken"
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Sequence
+    from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 
     from app_spark_api.agent.runtime.entities import AgentRuntimeHandle, AskUserResponseInput, AttachmentInput
 
@@ -89,7 +89,7 @@ class AgentRun:
         self._client = client
         self._response = response
 
-    async def aiter_bytes(self) -> AsyncIterator[bytes]:
+    async def aiter_bytes(self) -> AsyncGenerator[bytes]:
         """Yield the SSE stream exactly as the Runtime wrote it.
 
         Forwarded raw rather than parsed and re-encoded: the events are AG-UI's, addressed to
@@ -104,8 +104,10 @@ class AgentRun:
 
     async def aclose(self) -> None:
         """Release the connection. Safe to call more than once."""
-        await self._response.aclose()
-        await self._client.aclose()
+        try:
+            await self._response.aclose()
+        finally:
+            await self._client.aclose()
 
 
 class AgentRuntimeClient:

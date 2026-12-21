@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 
 import attrs
 from asgiref.sync import sync_to_async
-from django.db.models import Prefetch
+from django.db.models import Max, Min, Prefetch, Q
 
 from app_spark_api.agent.conversations import state
 from app_spark_api.agent.conversations.attachments import build_attachment_response
@@ -119,6 +119,7 @@ def read_page(
     *,
     before_seq: int | None = None,
     runs: int = DEFAULT_PAGE_RUNS,
+    exclude_run_id: str | None = None,
 ) -> HistoryPage:
     """读一页展示历史，从最新的一页开始往更早的方向翻。
 
@@ -136,10 +137,27 @@ def read_page(
     :param conversation: 已通过调用方权限检查的会话。
     :param before_seq: 只要位置比它更早的记录，也就是上一页的起始 seq；``None`` 表示读最新一页。
     :param runs: 本页覆盖几轮对话。撞上 :data:`MAX_PAGE_EVENTS` 时会不足这个数。
-    :return: 本页记录、取更早一页的游标，以及事件频道当前的游标。
+    :param exclude_run_id: 排除指定 run（通常为客户端正在实时附着的最新一轮）的 ``ui_event``，
+        保留该轮自身的用户输入；若该 run 已有事件入库，则从其首条事件之前切页，且 ``last_seq``
+        返回该 run 开始前的事件游标，避免长运行切页导致分页游标与实时回放范围错位。
+    :return: 本页记录、取更早一页的游标，以及事件频道当前的游标（指定 ``exclude_run_id`` 时为该
+        run 开始前的游标）。
     """
     events: QuerySet[ConversationUiEvent] = ConversationUiEvent.objects.filter(conversation=conversation)
     messages: QuerySet[ConversationUserMessage] = ConversationUserMessage.objects.filter(conversation=conversation)
+
+    if exclude_run_id:
+        excluded_start_seq = events.filter(run_id=exclude_run_id).aggregate(first_seq=Min("seq"))["first_seq"]
+        if excluded_start_seq is not None:
+            events = events.filter(seq__lt=excluded_start_seq)
+            # 保留 excluded run 自身的用户输入（位于其首条事件之前），同时排除其之后可能存在的输入。
+            messages = messages.filter(Q(after_seq__lt=excluded_start_seq) | Q(run_id=exclude_run_id))
+            channel_last_seq = events.aggregate(last_seq=Max("seq"))["last_seq"] or 0
+        else:
+            channel_last_seq = state.last_seq(conversation.id, state.UI_EVENT_CHANNEL)
+    else:
+        channel_last_seq = state.last_seq(conversation.id, state.UI_EVENT_CHANNEL)
+
     if before_seq is not None:
         events = events.filter(seq__lt=before_seq)
         # 挂在 `before_seq - 1` 上的那些输入是上一页最早那一轮的开头，已经随上一页发出去了。
@@ -159,7 +177,7 @@ def read_page(
     return HistoryPage(
         records=_merge(page_events, page_messages, project_id=conversation.project_id, number=conversation.number),
         next_cursor=encode_cursor(start_seq) if _has_older(events, messages, start_seq) else None,
-        last_seq=state.last_seq(conversation.id, state.UI_EVENT_CHANNEL),
+        last_seq=channel_last_seq,
     )
 
 

@@ -42,7 +42,7 @@ _DIVERGED_MARKERS = (
 )
 
 _TAG_TIME_FORMAT = "v%Y%m%d-%H%M%S"
-_CHECKPOINT_TAG = re.compile(r"^v\d{8}-\d{6}-\d{3}$")
+CHECKPOINT_TAG_REGEX = re.compile(r"^v\d{8}-\d{6}-\d{3}$")
 
 
 def make_checkpoint_tag() -> str:
@@ -291,18 +291,30 @@ class GitWorkspace:
         # 回执丢失或进程重启后，远端可能已经钉住这次提交。
         existing = self._existing_checkpoint_tag(commit)
         if existing is not None:
-            if not self._push_checkpoint_tag(commit, existing):
-                raise GitCommandError(f"checkpoint tag {existing} is already in use")
+            conflict = self._push_checkpoint_tag(commit, existing)
+            if conflict is not None:
+                raise GitCommandError(f"checkpoint tag {existing} is already in use: {conflict}")
 
             return existing
 
         # 毫秒冲突极少见，同一轮最多再取一次当前时间。
-        for _ in range(2):
+        last_conflict = ""
+        for attempt in range(1, 3):
             tag = make_checkpoint_tag()
-            if self._push_checkpoint_tag(commit, tag):
+            conflict = self._push_checkpoint_tag(commit, tag)
+            if conflict is None:
                 return tag
 
-        raise GitCommandError(f"checkpoint tag for {commit} is already in use")
+            last_conflict = conflict
+            logger.warning(
+                "checkpoint tag %s for %s failed on attempt %d: %s",
+                tag,
+                commit,
+                attempt,
+                conflict,
+            )
+
+        raise GitCommandError(f"checkpoint tag for {commit} is already in use: {last_conflict}")
 
     def _existing_checkpoint_tag(self, commit: str) -> str | None:
         """返回远端已经钉住该提交的检查点标签；没有则 None。"""
@@ -312,7 +324,7 @@ class GitWorkspace:
         for line in listed.splitlines():
             sha, ref = line.split("\t", 1)
             name = ref.removeprefix("refs/tags/")
-            if sha == commit and _CHECKPOINT_TAG.fullmatch(name):
+            if sha == commit and CHECKPOINT_TAG_REGEX.fullmatch(name):
                 names.append(name)
 
         if not names:
@@ -320,15 +332,15 @@ class GitWorkspace:
 
         return min(names)
 
-    def _push_checkpoint_tag(self, commit: str, tag: str) -> bool:
-        """推送检查点标签。本地或远端同名标签指向其他提交时返回 False。"""
+    def _push_checkpoint_tag(self, commit: str, tag: str) -> str | None:
+        """推送检查点标签。成功返回 None，名字被占用时返回冲突原因。"""
 
         ref = f"refs/tags/{tag}"
         local = self.runner.run("rev-parse", "--verify", "--quiet", ref, check=False)
 
         # 本地已有同名标签且指向别处时，不覆盖用户标签，也不把分歧留给后续 fetch。
         if local.ok and local.stdout.strip() != commit:
-            return False
+            return f"local tag already points at {local.stdout.strip()}"
 
         # 直接按提交 SHA 推送，不会覆盖远端已有标签。
         try:
@@ -342,13 +354,13 @@ class GitWorkspace:
                 raise
 
             if remote != commit:
-                return False
+                return f"remote tag already points at {remote}"
 
         # 远端确认后只补建本地缺少的标签，不能移动已有标签。
         if not local.ok:
             self.runner.run("update-ref", ref, commit, "")
 
-        return True
+        return None
 
     def _remote_tag_commit(self, tag: str) -> str | None:
         """返回远端该标签指向的提交；远端没有这个标签时返回 None。"""

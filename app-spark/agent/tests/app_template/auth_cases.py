@@ -52,6 +52,21 @@ class PreviewModeTests(unittest.TestCase):
         assert resp.status_code == HTTPStatus.OK
         assert resp.json() == {"username": "dev_user", "display_name": "dev_user", "tenant_id": "default"}
 
+    def test_prefers_bk_uid_cookie_in_preview_mode(self) -> None:
+        client = Client()
+        client.cookies["bk_uid"] = "alice"
+        resp = client.get("/whoami")
+        assert resp.status_code == HTTPStatus.OK
+        assert resp.json() == {"username": "alice", "display_name": "alice", "tenant_id": "default"}
+
+    def test_falls_back_to_static_user_when_bk_uid_invalid(self) -> None:
+        for bad_uid in ("", "   ", "bad user", "<script>", "a" * 151):
+            client = Client()
+            client.cookies["bk_uid"] = bad_uid
+            resp = client.get("/whoami")
+            assert resp.status_code == HTTPStatus.OK
+            assert resp.json() == {"username": "dev_user", "display_name": "dev_user", "tenant_id": "default"}
+
 
 class PaasModeTests(unittest.TestCase):
     def test_auth_backbone(self) -> None:

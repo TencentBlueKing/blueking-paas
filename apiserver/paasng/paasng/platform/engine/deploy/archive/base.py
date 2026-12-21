@@ -29,6 +29,7 @@ from paasng.platform.engine.constants import JobStatus, OperationTypes, ReleaseS
 from paasng.platform.engine.exceptions import OfflineOperationExistError
 from paasng.platform.engine.models import Deployment, OfflineOperation
 from paasng.platform.engine.models.operations import ModuleEnvironmentOperations
+from paasng.platform.engine.signals import pre_appenv_offline
 from paasng.platform.engine.utils.query import DeploymentGetter, OfflineOperationGetter
 
 if TYPE_CHECKING:
@@ -85,6 +86,8 @@ class BaseArchiveManager:
             object_uid=offline_operation.pk,
             tenant_id=self.env.tenant_id,
         )
+        # 通知其他模块 (如插件网关) 在环境开始下架时执行联动操作, 联动失败不影响下架任务
+        pre_appenv_offline.send(self.env, env=self.env)
         self.perform_implement(offline_operation, result_handler=ArchiveResultHandler)
         return offline_operation
 

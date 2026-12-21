@@ -86,7 +86,7 @@ class BaseArchiveManager:
             object_uid=offline_operation.pk,
             tenant_id=self.env.tenant_id,
         )
-        # 通知其他模块 (如插件网关) 在环境开始下架时执行联动操作, 联动失败不影响下架任务
+        # 通知插件网关等模块环境即将下架
         pre_appenv_offline.send(self.env, env=self.env)
         self.perform_implement(offline_operation, result_handler=ArchiveResultHandler)
         return offline_operation

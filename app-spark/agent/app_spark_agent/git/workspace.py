@@ -3,17 +3,18 @@
 这里不依赖对话、运行状态或 HTTP，便于用真实的 Git 进程和远端仓库独立验证保存行为。
 
 工作分支推送成功后，才用检查点标签固定该提交。分支和标签都不强制推送：
-分支历史分叉时需要人工处理，标签已指向其他提交时则换一个名字。
+分支历史分叉时需要人工处理。检查点标签用本地时间加毫秒命名，名字被占用时再取一次当前时间。
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import Literal
 
 from app_spark_agent import settings
 from app_spark_agent.git.errors import (
@@ -41,13 +42,14 @@ _DIVERGED_MARKERS = (
 )
 
 _TAG_TIME_FORMAT = "v%Y%m%d-%H%M%S"
+_CHECKPOINT_TAG = re.compile(r"^v\d{8}-\d{6}-\d{3}$")
 
 
-class ReplacementTag(NamedTuple):
-    """换名后需要在重试时沿用的检查点标签。"""
+def make_checkpoint_tag() -> str:
+    """用当前本地时间生成检查点标签，精确到毫秒。"""
 
-    commit: str
-    name: str
+    now = datetime.now()
+    return f"{now.strftime(_TAG_TIME_FORMAT)}-{now.microsecond // 1000:03d}"
 
 
 @dataclass(frozen=True)
@@ -119,8 +121,6 @@ class GitWorkspace:
         self.path = path
         self.runner = runner
         self.policy = policy or WorkspacePolicy()
-        # 换名后若推送回执丢失，重试须沿用新标签，避免同一提交产生多个版本。
-        self._replacement_tag: ReplacementTag | None = None
 
     @classmethod
     def from_settings(cls, path: Path) -> GitWorkspace:
@@ -280,55 +280,86 @@ class GitWorkspace:
         return head
 
     def tag_checkpoint(self, commit: str) -> str:
-        """为已推送的提交打上检查点标签，返回远端确认的标签名。"""
+        """给已推送的提交打上检查点标签，返回远端确认的标签名。
+
+        标签用进程本地时间，精确到毫秒，形如 v20261125-123456-632。同一提交若远端已有这种
+        标签，重试时沿用，避免回执丢失后打出第二个版本号。名字被占用时再取一次当前时间。
+        """
 
         self._require_remote()
 
-        # 上次换名后可能只是没收到回执，同一提交重试时先用原来选定的标签。
-        if self._replacement_tag is not None and self._replacement_tag.commit == commit:
-            tag = self._replacement_tag.name
-        else:
-            # 推送可能延迟，首次命名用 Git 提交时间。进程时区由镜像固定为北京时间。
-            timestamp = self.runner.run("log", "-1", "--format=%ct", commit, "--").stdout
-            tag = datetime.fromtimestamp(int(timestamp)).strftime(_TAG_TIME_FORMAT)
+        # 回执丢失或进程重启后，远端可能已经钉住这次提交。
+        existing = self._existing_checkpoint_tag(commit)
+        if existing is not None:
+            if not self._push_checkpoint_tag(commit, existing):
+                raise GitCommandError(f"checkpoint tag {existing} is already in use")
 
-        # 只有远端同名标签指向其他提交时，才用当前时间换名。
-        if not self._push_checkpoint_tag(commit, tag):
-            replacement = datetime.now().strftime(_TAG_TIME_FORMAT)
-            self._replacement_tag = ReplacementTag(commit=commit, name=replacement)
+            return existing
 
-            # 还在同一秒或新标签也被占用时，交给保存任务释放 Git 锁后再重试。
-            if replacement == tag or not self._push_checkpoint_tag(commit, replacement):
-                raise GitCommandError(f"checkpoint tag {replacement} is already in use")
+        # 毫秒冲突极少见，同一轮最多再取一次当前时间。
+        for _ in range(2):
+            tag = make_checkpoint_tag()
+            if self._push_checkpoint_tag(commit, tag):
+                return tag
 
-            tag = replacement
+        raise GitCommandError(f"checkpoint tag for {commit} is already in use")
 
-        return tag
+    def _existing_checkpoint_tag(self, commit: str) -> str | None:
+        """返回远端已经钉住该提交的检查点标签；没有则 None。"""
+
+        listed = self.runner.run("ls-remote", "--tags", "--refs", "origin").stdout
+        names = []
+        for line in listed.splitlines():
+            sha, ref = line.split("\t", 1)
+            name = ref.removeprefix("refs/tags/")
+            if sha == commit and _CHECKPOINT_TAG.fullmatch(name):
+                names.append(name)
+
+        if not names:
+            return None
+
+        return min(names)
 
     def _push_checkpoint_tag(self, commit: str, tag: str) -> bool:
-        """推送检查点标签，仅在远端同名标签指向其他提交时返回 False。"""
+        """推送检查点标签。本地或远端同名标签指向其他提交时返回 False。"""
 
         ref = f"refs/tags/{tag}"
+        local = self.runner.run("rev-parse", "--verify", "--quiet", ref, check=False)
 
-        # 直接按提交 SHA 推送，正常路径无需预查远端，也不会覆盖已有标签。
+        # 本地已有同名标签且指向别处时，不覆盖用户标签，也不把分歧留给后续 fetch。
+        if local.ok and local.stdout.strip() != commit:
+            return False
+
+        # 直接按提交 SHA 推送，不会覆盖远端已有标签。
         try:
             self.runner.run("push", "--no-verify", "origin", f"{commit}:{ref}")
         except GitAuthError:
             raise
         except GitCommandError:
             # 连接断开前远端可能已接受推送。查不到标签就保留原错误，不能把网络故障当成重名。
-            remote = self.runner.run("ls-remote", "--refs", "origin", ref).stdout
-            if not remote:
+            remote = self._remote_tag_commit(tag)
+            if remote is None:
                 raise
 
-            if remote.split()[0] != commit:
+            if remote != commit:
                 return False
 
         # 远端确认后只补建本地缺少的标签，不能移动已有标签。
-        if not self.runner.run("rev-parse", "--verify", "--quiet", ref, check=False).ok:
+        if not local.ok:
             self.runner.run("update-ref", ref, commit, "")
 
         return True
+
+    def _remote_tag_commit(self, tag: str) -> str | None:
+        """返回远端该标签指向的提交；远端没有这个标签时返回 None。"""
+
+        listed = self.runner.run("ls-remote", "--refs", "origin", f"refs/tags/{tag}").stdout
+        for line in listed.splitlines():
+            sha, ref = line.split("\t", 1)
+            if ref == f"refs/tags/{tag}":
+                return sha
+
+        return None
 
     def is_ancestor(self, commit: str, descendant: str) -> bool:
         """Whether ``commit`` is reachable from ``descendant``.

@@ -543,7 +543,7 @@ async def test_a_destroyed_workspace_comes_back_from_its_checkpoint(
 
     # 真实 Runtime 上报的 tag 就是可发布版本号。
     assert checkpoint.completed
-    assert len(checkpoint.tag) == len("v20261125-123456")
+    assert len(checkpoint.tag) == len("v20261125-123456-632")
     assert checkpoint.tag.startswith("v")
 
     workspace = workspace_root / PROJECT_ID

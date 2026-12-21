@@ -9,11 +9,10 @@ only meaningful against the errors git actually emits.
 from __future__ import annotations
 
 import asyncio
+import re
 import threading
 from collections.abc import Callable
-from datetime import datetime
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
@@ -172,10 +171,8 @@ class TestCommitTurn:
         assert saver.status.outstanding
 
     async def test_an_interrupted_turn_is_reported_as_interrupted(
-        self, saver: WorkspaceSaver, workspace_dir: Path, bare_remote: Path, monkeypatch: pytest.MonkeyPatch
+        self, saver: WorkspaceSaver, workspace_dir: Path, bare_remote: Path
     ) -> None:
-        committed = datetime.fromisoformat("2025-12-31T16:01:02+00:00")
-        monkeypatch.setenv("GIT_COMMITTER_DATE", committed.isoformat())
         reported: list[Checkpoint] = []
         saver.bind_reporter(_collect(reported))
         await saver.start()
@@ -193,7 +190,7 @@ class TestCommitTurn:
         assert len(reported) == 1
         assert reported[0].commit == sha
         assert reported[0].completed is False
-        assert reported[0].tag == f"v{committed.astimezone():%Y%m%d-%H%M%S}"
+        assert re.fullmatch(r"v\d{8}-\d{6}-\d{3}", reported[0].tag)
         pinned = plain_git("rev-parse", f"refs/tags/{reported[0].tag}", cwd=bare_remote)
         assert pinned.strip() == sha
         await saver.aclose()
@@ -375,42 +372,30 @@ class TestPolicyReporting:
 class TestCheckpointReporting:
     """What a saved turn tells the control plane, and when it is allowed to call itself saved."""
 
-    async def test_only_a_tag_collision_uses_the_current_time(
-        self,
-        saver: WorkspaceSaver,
-        workspace: GitWorkspace,
-        bare_remote: Path,
-        monkeypatch: pytest.MonkeyPatch,
+    async def test_each_turn_gets_a_millisecond_timestamp_tag(
+        self, saver: WorkspaceSaver, workspace: GitWorkspace, bare_remote: Path
     ) -> None:
-        # 让 Git 提交时间和模拟的首次重试时间落在同一秒，不依赖测试机的时区。
-        monkeypatch.setenv("GIT_COMMITTER_DATE", datetime(2026, 1, 1, 0, 1, 2).astimezone().isoformat())
         workspace.ensure_ready()
         reported: list[Checkpoint] = []
         saver.bind_reporter(_collect(reported))
         (workspace.path / "app.py").write_text("first\n")
         first = await commit_turn(saver, run_id="run-1")
         assert await saver.push_now()
-        base = "v20260101-000102"
-        assert reported[0].tag == base
-
-        # 首次重试仍在同一秒。下次重试要用当时的时间，不能追加后缀或把提交时间加一秒。
         (workspace.path / "app.py").write_text("second\n")
         second = await commit_turn(saver, run_id="run-2", context_version=2)
         assert second is not None
-        with patch("app_spark_agent.git.workspace.datetime", wraps=datetime) as clock:
-            clock.now.side_effect = [datetime(2026, 1, 1, 0, 1, 2), datetime(2026, 1, 1, 0, 1, 9)]
-            assert not await saver.push_now()
-            assert saver.status.retriable
-            assert await saver.push_now()
+        assert await saver.push_now()
 
-        replacement = "v20260101-000109"
-        assert (reported[1].commit, reported[1].tag, reported[1].context_version) == (second, replacement, 2)
-        assert workspace.tag_checkpoint(second) == replacement
-        assert plain_git("rev-parse", f"refs/tags/{base}", cwd=bare_remote).strip() == first
-        assert plain_git("tag", "--points-at", second, cwd=bare_remote).split() == [replacement]
+        assert [point.commit for point in reported] == [first, second]
+        assert reported[0].tag != reported[1].tag
+        for point in reported:
+            assert re.fullmatch(r"v\d{8}-\d{6}-\d{3}", point.tag)
+            assert plain_git("rev-parse", f"refs/tags/{point.tag}", cwd=bare_remote).strip() == point.commit
+
+        assert workspace.tag_checkpoint(second) == reported[1].tag
         assert plain_git("rev-list", "--count", "HEAD", cwd=bare_remote).strip() == "2"
 
-    def test_transport_errors_never_allocate_a_new_timestamp(
+    def test_a_lost_acknowledgement_reuses_the_remote_tag(
         self, workspace: GitWorkspace, bare_remote: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         workspace.ensure_ready()
@@ -425,7 +410,7 @@ class TestCheckpointReporting:
                 return run(*args, **kwargs)
 
             attempts.append(args[-1].split(":refs/tags/")[1])
-            # 首次推送没有到达远端，网络故障不能触发换名。
+            # 首次推送没有到达远端，网络故障应原样失败，留给下次重试。
             if len(attempts) == 1:
                 raise GitCommandError("push failed")
 
@@ -438,7 +423,8 @@ class TestCheckpointReporting:
             workspace.tag_checkpoint(commit)
 
         tag = workspace.tag_checkpoint(commit)
-        assert attempts == [tag, tag]
+        assert attempts[-1] == tag
+        assert workspace.tag_checkpoint(commit) == tag
         assert plain_git("tag", "--points-at", commit, cwd=bare_remote).split() == [tag]
 
     async def test_a_turn_is_not_saved_until_its_checkpoint_has_been_taken(

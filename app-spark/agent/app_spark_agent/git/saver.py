@@ -521,7 +521,7 @@ class WorkspaceSaver:
             try:
                 pushed = await asyncio.to_thread(self.workspace.push)
 
-                # 标签重名时会换名，上报检查点必须用远端最终确认的名字。
+                # 上报检查点必须用远端最终确认的名字。
                 tag = await asyncio.to_thread(self.workspace.tag_checkpoint, pushed) if turn is not None else ""
             except _NEEDS_ATTENTION as exc:
                 self._fail(str(exc), retriable=False)

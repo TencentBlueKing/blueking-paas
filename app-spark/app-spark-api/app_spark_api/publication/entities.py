@@ -35,7 +35,7 @@ class PublishRequest(Schema):
         min_length=1,
         max_length=64,
         description=(
-            "本项目可发布版本的真实 Git tag，如 v20261125-123456。旧版本沿用原 tag。"
+            "本项目可发布版本的真实 Git tag，如 v20261125-123456-632。旧版本沿用原 tag。"
             "不传时发布最新可用版本（见 latest_version_id）。"
         ),
     )

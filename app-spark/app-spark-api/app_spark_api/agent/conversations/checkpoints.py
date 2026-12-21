@@ -21,8 +21,8 @@ Runtime 把 commit 和钉住它的 tag 都推到远端之后才上报，所以�
 
 检查点和会话上下文是脱钩的。工作区属于 Project，会被多个会话接着开发，远端分支又只能快进，
 所以冷启动时工作区最终落在远端分支的最新提交上。没改文件的轮次不产生检查点，
-context_version 只记录这次提交在会话中的位置。完整结束的检查点另存为项目版本，
-这样回收恢复记录时不会丢失可发布历史。
+context_version 只记录这次提交在会话中的位置。可发布版本就是仍保留的完整检查点，
+回收后不能再发布，远端 tag 仍保留。
 """
 
 from __future__ import annotations
@@ -103,6 +103,8 @@ def record(
                 "state_epoch": state_epoch,
             },
         )
+        # 归档和登记没有先后保证。登记后立刻裁到保留数，避免先归档再登记时多留一条。
+        _reclaim_checkpoints(conversation_id)
 
 
 def latest(conversation_id: Any) -> ConversationCheckpoint | None:

@@ -41,10 +41,11 @@ from app_spark_api.agent.conversations.lifecycle.utils import (
     resume_if_cold,
 )
 from app_spark_api.agent.conversations.models import ConversationUserMessage
-from app_spark_api.agent.conversations.services import open_client
+from app_spark_api.agent.conversations.services import is_initial_run_pending, open_client
 from app_spark_api.agent.model_catalog.services import list_models, resolve_run_model_id
-from app_spark_api.agent.runtime import AgentWorkspaceSavePendingError
+from app_spark_api.agent.runtime import AgentWorkspaceSavePendingError, PreviewStartOutcome
 from app_spark_api.agent.runtime.entities import AttachmentInput
+from app_spark_api.agent.runtime.exceptions import AgentRunStartTimeout
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -56,7 +57,7 @@ if TYPE_CHECKING:
         AgentRun,
         AgentRuntimeClient,
         AskUserResponseInput,
-        PreviewStartOutcome,
+        ModelAccessResolver,
         RuntimeHealth,
     )
     from app_spark_api.infras.bk_access_token import UserCredential
@@ -121,18 +122,7 @@ async def start_run(
     forwarded_model_id = await resolve_run_model_id(model_id, credential, catalog=catalog)
     image_input = _check_image_input(catalog, model_id, sends_images=sends_images, may_send_images=may_send_images)
 
-    client, health = await _open_resumed_client(conversation, credential)
-    logger.info(
-        "Conversation %s runtime health at %s: model_ready=%s model=%s context_version=%s "
-        "dev_server_status=%s running=%s",
-        conversation.id,
-        client.handle.base_url,
-        health.model_ready,
-        health.model,
-        health.context_version,
-        health.dev_server_status,
-        health.running,
-    )
+    client, health = await open_resumed_client(conversation, credential)
 
     run_id = str(uuid4())
     if ask_user_responses:
@@ -146,7 +136,7 @@ async def start_run(
             ask_user_responses=ask_user_responses,
         )
 
-    return await _start_user_message_run(
+    return await submit_user_turn(
         conversation,
         client,
         content=content,
@@ -198,30 +188,43 @@ async def _start_ask_user_run(
     return run
 
 
-async def _start_user_message_run(
+async def submit_user_turn(
     conversation: Conversation,
     client: AgentRuntimeClient,
     *,
     content: str,
     context_version: int,
-    run_id: str,
-    model_id: str | None,
-    attachment_ids: Sequence[UUID],
-    run_attachments: Sequence[ConversationAttachment],
-    image_input: bool,
+    run_id: str | None = None,
+    model_id: str | None = None,
+    attachment_ids: Sequence[UUID] = (),
+    run_attachments: Sequence[ConversationAttachment] = (),
+    image_input: bool = True,
 ) -> AgentRun:
-    """Record a user message row and submit a normal turn to the Runtime."""
+    """Persist a user message row and submit the turn to an already-resumed Runtime.
+
+    :param conversation: Conversation the turn belongs to.
+    :param client: Resumed Runtime client obtained from :func:`open_resumed_client`.
+    :param content: User prompt text; may be empty when carrying attachments.
+    :param context_version: Context version reported by the Runtime's ``/health``.
+    :param run_id: Caller-chosen run ID, or ``None`` to generate a fresh UUID.
+    :param model_id: Model ID to forward to the Runtime, or ``None`` for its default.
+    :param attachment_ids: Attachment IDs to bind to the user message row.
+    :param run_attachments: Resolved attachment rows corresponding to ``attachment_ids``.
+    :param image_input: Whether the chosen model may receive historical or attached images.
+    :return: The accepted run whose event stream is open.
+    """
+    effective_run_id = run_id or str(uuid4())
     # run_id 在请求 Runtime 之前就随消息落库。Runtime 一接受，/health 就会报出这个 run_id，前端随即可以
     # 拿它来停；要是等 Runtime 应答后再补写，这中间 stop_run 的归属校验会把一个真实的 run 当成不存在。
     # 落库在前，也就不会因为浏览器断开或任务取消而丢掉用户输入与 run 的关联。
     message = await sync_to_async(ConversationUserMessage.objects.create_for_conversation)(
-        conversation, content=content, run_id=run_id, attachment_ids=attachment_ids
+        conversation, content=content, run_id=effective_run_id, attachment_ids=attachment_ids
     )
     try:
         run = await client.start_run(
             content=content,
             context_version=context_version,
-            run_id=run_id,
+            run_id=effective_run_id,
             model_id=model_id,
             # 只传引用不传字节，Agent 在这一轮开始前自己把文件下载进工作区。
             attachments=[
@@ -243,6 +246,9 @@ async def _start_user_message_run(
             exc,
         )
         await message.adelete()
+        raise
+    except AgentRunStartTimeout:
+        # 未收到响应头不能证明 Runtime 拒绝了请求。保留输入与 run_id，供回写、查询及首轮超时对账。
         raise
     except BaseException:
         # Runtime 拒绝的请求不应留在历史里；输入必须先于调用创建，才不会把本轮新事件算入游标。
@@ -292,7 +298,12 @@ async def start_preview(
     if not conversation.is_live:
         raise ConversationClosedError(CLOSED_MESSAGE.format(id=conversation.id))
 
-    client, _health = await _open_resumed_client(conversation, credential)
+    # 首轮对话还在后台启动中时，工作区里不可能有可预览的项目；直接返回 no_project，避免与后台
+    # 任务并发抢占沙箱占位（AGENT_WORKSPACE_BUSY）。
+    if await is_initial_run_pending(conversation):
+        return PreviewStartOutcome.NO_PROJECT
+
+    client, _health = await open_resumed_client(conversation, credential)
 
     outcome = await client.start_preview()
     logger.info("Conversation %s asked its Agent Runtime to start the preview: %s", conversation.id, outcome)
@@ -330,14 +341,20 @@ def _check_image_input(
     return supports_vision
 
 
-async def _open_resumed_client(
-    conversation: Conversation, credential: UserCredential | None
+async def open_resumed_client(
+    conversation: Conversation,
+    credential: UserCredential | None,
+    *,
+    model_access: ModelAccessResolver | None = None,
 ) -> tuple[AgentRuntimeClient, RuntimeHealth]:
-    """Bring the conversation's Runtime up and resume it if cold, for :func:`start_run` and :func:`start_preview`.
+    """Bring the conversation's Runtime up and resume it if cold.
 
+    :param conversation: Conversation whose Runtime should be opened and resumed.
+    :param credential: Caller's BlueKing login, or ``None`` when ``model_access`` is pre-built.
+    :param model_access: Optional pre-built model access resolver for background workers.
     :return: The client, and the health to work against once any resume is done.
     """
-    client = await open_client(conversation, credential=credential)
+    client = await open_client(conversation, credential=credential, model_access=model_access)
 
     # 先回库确认会话还活着，再读 client。open_client 要花好几秒，这中间会话可能已被关掉；
     # 确认没过会收掉刚拉起来的 Runtime 并返回 409。先碰 client.handle 会把这次拒绝变成 500。
@@ -349,4 +366,15 @@ async def _open_resumed_client(
         client.handle.base_url,
     )
     health = await resume_if_cold(conversation, client, await client.health())
+    logger.info(
+        "Conversation %s runtime health at %s: model_ready=%s model=%s context_version=%s "
+        "dev_server_status=%s running=%s",
+        conversation.id,
+        client.handle.base_url,
+        health.model_ready,
+        health.model,
+        health.context_version,
+        health.dev_server_status,
+        health.running,
+    )
     return client, health

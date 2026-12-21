@@ -341,6 +341,35 @@ def test_a_single_oversized_turn_is_cut_rather_than_sent_whole(conversation, mon
 # --- Excluding an actively attached live run -------------------------------------------------
 
 
+@pytest.mark.parametrize("exclude_run_id", [None, "live"])
+def test_replication_between_watermark_and_page_scan_waits_for_catch_up(conversation, monkeypatch, exclude_run_id):
+    add_turn(conversation, content="first", events=2)
+    ConversationUserMessage.objects.create_for_conversation(conversation, content="pending", run_id="live")
+    original = history._resolve_page_start
+
+    def replicate_then_scan(events, *, runs):
+        state.append_records(
+            conversation.id,
+            state.UI_EVENT_CHANNEL,
+            [{"seq": 3, "run_id": "live", "timestamp": TIMESTAMP, "event": {"type": "RUN_STARTED"}}],
+        )
+        return original(events, runs=runs)
+
+    monkeypatch.setattr(history, "_resolve_page_start", replicate_then_scan)
+    page = history.read_page(conversation, runs=1, exclude_run_id=exclude_run_id)
+
+    assert page.last_seq == 2
+    assert page.next_cursor is None
+    assert [identify(record) for record in page.records] == [
+        ("input", "first"),
+        ("event", 1),
+        ("event", 2),
+        ("input", "pending"),
+    ]
+    records, _ = state.read_ui_events(conversation.id, since=page.last_seq, limit=10)
+    assert [record["seq"] for record in records] == [3]
+
+
 def test_exclude_run_id_skips_oversized_active_run_and_aligns_cursor_and_last_seq(conversation, monkeypatch) -> None:
     """附着到已超单页上限的长运行时，排除该轮 ui_event 后首屏仍显示之前轮次与本轮输入，且翻页不重复。"""
     monkeypatch.setattr(history, "MAX_PAGE_EVENTS", 3)

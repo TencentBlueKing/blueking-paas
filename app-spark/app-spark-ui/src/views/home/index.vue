@@ -137,6 +137,7 @@ import DeleteProjectDialog from '@/components/project/DeleteProjectDialog.vue';
 import ProjectActionsMenu from '@/components/project/ProjectActionsMenu.vue';
 import RenameProjectDialog from '@/components/project/RenameProjectDialog.vue';
 import { createProjectFromPrompt, listProjects } from '@/http/api';
+import { ApiErrorCode, isApiError } from '@/http/error-codes';
 import type { ProjectResponse } from '@/http/types';
 import HomeLayout from '@/layouts/HomeLayout.vue';
 import { useModelCatalogStore } from '@/store/model-catalog';
@@ -198,16 +199,19 @@ const submitPrompt = async () => {
   createError.value = '';
   creating.value = true;
   try {
-    const created = await createProjectFromPrompt({ content });
-    projectStore.queueInitialMessage(
-      created.project.id,
-      created.conversation.number,
-      content,
-      modelCatalogStore.requestModelId,
+    const modelId = modelCatalogStore.requestModelId;
+    const created = await createProjectFromPrompt(
+      modelId ? { content, model_id: modelId } : { content },
     );
+    projectStore.markCreatedProject(created.project.id, created.conversation.number);
     await router.push({ name: 'project', params: { projectId: created.project.id } });
   } catch (error) {
-    createError.value = readableError(error, '创建失败，请稍后重试');
+    if (isApiError(error, ApiErrorCode.MODEL_NOT_AVAILABLE)) {
+      createError.value = '该模型已不可用，请重新选择后重试';
+      await modelCatalogStore.recoverFromUnavailableModel();
+    } else {
+      createError.value = readableError(error, '创建失败，请稍后重试');
+    }
     creating.value = false;
     await nextTick();
     inputRef.value?.focus();

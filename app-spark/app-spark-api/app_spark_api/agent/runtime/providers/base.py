@@ -40,6 +40,16 @@ class AgentRuntimeProvider(abc.ABC):
     speaks the same HTTP either way.
     """
 
+    @property
+    def supports_cross_process_runtimes(self) -> bool:
+        """Whether a Runtime started in another process (such as a Celery worker) is reachable here.
+
+        Providers that keep process handles only in local memory return ``False``, so background
+        startup must run inside the API process itself. Database-backed remote sandbox providers
+        override this to ``True``.
+        """
+        return False
+
     @abc.abstractmethod
     async def ensure(
         self,

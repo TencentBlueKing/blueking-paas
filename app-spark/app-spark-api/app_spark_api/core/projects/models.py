@@ -68,8 +68,8 @@ class Project(OwnerTimestampedModel):
     id = models.CharField(verbose_name="项目 ID", max_length=20, primary_key=True)
     # 展示用的名称，不要求唯一：两个项目可以取同一个名字，自动命名也不必为了避让而加后缀。
     name = models.CharField(verbose_name="项目名称", max_length=PROJECT_NAME_MAX_LENGTH)
-    # 从一句话创建时用户发的那句话，手动创建的项目为空。第一轮对话仍由客户端照常经 runs 接口发出，
-    # 这里只是留底：客户端没来得及发出去（比如页面刷新）时可以拿回来，之后的自动命名也要读它。
+    # 从一句话创建时用户发的那句话，手动创建的项目为空；自动命名会读它，第一轮对话则由
+    # ConversationInitialRun 驱动后台任务发出。
     initial_prompt = models.TextField(verbose_name="创建项目时的第一句话", blank=True, default="")
     creator = BkUserField()
     is_deleted = models.BooleanField("是否删除", default=False)

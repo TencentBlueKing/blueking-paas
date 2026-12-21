@@ -43,6 +43,7 @@ export interface ProjectResponse {
 
 export interface ProjectFromPromptRequest {
   content: string;
+  model_id?: string;
 }
 
 export interface ProjectFromPromptResponse {
@@ -201,6 +202,14 @@ export interface AskUserResponseInput {
   cancelled?: boolean;
 }
 
+export type InitialRunStatus = 'pending' | 'started' | 'failed';
+
+export interface InitialRunState {
+  status: InitialRunStatus;
+  prompt: string;
+  error_msg: string;
+}
+
 export interface RuntimeStateResponse {
   number: number;
   conversation_id: string;
@@ -229,6 +238,8 @@ export interface RuntimeStateResponse {
   run_id?: string | null;
   /** 上一轮通过 ask_user_question 暂停后挂起、等待用户回答的问题列表。 */
   pending_questions?: PendingQuestion[];
+  /** 从一句话创建项目时后台启动第一轮对话的状态；普通会话或已继续对话后为 null。 */
+  initial_run?: InitialRunState | null;
 }
 
 /**

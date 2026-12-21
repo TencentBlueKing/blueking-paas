@@ -32,9 +32,17 @@ from app_spark_api.addons.exceptions import AddonUnavailableError
 from app_spark_api.addons.models import ProjectAddon
 from app_spark_api.addons.services import aensure_addon
 from app_spark_api.agent.conversations.entities import MAX_RUN_CONTENT_LENGTH
-from app_spark_api.agent.conversations.models import Conversation, ConversationNumber, ConversationUserMessage
+from app_spark_api.agent.conversations.initial_run import tasks as initial_run_tasks
+from app_spark_api.agent.conversations.initial_run.constants import InitialRunStatus
+from app_spark_api.agent.conversations.models import (
+    Conversation,
+    ConversationInitialRun,
+    ConversationNumber,
+    ConversationUserMessage,
+)
 from app_spark_api.agent.runtime.exceptions import AgentResourceDeletionError
-from app_spark_api.core.projects import constants, services, tasks
+from app_spark_api.core.projects import constants, creation, services, tasks
+from app_spark_api.core.projects.creation import creators as project_creators
 from app_spark_api.core.projects.models import Project, ProjIntRenaming
 from app_spark_api.core.tenant.user import get_tenant
 from app_spark_api.publication.models import PublicationTask
@@ -265,8 +273,23 @@ async def test_a_name_longer_than_the_column_is_refused_rather_than_truncated(aa
 FROM_PROMPT_URL = f"{PROJECTS_URL}-/create-from-prompt/"
 
 
-async def create_from_prompt_via_api(client, content: str):
-    return await client.post(FROM_PROMPT_URL, data={"content": content}, content_type="application/json")
+@pytest.fixture(autouse=True)
+def stub_local_initial_run(monkeypatch):
+    """Prevent prompt-creation CRUD tests from spawning real local uvicorn agent processes."""
+    scheduled: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(
+        initial_run_tasks,
+        "schedule_local_initial_run",
+        lambda conversation_id, **kwargs: scheduled.append((conversation_id, kwargs)),
+    )
+    return scheduled
+
+
+async def create_from_prompt_via_api(client, content: str, *, model_id: str | None = None):
+    payload: dict[str, object] = {"content": content}
+    if model_id is not None:
+        payload["model_id"] = model_id
+    return await client.post(FROM_PROMPT_URL, data=payload, content_type="application/json")
 
 
 async def test_creating_from_a_prompt_tries_to_register_the_user(aapi_client, monkeypatch):
@@ -299,8 +322,13 @@ async def test_creating_from_a_prompt_names_the_project_after_its_generated_id(a
     assert (project.owner, project.creator, project.tenant_id) == (bk_user.pk, bk_user.pk, get_tenant(bk_user).id)
 
 
-async def test_creating_from_a_prompt_opens_the_first_conversation_without_sending_the_prompt(aapi_client):
-    """The prompt goes out through the runs endpoint afterwards, so nothing is in the history yet."""
+async def test_creating_from_a_prompt_opens_the_first_conversation_and_schedules_initial_run(
+    aapi_client, settings, stub_local_initial_run
+):
+    """Creating from a prompt persists a pending initial-run record and schedules background startup."""
+    settings.AGENT_RUNTIME_PROVIDER = "local_process"
+    settings.AGENT_MODEL_SOURCE = "direct"
+    settings.AGENT_DIRECT_MODEL_CONFIG = {"model": "fake:write-file"}
     body = (await create_from_prompt_via_api(aapi_client, "做一个番茄钟小工具")).json()
 
     assert body["conversation"]["number"] == 1
@@ -309,13 +337,114 @@ async def test_creating_from_a_prompt_opens_the_first_conversation_without_sendi
     assert str(conversation.id) == body["conversation"]["conversation_id"]
     assert not await ConversationUserMessage.objects.filter(conversation=conversation).aexists()
 
+    record = await ConversationInitialRun.objects.aget(conversation=conversation)
+    assert record.status == InitialRunStatus.PENDING
+    assert record.prompt == "做一个番茄钟小工具"
+    assert record.model_id is None
+    assert [conv_id for conv_id, _ in stub_local_initial_run] == [str(conversation.id)]
+
+
+async def test_concurrent_turn_is_rejected_while_initial_run_is_pending(aapi_client, settings, stub_local_initial_run):
+    """External POST /runs/ must get 409 AGENT_BUSY while background initial startup is pending."""
+    settings.AGENT_RUNTIME_PROVIDER = "local_process"
+    settings.AGENT_MODEL_SOURCE = "direct"
+    settings.AGENT_DIRECT_MODEL_CONFIG = {"model": "fake:write-file"}
+    body = (await create_from_prompt_via_api(aapi_client, "做一个番茄钟小工具")).json()
+    project_id = body["project"]["id"]
+    number = body["conversation"]["number"]
+
+    response = await aapi_client.post(
+        f"/api/projects/{project_id}/conversations/{number}/runs/",
+        data={"content": "second message"},
+        content_type="application/json",
+    )
+
+    assert response.status_code == HTTPStatus.CONFLICT
+    assert response.json()["code"] == "AGENT_BUSY"
+
+
+async def test_creating_from_a_prompt_rejects_an_unavailable_model_before_creating_the_project(aapi_client, settings):
+    settings.AGENT_MODEL_SOURCE = "direct"
+    settings.AGENT_DIRECT_MODEL_CONFIG = {"model": "fake:write-file"}
+
+    response = await create_from_prompt_via_api(aapi_client, "做一个番茄钟小工具", model_id="non-existent-model")
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert response.json()["code"] == "MODEL_NOT_AVAILABLE"
+    assert not await Project.default_objects.aexists()
+
+
+async def test_an_initial_run_scheduling_failure_does_not_fail_creating_the_project(
+    aapi_client, settings, monkeypatch
+):
+    """A background dispatch outage must leave the project intact and record the failure on initial_run."""
+    settings.AGENT_RUNTIME_PROVIDER = "local_process"
+    settings.AGENT_MODEL_SOURCE = "direct"
+    settings.AGENT_DIRECT_MODEL_CONFIG = {"model": "fake:write-file"}
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("broker down")
+
+    monkeypatch.setattr(initial_run_tasks, "schedule_local_initial_run", boom)
+
+    response = await create_from_prompt_via_api(aapi_client, "做一个番茄钟小工具")
+
+    assert response.status_code == HTTPStatus.CREATED
+    conversation = await Conversation.objects.aget(project_id=response.json()["project"]["id"])
+    record = await ConversationInitialRun.objects.aget(conversation=conversation)
+    assert record.status == InitialRunStatus.FAILED
+    assert record.error_msg != ""
+
+
+async def test_cancelling_create_from_prompt_still_finishes_provisioning_and_schedules_background_tasks(
+    aapi_client, settings, monkeypatch, stub_local_initial_run
+):
+    """Client disconnect mid-view must still finish repo provisioning and schedule both background tasks."""
+    settings.AGENT_RUNTIME_PROVIDER = "local_process"
+    settings.AGENT_MODEL_SOURCE = "direct"
+    settings.AGENT_DIRECT_MODEL_CONFIG = {"model": "fake:write-file"}
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    renaming_started: list[str] = []
+    original_provision = project_creators.aprovision_project_repository
+
+    async def slow_provision(project):
+        entered.set()
+        await release.wait()
+        return await original_provision(project)
+
+    async def record_renaming(project, *, credential):
+        renaming_started.append(project.pk)
+
+    monkeypatch.setattr(project_creators, "aprovision_project_repository", slow_provision)
+    monkeypatch.setattr(tasks, "start_int_renaming", record_renaming)
+
+    request_task = asyncio.create_task(create_from_prompt_via_api(aapi_client, "做一个番茄钟小工具"))
+    await entered.wait()
+    request_task.cancel()
+    # Give the cancellation a tick to hit @uninterruptible before releasing the inner step.
+    await asyncio.sleep(0)
+    release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await request_task
+
+    project = await Project.objects.aget()
+    conversation = await Conversation.objects.aget(project=project)
+    record = await ConversationInitialRun.objects.aget(conversation=conversation)
+    assert record.status == InitialRunStatus.PENDING
+    assert record.prompt == "做一个番茄钟小工具"
+    assert [conv_id for conv_id, _ in stub_local_initial_run] == [str(conversation.id)]
+    assert renaming_started == [project.pk]
+
 
 async def test_creating_from_a_prompt_retries_with_another_id_when_the_generated_one_is_taken(
     aapi_client, bk_user, monkeypatch
 ):
     await make_project(project_id="p-taken", name="Taken", owner=bk_user, tenant_id="some-other-tenant")
     generated = iter(["p-taken", "p-free"])
-    monkeypatch.setattr(services, "generate_project_id", lambda: next(generated))
+    monkeypatch.setattr(project_creators, "generate_project_id", lambda: next(generated))
 
     response = await create_from_prompt_via_api(aapi_client, "做一个番茄钟小工具")
 
@@ -368,8 +497,45 @@ async def test_a_refused_path_parameter_is_located_in_the_path(aapi_client):
 
 def test_generated_ids_and_the_collection_actions_segment_respect_the_id_pattern():
     """Generated ids must be valid ids; the actions segment must never be one, so it needs no reserving."""
-    assert re.fullmatch(constants.PROJECT_ID_PATTERN, services.generate_project_id())
+    assert re.fullmatch(constants.PROJECT_ID_PATTERN, creation.generate_project_id())
     assert not re.fullmatch(constants.PROJECT_ID_PATTERN, constants.COLLECTION_ACTIONS_SEGMENT)
+
+
+async def test_manual_project_creator_auto_generates_id_when_omitted(bk_user, monkeypatch):
+    """Base ProjectCreator handles ID auto-generation and collision retry for any subclass."""
+    await make_project(project_id="p-taken", name="Taken", owner=bk_user, tenant_id="some-other-tenant")
+    generated = iter(["p-taken", "p-auto"])
+    monkeypatch.setattr(project_creators, "generate_project_id", lambda: next(generated))
+
+    project = await creation.ManualProjectCreator(
+        name="Auto ID Project",
+        owner=bk_user.pk,
+        tenant_id=get_tenant(bk_user).id,
+    ).create()
+
+    assert project.id == "p-auto"
+    assert project.name == "Auto ID Project"
+
+
+async def test_prompt_creator_marks_initial_run_failed_when_repo_provisioning_raises(bk_user, monkeypatch):
+    """An unexpected exception during post-commit repo provisioning must not leave initial_run stuck pending."""
+
+    async def fail_provision(project):
+        raise RuntimeError("repo config broken")
+
+    monkeypatch.setattr(project_creators, "aprovision_project_repository", fail_provision)
+
+    with pytest.raises(RuntimeError, match="repo config broken"):
+        await creation.PromptProjectCreator(
+            content="做一个番茄钟小工具",
+            owner=bk_user.pk,
+            tenant_id=get_tenant(bk_user).id,
+        ).create()
+
+    conversation = await Conversation.objects.aget()
+    record = await ConversationInitialRun.objects.aget(conversation=conversation)
+    assert record.status == InitialRunStatus.FAILED
+    assert record.error_msg != ""
 
 
 async def test_an_anonymous_caller_cannot_create_from_a_prompt(aanonymous_api_client):

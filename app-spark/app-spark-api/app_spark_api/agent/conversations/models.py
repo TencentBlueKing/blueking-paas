@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from django.db import models, transaction
 from django.db.models import F
 
+from app_spark_api.agent.conversations.initial_run.constants import InitialRunStatus
 from app_spark_api.agent.conversations.state_models import (
     ConversationMessage,
     ConversationUiEvent,
@@ -29,7 +30,7 @@ from app_spark_api.agent.conversations.state_models import (
 from app_spark_api.core.tenant.fields import tenant_id_field_factory
 from app_spark_api.repository.storage.blob_stores import BlobStore, make_blob_store
 from app_spark_api.utils.api_errors.error_codes import error_codes
-from app_spark_api.utils.models import OwnerTimestampedModel
+from app_spark_api.utils.models import OwnerTimestampedModel, TimestampedModel
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -42,6 +43,8 @@ __all__ = [
     "Conversation",
     "ConversationAttachment",
     "ConversationAttachmentQuerySet",
+    "ConversationInitialRun",
+    "ConversationInitialRunQuerySet",
     "ConversationManager",
     "ConversationMessage",
     "ConversationNumber",
@@ -361,3 +364,78 @@ class ConversationAttachment(OwnerTimestampedModel):
         :raises StorageConfigurationError: 引擎未知或配置结构不对。
         """
         return make_blob_store(self.backend, self.config)
+
+
+class ConversationInitialRunQuerySet(models.QuerySet["ConversationInitialRun"]):
+    """ConversationInitialRun 的纯查询集。
+
+    状态读取校准（超时/会话关停推进）与原子状态流转统一由
+    :class:`~app_spark_api.agent.conversations.initial_run.state.InitialRunStateController` 负责。
+    """
+
+    def pending(self) -> ConversationInitialRunQuerySet:
+        """只留下仍未有结论（既未完成也未失败）的首轮启动记录。"""
+        return self.filter(completed_at__isnull=True, error_at__isnull=True)
+
+    def unclaimed(self) -> ConversationInitialRunQuerySet:
+        """只留下尚未被任何 worker 认领且仍未有结论的首轮启动记录。"""
+        return self.pending().filter(started_at__isnull=True)
+
+    def for_project(self, project_id: str) -> ConversationInitialRunQuerySet:
+        """按所属项目过滤首轮启动记录。"""
+        return self.filter(conversation__project_id=project_id)
+
+
+class ConversationInitialRun(TimestampedModel):
+    """从一句话创建项目时，由后台任务发起第一轮对话的跟踪记录，一个会话最多一行。
+
+    整条记录的时间字段都以「后台启动任务」为主语：
+    - ``created_at``：任务入队/建记录的时间；
+    - ``started_at``：worker 原子认领、开始拉起 Runtime 的时间（为空才允许认领，防止 Celery 重复投递）；
+    - ``run_id``：认领时预留，与首轮输入一起使用，不能单凭它判断 Runtime 已接受；
+    - ``completed_at``：Runtime 已接受这一轮对话、启动任务正常结束的时间；
+    - ``error_at``：启动任务失败或超时的结束时间，``error_msg`` 说明原因。
+
+    是否结束看 ``completed_at`` 与 ``error_at``，两者都为空表示任务还在排队或拉起 Runtime。
+    """
+
+    conversation = models.OneToOneField(
+        Conversation,
+        verbose_name="所属会话",
+        on_delete=models.CASCADE,
+        primary_key=True,
+        related_name="initial_run",
+    )
+    prompt = models.TextField(verbose_name="创建项目时的首轮输入")
+    model_id = models.CharField(verbose_name="首轮使用的模型 ID", max_length=128, null=True, default=None)
+    started_at = models.DateTimeField(verbose_name="任务开始执行时间", null=True, default=None)
+    run_id = models.CharField(verbose_name="认领时预留的首轮 run ID", max_length=64, null=True, default=None)
+    completed_at = models.DateTimeField(verbose_name="任务完成时间", null=True, default=None)
+    error_at = models.DateTimeField(verbose_name="任务失败时间", null=True, default=None)
+    error_msg = models.TextField(verbose_name="失败原因", blank=True, default="")
+    tenant_id = tenant_id_field_factory(db_index=False)
+
+    objects = ConversationInitialRunQuerySet.as_manager()
+
+    class Meta:
+        constraints = [
+            # 一次首轮启动任务只有一个结局，防止「既完成又失败」的脏行被写入。
+            models.CheckConstraint(
+                condition=models.Q(completed_at__isnull=True) | models.Q(error_at__isnull=True),
+                name="conversations_initialrun_at_most_one_outcome",
+            ),
+        ]
+
+    @property
+    def is_finished(self) -> bool:
+        """后台启动任务是否已有结论（已成功交由 Runtime 或已失败）。"""
+        return self.completed_at is not None or self.error_at is not None
+
+    @property
+    def status(self) -> InitialRunStatus:
+        """当前状态，供会话状态接口直接读出。"""
+        if self.completed_at is not None:
+            return InitialRunStatus.STARTED
+        if self.error_at is not None:
+            return InitialRunStatus.FAILED
+        return InitialRunStatus.PENDING

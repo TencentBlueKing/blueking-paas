@@ -23,6 +23,7 @@ answers the same HTTP API, so nothing here needs to know which provider produced
 
 from __future__ import annotations
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from http import HTTPStatus
@@ -38,6 +39,7 @@ from app_spark_api.agent.runtime.exceptions import (
     AgentAskUserValidationError,
     AgentBusyError,
     AgentPreviewPortTakenError,
+    AgentRunStartTimeout,
     AgentUnavailableError,
     AgentWorkspaceSavePendingError,
 )
@@ -62,10 +64,11 @@ if TYPE_CHECKING:
 # What the AG-UI protocol asks for when it wants the event stream rather than a buffered body.
 SSE_HEADERS = {"Accept": "text/event-stream", "Content-Type": "application/json"}
 
-# A run waits on a model that may be writing files for minutes, so it gets no read timeout at
-# all; `/health` and the drains are local cursor reads and should fail fast instead of hanging
-# a view.
+# The SSE body may be silent for minutes, but attaching, health checks and drains should fail fast.
 DEFAULT_TIMEOUT_SECONDS = 10.0
+
+# Before accepting a turn the Agent may wait 10s for the previous Git push and download attachments.
+RUN_START_TIMEOUT_SECONDS = 60.0
 
 # Restoring a context is the exception: the body is the whole conversation, which can run to
 # several megabytes, and it is written and fsynced on arrival. Kept in step with the agent's own
@@ -104,10 +107,7 @@ class AgentRun:
 
     async def aclose(self) -> None:
         """Release the connection. Safe to call more than once."""
-        try:
-            await self._response.aclose()
-        finally:
-            await self._client.aclose()
+        await _close_stream(self._client, self._response)
 
 
 class AgentRuntimeClient:
@@ -122,7 +122,8 @@ class AgentRuntimeClient:
             ...
 
     :param handle: Where the Runtime is reachable, as its provider reported it.
-    :param timeout_seconds: Timeout for the small non-streaming calls.
+    :param timeout_seconds: Override the deadlines for small requests and SSE handshakes.
+        By default starting a run allows more time than attaching to one.
     :param context_timeout_seconds: Timeout for the context restore, which carries a document
         the other calls do not.
     :param transport: What to send the requests over, defaulting to httpx's own. This is
@@ -134,12 +135,13 @@ class AgentRuntimeClient:
         self,
         handle: AgentRuntimeHandle,
         *,
-        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        timeout_seconds: float | None = None,
         context_timeout_seconds: float = CONTEXT_TIMEOUT_SECONDS,
         transport: httpx2.AsyncBaseTransport | None = None,
     ) -> None:
         self.handle = handle
-        self._timeout_seconds = timeout_seconds
+        self._timeout_seconds = DEFAULT_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
+        self._run_start_timeout_seconds = RUN_START_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
         self._context_timeout_seconds = context_timeout_seconds
         self._transport = transport
 
@@ -318,6 +320,7 @@ class AgentRuntimeClient:
         :param ask_user_responses: Structured answers resuming paused `ask_user_question` call(s).
             When non-empty, ``messages`` is sent empty as required by the Agent Runtime.
         :return: The accepted run.
+        :raises AgentRunStartTimeout: If acceptance is uncertain and the stream could not be recovered.
         :raises AgentBusyError: If a run is already occupying the Runtime.
         :raises AgentAskUserConflictError: If no matching pending questions remain on the Runtime.
         :raises AgentAskUserValidationError: If the submitted answers fail Runtime validation.
@@ -357,7 +360,11 @@ class AgentRuntimeClient:
         client = self._new_http_client(httpx2.Timeout(self._timeout_seconds, read=None))
         try:
             request = client.build_request("POST", "/runs", headers=SSE_HEADERS, json=body)
-            response = await client.send(request, stream=True)
+            async with asyncio.timeout(self._run_start_timeout_seconds):
+                response = await client.send(request, stream=True)
+        except (TimeoutError, httpx2.ReadTimeout) as exc:
+            await client.aclose()
+            return await self._recover_timed_out_run(run_id, exc)
         except httpx2.HTTPError as exc:
             await client.aclose()
             raise AgentUnavailableError(f"Could not start a run on the Agent Runtime: {exc}") from exc
@@ -366,10 +373,8 @@ class AgentRuntimeClient:
             raise
 
         if response.status_code != HTTPStatus.OK:
-            detail = await self._read_error(response)
+            detail = await self._read_and_close_refusal(client, response, action="start a run")
             code = _refusal_code(response)
-            await response.aclose()
-            await client.aclose()
             if response.status_code == HTTPStatus.CONFLICT:
                 # The Runtime refuses a turn for unrelated reasons and reports them as 409;
                 # only the code tells them apart, and the caller needs to know which it was.
@@ -383,6 +388,17 @@ class AgentRuntimeClient:
             raise AgentUnavailableError(f"The Agent Runtime refused the run with {response.status_code}: {detail}")
 
         return AgentRun(run_id, client, response)
+
+    async def _recover_timed_out_run(self, run_id: str, cause: Exception) -> AgentRun:
+        """Recover a possibly accepted POST without starting a second turn."""
+        # POST 可能已被接受。只按原 ID 尝试接回一次，不能重新 POST，否则可能重复执行。
+        try:
+            recovered = await self.attach_run(run_id)
+        except AgentUnavailableError:
+            recovered = None
+        if recovered is not None:
+            return recovered
+        raise AgentRunStartTimeout(f"Timed out waiting for the Agent Runtime to accept run {run_id}") from cause
 
     async def attach_run(self, run_id: str) -> AgentRun | None:
         """Attach to the AG-UI event stream of a run currently in progress on this Runtime.
@@ -403,8 +419,9 @@ class AgentRuntimeClient:
                 f"/runs/{run_id}/stream",
                 headers={"Accept": "text/event-stream"},
             )
-            response = await client.send(request, stream=True)
-        except httpx2.HTTPError as exc:
+            async with asyncio.timeout(self._timeout_seconds):
+                response = await client.send(request, stream=True)
+        except (TimeoutError, httpx2.HTTPError) as exc:
             await client.aclose()
             raise AgentUnavailableError(f"Could not attach to run {run_id} on the Agent Runtime: {exc}") from exc
         except BaseException:
@@ -414,9 +431,7 @@ class AgentRuntimeClient:
         if response.status_code == HTTPStatus.OK:
             return AgentRun(run_id, client, response)
 
-        detail = await self._read_error(response)
-        await response.aclose()
-        await client.aclose()
+        detail = await self._read_and_close_refusal(client, response, action=f"attach to run {run_id}")
         if response.status_code == HTTPStatus.NOT_FOUND:
             return None
         raise AgentUnavailableError(
@@ -499,12 +514,32 @@ class AgentRuntimeClient:
         except json.JSONDecodeError as exc:
             raise AgentUnavailableError(f"The Agent Runtime answered {path} with non-JSON: {exc}") from exc
 
+    async def _read_and_close_refusal(
+        self,
+        client: httpx2.AsyncClient,
+        response: httpx2.Response,
+        *,
+        action: str,
+    ) -> str:
+        """Read refusal detail from a non-200 streamed response and always close its resources."""
+        try:
+            try:
+                # Only a successful SSE body is allowed to stay open indefinitely.
+                async with asyncio.timeout(self._timeout_seconds):
+                    return await self._read_error(response, raise_on_read_error=True)
+            finally:
+                await _close_stream(client, response)
+        except (TimeoutError, httpx2.HTTPError) as exc:
+            raise AgentUnavailableError(f"Could not {action} on the Agent Runtime: {exc}") from exc
+
     @staticmethod
-    async def _read_error(response: httpx2.Response) -> str:
+    async def _read_error(response: httpx2.Response, *, raise_on_read_error: bool = False) -> str:
         """Return the Runtime's explanation for a refusal, however it phrased it."""
         try:
             await response.aread()
         except httpx2.HTTPError as exc:  # pragma: no cover - only on a mid-refusal disconnect
+            if raise_on_read_error:
+                raise
             return f"the response body could not be read: {exc}"
         try:
             payload = response.json()
@@ -518,6 +553,14 @@ class AgentRuntimeClient:
                 return str(detail["message"])
             return str(detail)
         return response.text[:200]
+
+
+async def _close_stream(client: httpx2.AsyncClient, response: httpx2.Response) -> None:
+    """Close a streamed response and its owning client even if closing the response fails."""
+    try:
+        await response.aclose()
+    finally:
+        await client.aclose()
 
 
 def _build_user_content(content: str, attachments: Sequence[AttachmentInput]) -> str | list[dict[str, Any]]:
@@ -550,7 +593,7 @@ def _refusal_code(response: httpx2.Response) -> str:
     """
     try:
         payload = response.json()
-    except json.JSONDecodeError, UnicodeDecodeError:
+    except json.JSONDecodeError, UnicodeDecodeError, httpx2.ResponseNotRead:
         return ""
     detail = payload.get("detail") if isinstance(payload, dict) else None
     return str(detail.get("code", "")) if isinstance(detail, dict) else ""

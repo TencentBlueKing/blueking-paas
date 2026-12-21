@@ -48,20 +48,15 @@ const { entering } = storeToRefs(projectStore);
 watch(() => route.params.projectId, async (projectId) => {
   const id = String(projectId || '');
   if (!id) return;
-  const initialMessage = projectStore.consumeInitialMessage(id);
+  const createdProject = projectStore.consumeCreatedProject(id);
   try {
     await Promise.all([
-      projectStore.enterProject(id, initialMessage?.conversationNumber),
+      projectStore.enterProject(id, createdProject?.conversationNumber),
       modelCatalogStore.loadCatalog(),
     ]);
     if (String(route.params.projectId || '') !== id) return;
-    if (initialMessage) {
+    if (createdProject || projectStore.initialRun?.status === 'pending') {
       void projectStore.pollProjectIntRenaming(id);
-      await projectStore.sendMessage(
-        initialMessage.content,
-        [],
-        initialMessage.modelId,
-      );
     }
   } catch (error) {
     Message({

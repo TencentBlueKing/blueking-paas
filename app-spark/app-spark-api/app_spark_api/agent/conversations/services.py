@@ -46,10 +46,13 @@ from app_spark_api.agent.conversations.exceptions import (
     RunNotFoundError,
     RunNotInProgressError,
 )
+from app_spark_api.agent.conversations.initial_run.constants import InitialRunStatus
+from app_spark_api.agent.conversations.initial_run.state import InitialRunStateController
 from app_spark_api.agent.conversations.internal_api import state_ingest_path
 from app_spark_api.agent.conversations.models import (
     Conversation,
     ConversationAttachment,
+    ConversationInitialRun,
     ConversationUiEvent,
     ConversationUserMessage,
 )
@@ -68,12 +71,13 @@ from app_spark_api.agent.runtime.factory import get_agent_runtime_provider
 from app_spark_api.agent.runtime.lifetime import extend_lifetime_quietly
 from app_spark_api.repository.git.factory import get_repo_server_config
 from app_spark_api.repository.git.services import arequire_project_git_ready
+from app_spark_api.utils.api_errors.error_codes import error_codes
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
     from uuid import UUID
 
-    from app_spark_api.agent.runtime import AgentRun, PendingQuestion, PreviewTarget
+    from app_spark_api.agent.runtime import AgentRun, ModelAccessResolver, PendingQuestion, PreviewTarget
     from app_spark_api.core.projects.models import Project
     from app_spark_api.infras.bk_access_token import UserCredential
     from app_spark_api.repository.git.models import ProjectGitRepository
@@ -84,6 +88,21 @@ logger = logging.getLogger(__name__)
 # Runtime's own default, because this read no longer goes anywhere near a Runtime.
 DEFAULT_UI_EVENT_PAGE_SIZE = 200
 MAX_UI_EVENT_PAGE_SIZE = 1_000
+
+
+@attrs.frozen
+class InitialRunState:
+    """Status of the background initial-prompt turn attached to a conversation, if any.
+
+    :param status: ``pending`` while provisioning/starting, ``started`` once accepted by the
+        Runtime, or ``failed`` when startup failed or timed out.
+    :param prompt: Original user prompt from ``create-from-prompt``.
+    :param error_msg: User-safe failure explanation when ``status`` is ``failed``.
+    """
+
+    status: InitialRunStatus
+    prompt: str
+    error_msg: str = ""
 
 
 @attrs.frozen
@@ -110,6 +129,9 @@ class ConversationState:
     :param run_id: The turn the live Runtime is running, which is what :func:`stop_run` takes.
         ``None`` when nothing is running, and also briefly at the start of a turn that is
         ``running`` but not under way yet.
+    :param initial_run: Background startup state for the first turn created by
+        ``create-from-prompt``, or ``None`` for ordinary conversations (and once a user has moved
+        past a failed initial run).
     """
 
     context_version: int
@@ -122,6 +144,7 @@ class ConversationState:
     runtime_ready: bool = False
     run_id: str | None = None
     pending_questions: tuple[PendingQuestion, ...] = ()
+    initial_run: InitialRunState | None = None
 
 
 async def get_dev_server_status(conversation: Conversation) -> str | None:
@@ -200,6 +223,11 @@ async def aclose_project_conversations(project_id: str) -> None:
         .live()
         .aupdate(closed_at=closed_at, updated_at=closed_at, state_epoch=F("state_epoch") + 1)
     )
+    # 同步终结未完成的首轮后台任务记录，避免已关闭会话被轮询到 pending 或被晚到的 worker 补发。
+    await InitialRunStateController.fail_for_project(
+        project_id,
+        str(error_codes.CONVERSATION_CLOSED.message),
+    )
 
 
 def delete_project_conversations(project_id: str) -> None:
@@ -274,16 +302,27 @@ async def close_conversation(conversation: Conversation) -> None:
     if not changed:
         raise ConversationClosedError(f"Conversation {conversation.id} has already been closed")
     conversation.closed_at = closed_at
+    # 会话已关闭，未完成的首轮后台任务不可能再推进；当场标记失败，避免归档会话继续展示 pending。
+    await InitialRunStateController(conversation.id).fail(
+        str(error_codes.CONVERSATION_CLOSED.message),
+    )
 
     await terminate_runtime(conversation)
 
 
-async def open_client(conversation: Conversation, *, credential: UserCredential | None = None) -> AgentRuntimeClient:
+async def open_client(
+    conversation: Conversation,
+    *,
+    credential: UserCredential | None = None,
+    model_access: ModelAccessResolver | None = None,
+) -> AgentRuntimeClient:
     """Bring up the conversation's Agent Runtime if needed and return a client for it.
 
     :param conversation: Conversation to be served.
     :param credential: The caller's BlueKing login. Needed only when a Runtime has to be started
         and its model calls go through bkaidev, to get the caller's access_token.
+    :param model_access: Pre-built model access resolver, used by background workers that already
+        exchanged the user's token during the API request. Defaults to resolving from ``credential``.
     :return: A client pointed at a Runtime that has answered ``/health``.
     :raises AgentProvisionError: If no Runtime could be brought up.
     :raises AgentWorkspaceBusyError: If another conversation of the same Project holds one.
@@ -308,7 +347,7 @@ async def open_client(conversation: Conversation, *, credential: UserCredential 
         conversation_id=str(conversation.id),
         state_callback=_state_callback(conversation),
         git_remote=await sync_to_async(_git_remote)(repo),
-        model_access=partial(resolve_model_access, credential),
+        model_access=model_access if model_access is not None else partial(resolve_model_access, credential),
     )
     return AgentRuntimeClient(handle)
 
@@ -378,9 +417,16 @@ async def get_state(conversation: Conversation) -> ConversationState:
     Not starting one is the point. Opening a conversation to look at it used to provision an
     agent, which is expensive for a question that the stored state can answer on its own.
 
+    Note that resolving ``initial_run`` may perform an idempotent write: if a pending
+    :class:`ConversationInitialRun` has exceeded ``INITIAL_RUN_TIMEOUT``, this query advances
+    it to ``failed`` so polling clients can terminate.
+
     :param conversation: Conversation to describe.
     :return: The cursors this service holds, plus whatever a live Runtime adds.
     """
+    # 先读首轮记录，再查 Runtime。反过来会把启动前的 running=False 和启动后的 STARTED
+    # 拼成「已经结束」，客户端就会停止轮询。先读到 PENDING 时最多多轮询一次。
+    initial_record = await InitialRunStateController(conversation.id).get(expire=True, fail_if_inactive=True)
     context_version, log_seq, ui_event_seq = await sync_to_async(_stored_cursors)(conversation.id)
 
     stored = ConversationState(
@@ -394,17 +440,25 @@ async def get_state(conversation: Conversation) -> ConversationState:
 
     provider = get_agent_runtime_provider()
     handle = await provider.peek(str(conversation.id))
-    if handle is None:
-        return stored
+    health = None
+    if handle is not None:
+        try:
+            health = await AgentRuntimeClient(handle).health()
+        except AgentUnavailableError:
+            # Agent 空闲退出或崩溃、而沙箱还没被回收的那段时间里，前端每轮询一次都会走到这里。
+            # 如实报「没有可用的运行环境」，不重建也不回收：那是下一轮对话 ensure 的事，这里不改动 Runtime 状态
+            # （本接口唯一的写副作用是前面对超时 initial_run 的幂等状态推进）。
+            # 同 get_dev_server_status，按 info 打、不带 traceback，免得轮询把日志刷满。
+            logger.info("Conversation %s has a Runtime that cannot be read, reporting none", conversation.id)
 
-    try:
-        health = await AgentRuntimeClient(handle).health()
-    except AgentUnavailableError:
-        # Agent 空闲退出或崩溃、而沙箱还没被回收的那段时间里，前端每轮询一次都会走到这里。
-        # 如实报「没有可用的运行环境」，不重建也不回收：那是下一轮对话 ensure 的事，查询不写数据。
-        # 同 get_dev_server_status，按 info 打、不带 traceback，免得轮询把日志刷满。
-        logger.info("Conversation %s has a Runtime that cannot be read, reporting none", conversation.id)
-        return stored
+    initial_run = await _resolve_initial_run_state(
+        initial_record,
+        ui_event_seq=ui_event_seq,
+        runtime_running=bool(health and health.running),
+    )
+
+    if health is None:
+        return attrs.evolve(stored, initial_run=initial_run)
 
     return attrs.evolve(
         stored,
@@ -416,7 +470,53 @@ async def get_state(conversation: Conversation) -> ConversationState:
         pending_questions=health.pending_questions,
         # 有一轮在跑时 ensure 不会换掉它（超龄也一样），下一轮要么复用、要么因忙被拒，都不用准备。
         runtime_ready=health.running or not await provider.needs_replacement(str(conversation.id)),
+        initial_run=initial_run,
     )
+
+
+async def is_initial_run_pending(conversation: Conversation) -> bool:
+    """Return whether this conversation still has an unfinished background initial-run startup.
+
+    Advances an overdue pending record to ``failed`` so callers gating new turns or preview
+    starts observe the same timeout boundary as :func:`get_state`.
+
+    :param conversation: Conversation to check.
+    :return: ``True`` while a non-overdue initial-run record is still pending.
+    """
+    record = await InitialRunStateController(conversation.id).get(expire=True, fail_if_inactive=True)
+    return record is not None and record.status == InitialRunStatus.PENDING
+
+
+async def _resolve_initial_run_state(
+    record: ConversationInitialRun | None,
+    *,
+    ui_event_seq: int,
+    runtime_running: bool,
+) -> InitialRunState | None:
+    """Summarize the initial-run snapshot taken before inspecting the Runtime."""
+    if record is None:
+        return None
+
+    # Runtime 已经进入 running 且记录仍在 pending 时，即便后台任务还没来得及把 completed_at 落库，
+    # 这一轮也已经交由实时流接管；若记录本身已失败（例如首轮失败后用户手动重发新轮），不误报为 STARTED。
+    if runtime_running and record.status == InitialRunStatus.PENDING:
+        return InitialRunState(status=InitialRunStatus.STARTED, prompt=record.prompt)
+
+    if record.status == InitialRunStatus.FAILED:
+        # 失败后用户只要重新发过消息或产生了事件，说明对话已经往前走了，不再持续把旧失败横幅挂在页面上。
+        # worker 可能在首轮输入落库后、POST /runs 之前退出。该输入本身不能证明用户已重试。
+        retries = ConversationUserMessage.objects.filter(conversation_id=record.conversation_id)
+        if record.run_id is not None:
+            retries = retries.exclude(run_id=record.run_id)
+        if runtime_running or ui_event_seq > 0 or await retries.aexists():
+            return None
+        return InitialRunState(
+            status=InitialRunStatus.FAILED,
+            prompt=record.prompt,
+            error_msg=record.error_msg,
+        )
+
+    return InitialRunState(status=record.status, prompt=record.prompt)
 
 
 async def read_ui_events(

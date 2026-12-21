@@ -1,16 +1,7 @@
 <template>
   <div class="chat-message-list">
-    <div v-if="isFresh" class="chat-empty">
-      <h3>描述你的需求</h3>
-      <ul class="chat-empty__samples">
-        <li>“开发一个番茄钟小工具，使用活泼的配色风格。”</li>
-        <li>“开发一个抽奖小工具，可录入抽奖名单，奖品固定为一台 Switch 2。”</li>
-        <li>……</li>
-      </ul>
-    </div>
-
     <article
-      v-for="message in visibleMessages"
+      v-for="message in messages"
       :key="message.id"
       :class="[
         'chat-message',
@@ -164,14 +155,6 @@ const isAskUserActive = (toolCallId: string, state: ChatAskUserState) => (
   && pendingAskUserIdSet.value.has(toolCallId)
 );
 
-const visibleMessages = computed(() => (
-  props.messages.filter(message => message.id !== 'welcome')
-));
-
-const isFresh = computed(() => (
-  !visibleMessages.value.some(message => message.role === 'user' || messageHasContent(message))
-));
-
 /**
  * 正在进行的那一轮的助手消息，空闲或这一轮还没有助手消息时为 null。
  *
@@ -189,7 +172,7 @@ const liveMessageId = computed(() => (
  * 的那一轮在历史里只有用户那句话，得替它摆等待标记，否则只剩输入框上的「正在回复」。
  */
 const awaitingFirstReply = computed(() => {
-  const last = visibleMessages.value[visibleMessages.value.length - 1];
+  const last = props.messages[props.messages.length - 1];
   return props.status !== 'idle' && last?.role === 'user';
 });
 
@@ -212,30 +195,6 @@ const isPending = (message: ChatMessage) => (
   flex-direction: column;
   gap: 14px;
   padding: 12px 16px 24px;
-}
-
-.chat-empty {
-  max-width: 22em;
-  padding: 4px 4px 8px;
-}
-
-.chat-empty h3 {
-  margin: 0 0 6px;
-  color: #6f7886;
-  font-size: 15px;
-  font-weight: 500;
-  letter-spacing: -0.02em;
-}
-
-.chat-empty__samples {
-  margin: 0;
-  padding-left: 1.2em;
-}
-
-.chat-empty__samples li {
-  color: #8b93a0;
-  font-size: 13px;
-  line-height: 1.6;
 }
 
 .chat-message {

@@ -21,6 +21,7 @@ from uuid import UUID
 from ninja import Field, Schema
 from pydantic import StringConstraints, model_validator
 
+from app_spark_api.agent.conversations.initial_run.constants import InitialRunStatus
 from app_spark_api.agent.runtime.entities import AskUserAnswerInput, AskUserResponseInput, PendingQuestion
 
 # 用户单轮输入的字符上限。
@@ -143,6 +144,14 @@ class ConversationResponse(Schema):
     closed_at: datetime | None = Field(description="会话结束时间；仍然活着时为 null")
 
 
+class InitialRunStateSchema(Schema):
+    """从一句话创建项目时，后台自动启动第一轮对话的状态。"""
+
+    status: InitialRunStatus = Field(description="启动状态：pending / started / failed")
+    prompt: str = Field(description="创建项目时的首轮用户输入")
+    error_msg: str = Field(default="", description="启动失败原因；未失败时为空字符串")
+
+
 class RuntimeStateResponse(Schema):
     """一个会话，包含服务端的持久化状态如上下文版本、UI 事件游标等。
 
@@ -195,6 +204,13 @@ class RuntimeStateResponse(Schema):
     pending_questions: list[PendingQuestionSchema] = Field(
         default_factory=list,
         description="当前挂起等待用户回答的结构化提问列表；没有待回答提问或没有活跃 Runtime 时为空列表",
+    )
+    initial_run: InitialRunStateSchema | None = Field(
+        default=None,
+        description=(
+            "从一句话创建项目时后台启动第一轮对话的状态；普通会话或失败后用户已继续推进对话时为 null。"
+            "pending 表示正在后台准备运行环境并发起首轮，客户端应展示首轮输入并轮询直到转为 running 或终态"
+        ),
     )
 
 

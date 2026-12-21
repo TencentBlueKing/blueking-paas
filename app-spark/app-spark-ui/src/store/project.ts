@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import { defineStore } from 'pinia';
 import Message from '@/common/message';
 import { createAnswerRunRequest, createStartRunRequest } from '@/common/model-catalog';
@@ -28,6 +28,7 @@ import type {
   ConversationHistoryRecord,
   ConversationHistoryResponse,
   ConversationResponse,
+  InitialRunState,
   PendingQuestion,
   ProjectIntRenamingResponse,
   RuntimeStateResponse,
@@ -42,10 +43,8 @@ import {
   applyAgUiEvent,
   collectPendingAskUsers,
   createApplyContext,
-  createWelcomeMessage,
   currentTurnAssistant,
   getRecordSeq,
-  hasConversationContent,
   hydratePendingAskUsers,
   markRunStopped,
   messageHasContent,
@@ -135,7 +134,7 @@ export const useProjectStore = defineStore('project', () => {
   const previewStarting = ref(false);
   /** 每回来一次「拉起预览」就加一。预览面板据此重新问状态：之前那次可能在 Runtime 起来前就问完停了。 */
   const previewStartSeq = ref(0);
-  const messages = ref<ChatMessage[]>([createWelcomeMessage()]);
+  const messages = ref<ChatMessage[]>([]);
   const status = ref<ProjectStatus>('idle');
   /** 本轮由 Runtime 明确以 RUN_ERROR 结束；预览不应把失败误当成代码更新并重载 iframe。 */
   const runEndedWithError = ref(false);
@@ -145,12 +144,13 @@ export const useProjectStore = defineStore('project', () => {
   const failedRunPreviewSyncSeq = ref(0);
   /** RUN_ERROR 后核对服务端状态期间保持输入框锁定，但不把状态拨回 thinking 触发预览轮询。 */
   const settlingRunError = ref(false);
-  // 首页创建项目时暂存首条需求。只允许目标项目消费一次，避免刷新或切项目后误发。
-  const pendingInitialMessage = ref<{
+  /** 从一句话创建项目时，服务端后台启动第一轮对话的状态（pending / started / failed）。 */
+  const initialRun = ref<InitialRunState | null>(null);
+  // 首页刚创建项目跳转过来时的轻量提示：只用来定位首会话与启动顶部自动命名轮询。
+  // 首轮对话由服务端后台任务发出，不再靠前端内存保存或补发用户需求。
+  const createdProjectHint = ref<{
     projectId: string;
     conversationNumber: number;
-    content: string;
-    modelId?: string;
   } | null>(null);
   // 取更早一页历史用的游标，null 表示已经翻到会话开头（或者还没拉过第一页）。
   const historyCursor = ref<string | null>(null);
@@ -187,7 +187,7 @@ export const useProjectStore = defineStore('project', () => {
     liveNumber.value != null && liveNumber.value !== conversationNumber.value
   ));
 
-  const applyCtx = createApplyContext(messages.value);
+  let applyCtx = createApplyContext(messages.value);
 
   // 停下的一轮和正常结束的一轮走同一条收尾路线，最后都回到空闲；切走、重置也都会先回到空闲。
   // 用 sync：同一个 tick 里 idle 之后紧接着又进了下一轮时，不能漏掉这一次。
@@ -253,34 +253,19 @@ export const useProjectStore = defineStore('project', () => {
 
   /** 换了一段要渲染的消息，事件里那些认 id 的索引（消息、工具调用、思考）得跟着清掉。 */
   const resetApplyCtx = () => {
-    applyCtx.messages = messages.value;
-    applyCtx.byId = new Map();
-    applyCtx.toolCalls = new Map();
-    applyCtx.askUsers = new Map();
-    applyCtx.reasonings = new Map();
+    applyCtx = createApplyContext(messages.value);
   };
 
-  const queueInitialMessage = (
-    id: string,
-    number: number,
-    content: string,
-    modelId?: string,
-  ) => {
-    const text = content.trim();
-    pendingInitialMessage.value = id && Number.isInteger(number) && number > 0 && text
-      ? {
-        projectId: id,
-        conversationNumber: number,
-        content: text,
-        modelId,
-      }
+  const markCreatedProject = (id: string, number: number) => {
+    createdProjectHint.value = id && Number.isInteger(number) && number > 0
+      ? { projectId: id, conversationNumber: number }
       : null;
   };
 
-  const consumeInitialMessage = (id: string) => {
-    const pending = pendingInitialMessage.value;
-    pendingInitialMessage.value = null;
-    return pending?.projectId === id ? pending : null;
+  const consumeCreatedProject = (id: string) => {
+    const hint = createdProjectHint.value;
+    createdProjectHint.value = null;
+    return hint?.projectId === id ? hint : null;
   };
 
   const setProjectName = (id: string, name: string) => {
@@ -382,6 +367,10 @@ export const useProjectStore = defineStore('project', () => {
     }
     replicationPending.value = state.replication_pending;
     runtimeReady.value = state.runtime_ready;
+    initialRun.value = state.initial_run ?? null;
+    if (!isLiveStreamActive() && state.initial_run?.status !== 'pending') {
+      awaitingRunStart.value = false;
+    }
     // 直播的 SSE 在 RUN_STARTED 之前断了，按停止时没能点名的那一轮要靠这里拿到的 run ID 补发。
     flushPendingStop();
     // 顺手校准「哪个会话是活跃的」。反过来那一支同样重要：我们记着的那个会话被读出来是已结束
@@ -427,8 +416,9 @@ export const useProjectStore = defineStore('project', () => {
     failedRunMayHaveChangedWorkspace.value = false;
     failedRunPreviewSyncSeq.value = 0;
     settlingRunError.value = false;
+    initialRun.value = null;
     resetEarlierHistoryState();
-    messages.value = [createWelcomeMessage()];
+    messages.value = [];
     resetApplyCtx();
   };
 
@@ -468,13 +458,34 @@ export const useProjectStore = defineStore('project', () => {
 
   const UI_EVENT_PAGE_LIMIT = 30;
 
-  /** 一条能显示的东西都没回放出来，就把欢迎语放回去，别把界面留成一片空白。 */
-  const fallbackToWelcome = () => {
-    if (hasConversationContent(messages.value) || messages.value.some(item => item.role === 'user')) {
-      return;
-    }
-    messages.value = [createWelcomeMessage()];
+  /**
+   * 后台首轮对话还在准备运行环境或启动失败时，用服务端记录的首轮输入占住对话区，
+   * 避免用户误以为第一句话丢了。输入已落库时保留真实气泡。
+   */
+  const applyInitialRunPlaceholder = (initial: InitialRunState | null | undefined) => {
+    if (!initial || (initial.status !== 'pending' && initial.status !== 'failed')) return;
+    const pending = initial.status === 'pending';
+    const user: ChatMessage = messages.value.find(item => item.role === 'user') ?? {
+      id: 'initial-run-user',
+      role: 'user',
+      blocks: [{ type: 'text', text: initial.prompt }],
+    };
+    messages.value = [
+      user,
+      pending ? {
+        id: 'initial-run-assistant',
+        role: 'assistant',
+        progress: PREPARING_RUNTIME_TEXT,
+        blocks: [{ type: 'text', text: '' }],
+      } : {
+        id: 'initial-run-assistant',
+        role: 'assistant',
+        tone: 'error',
+        blocks: [{ type: 'text', text: initial.error_msg || '首轮对话启动失败，请重新发送。' }],
+      },
+    ];
     resetApplyCtx();
+    awaitingRunStart.value = pending;
   };
 
   /**
@@ -510,7 +521,8 @@ export const useProjectStore = defineStore('project', () => {
     data: ConversationHistoryResponse,
     { skipUiEventsForRunId }: { skipUiEventsForRunId?: string } = {},
   ): number => {
-    syncApplyCtx();
+    // 先独立回放，再一次替换列表和事件索引。索引里要保存响应式对象，后续 SSE 才能继续更新气泡。
+    const next = createApplyContext(reactive<ChatMessage[]>([]));
     const records = data.records || [];
     if (skipUiEventsForRunId) {
       skippedHistoryRunId = skipUiEventsForRunId;
@@ -526,23 +538,24 @@ export const useProjectStore = defineStore('project', () => {
         }
         priorRecords.push(record);
       }
-      replayHistoryPage(applyCtx, priorRecords);
+      replayHistoryPage(next, priorRecords);
       const seqBeforeRun = minActiveSeq != null
         ? Math.max(0, minActiveSeq - 1)
         : (Number.isFinite(data.last_seq) ? data.last_seq : 0);
       uiEventSeq.value = seqBeforeRun;
     } else {
       skippedHistoryRunId = null;
-      replayHistoryPage(applyCtx, records);
+      replayHistoryPage(next, records);
       // 水位取响应里的 `last_seq`，而不是本页最后一条事件的 seq：本页一定读到了频道末尾（它没有上
       // 界），而「频道到哪了」是频道自己的事，一并给出来就省掉一次额外的状态查询。
       advanceUiEventSeq(data.last_seq);
     }
     historyCursor.value = data.next_cursor;
     if (pendingQuestions.value.length) {
-      hydratePendingAskUsers(messages.value, pendingQuestions.value);
+      hydratePendingAskUsers(next.messages, pendingQuestions.value);
     }
-    fallbackToWelcome();
+    applyCtx = next;
+    messages.value = next.messages;
     return uiEventSeq.value;
   };
 
@@ -627,9 +640,6 @@ export const useProjectStore = defineStore('project', () => {
       // 避免请求耗时期间用户继续滚动导致锚点位置过期。
       onBeforePrepend?.();
       if (earlier.length) {
-        if (messages.value[0]?.id === 'welcome') {
-          messages.value.shift();
-        }
         messages.value.unshift(...earlier);
       }
       historyCursor.value = cursor;
@@ -698,7 +708,13 @@ export const useProjectStore = defineStore('project', () => {
     }
   };
 
-  const syncConversationOnce = async ({ pullEvents = true }: { pullEvents?: boolean } = {}) => {
+  const syncConversationOnce = async ({
+    pullEvents = true,
+    finishedRunId = null,
+  }: {
+    pullEvents?: boolean;
+    finishedRunId?: string | null;
+  } = {}) => {
     const targetProjectId = projectId.value;
     const targetNumber = conversationNumber.value;
     const generation = liveRunGeneration;
@@ -710,11 +726,22 @@ export const useProjectStore = defineStore('project', () => {
       || conversationNumber.value !== targetNumber
     ) return;
     const liveStreaming = isLiveStreamActive();
+    // 实时流正常结束后收尾：若服务端已经切到另一轮运行中（例如其他标签页紧接着发起新轮），
+    // 不能把本地水位直接拨到包含新轮事件的最新值，而应重新绑定以附着新流或按历史补齐。
+    if (
+      !liveStreaming
+      && !pullEvents
+      && state.running
+      && (state.run_id ?? null) !== finishedRunId
+    ) {
+      await bindConversation(state);
+      return;
+    }
     const prevSeq = uiEventSeq.value;
     // 实时/附着流进行期间不推进 uiEventSeq、也不按游标拉取增量事件，避免把本轮已落库事件重复渲染。
     applyState(state, { syncEventSeq: !liveStreaming });
     if (!pullEvents || liveStreaming) return;
-    if (prevSeq === 0 && hasConversationContent(messages.value)) {
+    if (prevSeq === 0 && messages.value.some(messageHasContent)) {
       uiEventSeq.value = state.ui_event_seq;
       return;
     }
@@ -857,17 +884,38 @@ export const useProjectStore = defineStore('project', () => {
     const targetProjectId = projectId.value;
     const targetNumber = conversationNumber.value;
     if (!targetProjectId || targetNumber == null || !still()) return null;
+    const wasInitialRunPending = initialRun.value?.status === 'pending';
     const prevSeq = uiEventSeq.value;
     const state = await getConversation(targetProjectId, targetNumber, { globalError: false });
     if (!still()) return null;
     applyState(state, { syncEventSeq: false });
+
+    if (wasInitialRunPending && state.initial_run?.status !== 'pending') {
+      if (state.initial_run?.status === 'failed' && !state.running && state.ui_event_seq === 0) {
+        applyInitialRunPlaceholder(state.initial_run);
+        return {
+          settled: true,
+          targetSeq: state.ui_event_seq,
+          rebind: null as RuntimeStateResponse | null,
+        };
+      }
+      // 后台首轮已经交给 Runtime（running=true）或迅速跑完：重新绑定会话，优先附着到实时 SSE 流，
+      // 或用服务端落库的权威历史替换等待占位。
+      return {
+        settled: true,
+        targetSeq: state.ui_event_seq,
+        rebind: state,
+      };
+    }
+
     if (state.ui_event_seq > prevSeq) {
       await pullUiEvents(still);
     }
     if (!still()) return null;
     return {
-      settled: !state.running && !state.replication_pending,
+      settled: !state.running && !state.replication_pending && state.initial_run?.status !== 'pending',
       targetSeq: state.ui_event_seq,
+      rebind: null as RuntimeStateResponse | null,
     };
   };
 
@@ -887,7 +935,7 @@ export const useProjectStore = defineStore('project', () => {
     stopCatchUp();
     if (isLiveStreamActive()) return;
     if (!projectId.value || conversationNumber.value == null) return;
-    if (!force && !running.value && !replicationPending.value) return;
+    if (!force && !running.value && !replicationPending.value && initialRun.value?.status !== 'pending') return;
     if (!pageVisible.value) {
       pauseIncrementalCatchUp();
       return;
@@ -915,6 +963,15 @@ export const useProjectStore = defineStore('project', () => {
       try {
         const outcome = await catchUpOnce(still);
         if (!still() || !outcome) return;
+        if (outcome.rebind) {
+          catchUpActive = false;
+          void bindConversation(outcome.rebind).catch(() => {
+            if (projectId.value === targetProjectId && conversationNumber.value === targetNumber) {
+              Message({ theme: 'error', message: '会话历史加载失败，刷新页面可重试。' });
+            }
+          });
+          return;
+        }
         consecutiveFailures = 0;
         const caughtUp = uiEventSeq.value >= outcome.targetSeq;
         // 已经落定，这一拍却没再拉到新事件：水位不会自己涨了，再问也是同一份。
@@ -958,6 +1015,7 @@ export const useProjectStore = defineStore('project', () => {
           || catchUpTimer != null
           || running.value
           || replicationPending.value
+          || initialRun.value?.status === 'pending'
         )
       ) {
         pauseIncrementalCatchUp();
@@ -1012,6 +1070,8 @@ export const useProjectStore = defineStore('project', () => {
     sawRunFinished: boolean;
     /** Runtime 自己发出的终态 RUN_ERROR；本服务在 Runtime 断流时补的同名事件仍按断流恢复。 */
     sawTerminalRunError: boolean;
+    /** 本条实时流已确认归属的 run ID（附着时已知，发起时来自 RUN_STARTED / RUN_FINISHED）。 */
+    consumedRunId: string | null;
   }
 
   /**
@@ -1041,11 +1101,15 @@ export const useProjectStore = defineStore('project', () => {
         if (awaitingRunStart.value) awaitingRunStart.value = false;
         if (typeof event.runId === 'string' && event.runId) {
           runId.value = event.runId;
+          outcome.consumedRunId = event.runId;
           // 准备运行环境期间就按了停止。
           flushPendingStop();
         }
       }
       if (event.type === 'RUN_FINISHED') {
+        if (!outcome.consumedRunId && typeof event.runId === 'string' && event.runId) {
+          outcome.consumedRunId = event.runId;
+        }
         outcome.sawRunFinished = true;
         runEndedWithError.value = false;
         failedRunMayHaveChangedWorkspace.value = false;
@@ -1083,6 +1147,8 @@ export const useProjectStore = defineStore('project', () => {
     runProjectId: string;
     runNumber: number;
     seqBeforeRun: number;
+    /** 附着模式下已知的目标 run ID，用于收尾同步时核对服务端是否已切到并发新轮。 */
+    expectedRunId?: string | null;
     /** 附着模式直接传入已握手的 SSE Response；发起模式通过 `openStream` 打开。 */
     response?: Response;
     openStream?: (stillCurrent: () => boolean) => Promise<Response | null>;
@@ -1104,6 +1170,7 @@ export const useProjectStore = defineStore('project', () => {
     runProjectId,
     runNumber,
     seqBeforeRun,
+    expectedRunId,
     response: attachedResponse,
     openStream,
     liveAssistant,
@@ -1120,6 +1187,7 @@ export const useProjectStore = defineStore('project', () => {
     const outcome: ConsumeRunStreamOutcome = {
       sawRunFinished: false,
       sawTerminalRunError: false,
+      consumedRunId: expectedRunId ?? null,
     };
     // 服务端明确拒绝了这一轮（4xx/5xx 响应）：没有一轮在跑，眼前的报错就是结果，不用去对齐。
     let refused = false;
@@ -1190,8 +1258,12 @@ export const useProjectStore = defineStore('project', () => {
             && conversationNumber.value != null
           ) {
             try {
-              // 这一轮已经完整画出来了：游标直接拨到最新，并拉回服务端权威的 pending_questions。
-              await syncConversationOnce({ pullEvents: false });
+              // 这一轮已经完整画出来了：游标直接拨到最新，并拉回服务端权威的 pending_questions；
+              // 若服务端已切到另一轮运行中，syncConversationOnce 会改为重新绑定并附着新流，不跳水位。
+              await syncConversationOnce({
+                pullEvents: false,
+                finishedRunId: outcome.consumedRunId,
+              });
             } catch {
               // 发送结果已展示，追赶失败不覆盖当前消息。
             }
@@ -1211,12 +1283,15 @@ export const useProjectStore = defineStore('project', () => {
     cancelLiveRun();
     const token = enterToken;
     const stillBound = () => enterToken === token;
+    // 同一会话从准备中切到实时流时，握手和拉历史都要等网络，保留当前首句直到新历史就绪。
+    if (conversationId.value !== state.conversation_id) {
+      messages.value = [];
+      resetApplyCtx();
+    }
     applyState(state);
     uiEventSeq.value = 0;
     // 清在拉第一页之前：这一页失败的话，游标就该是「不知道能往前翻到哪」，而不是上一个会话的。
     resetEarlierHistoryState();
-    messages.value = [];
-    resetApplyCtx();
 
     const project = projectId.value;
     const number = conversationNumber.value;
@@ -1303,7 +1378,7 @@ export const useProjectStore = defineStore('project', () => {
           skipUiEventsForRunId: attachedStream.activeRunId,
         });
         status.value = 'thinking';
-        const { response, controller, runGeneration } = attachedStream;
+        const { response, controller, runGeneration, activeRunId } = attachedStream;
         void runLiveStream({
           mode: 'attach',
           controller,
@@ -1311,28 +1386,40 @@ export const useProjectStore = defineStore('project', () => {
           runProjectId: project,
           runNumber: number,
           seqBeforeRun,
+          expectedRunId: activeRunId,
           response,
         });
         return;
       }
 
       applyHistoryPage(historyData);
+      // worker 先写输入，再请求 Runtime。两步之间退出时历史中只有这一条输入，仍需展示失败原因。
+      const records = historyData.records || [];
+      if (!records.length || (records.length === 1 && records[0].user_message)) {
+        applyInitialRunPlaceholder(state.initial_run);
+      }
     } catch (error) {
       releaseAttachedStream();
       // 切走之后这段历史已经不属于眼前的项目，错误不能写到新对话上，也不再往外抛。
       if (!stillBound()) return;
       console.error('[project] 会话历史加载失败', error);
-      messages.value.push(createHistoryErrorMessage());
+      messages.value = [createHistoryErrorMessage()];
       // 回放到一半断掉的话，byId / toolCalls 里攒着的是半条消息、半次工具调用。清掉，免得后面
       // 直播来的事件按 id 认回这些残骸，续写到一个根本没画完的块上。
       resetApplyCtx();
-      status.value = state.running ? 'thinking' : 'idle';
+      const shouldKeepPolling = state.running || state.initial_run?.status === 'pending';
+      status.value = shouldKeepPolling ? 'thinking' : 'idle';
+      if (shouldKeepPolling) {
+        // 保持 thinking 时必须继续追赶轮询，否则没有任何定时器或 SSE 会把界面带回 idle。
+        scheduleCatchUp(true);
+      }
       // 继续往外抛：调用方那句 toast 才是「刚刚这一下失败了」的即时反馈，两者不重复。
       throw error;
     }
 
     if (!stillBound()) return;
-    status.value = state.running ? 'thinking' : 'idle';
+    const pendingInitialRun = state.initial_run?.status === 'pending';
+    status.value = (state.running || pendingInitialRun) ? 'thinking' : 'idle';
     scheduleCatchUp(
       true,
       attachFallbackImmediate ? { immediate: true, force: true } : undefined,
@@ -1489,7 +1576,9 @@ export const useProjectStore = defineStore('project', () => {
       }
       if (token !== enterToken) return;
       const bound = bindConversation(state);
-      startPreviewInBackground(state);
+      if (state.initial_run?.status !== 'pending') {
+        startPreviewInBackground(state);
+      }
       await bound;
     } finally {
       if (token === enterToken) entering.value = false;
@@ -1511,7 +1600,9 @@ export const useProjectStore = defineStore('project', () => {
       if (token !== enterToken || projectId.value !== project) return;
       // 归档只读，不拉；回到活跃会话时拉，它的 Runtime 可能在翻归档期间被空闲回收了。
       const bound = bindConversation(state);
-      startPreviewInBackground(state);
+      if (state.initial_run?.status !== 'pending') {
+        startPreviewInBackground(state);
+      }
       await bound;
     } finally {
       if (token === enterToken) entering.value = false;
@@ -1778,6 +1869,7 @@ export const useProjectStore = defineStore('project', () => {
     // 自己发消息就改由这条 SSE 来画。补历史如果还在飞，不能再写进同一条消息。
     stopCatchUp();
     liveRunGeneration += 1;
+    initialRun.value = null;
     const previousPending = [...pendingQuestions.value];
     pendingQuestions.value = [];
 
@@ -1965,6 +2057,7 @@ export const useProjectStore = defineStore('project', () => {
     canStop,
     replicationPending,
     entering,
+    initialRun,
     previewStarting,
     previewStartSeq,
     runEndedWithError,
@@ -1985,8 +2078,8 @@ export const useProjectStore = defineStore('project', () => {
     returnToLiveConversation,
     fetchLiveConversation,
     fetchArchivedConversations,
-    queueInitialMessage,
-    consumeInitialMessage,
+    markCreatedProject,
+    consumeCreatedProject,
     setProjectName,
     pollProjectIntRenaming,
     sendMessage,

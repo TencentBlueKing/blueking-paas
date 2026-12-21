@@ -84,6 +84,11 @@ class E2BProvider(AgentRuntimeProvider):
         # One lock per conversation.
         self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
+    @property
+    def supports_cross_process_runtimes(self) -> bool:
+        """E2B sandbox records live in MySQL, so a Runtime started in Celery is reachable by API pods."""
+        return True
+
     async def ensure(
         self,
         *,

@@ -46,6 +46,10 @@ from app_spark_agent.tools import (
     build_sync_platform_config_tool,
 )
 
+# pydantic-ai 默认每个工具只允许重试 1 次，编码 Agent 调 edit_file 出现两次匹配/参数失误就会整轮崩掉。
+# 放宽工具重试预算（输出校验仍保持默认 1 次），死循环由 capabilities 里的 DetectLoops 负责兜底。
+TOOL_RETRIES = 5
+
 
 class ApiKeyProvider(Protocol):
     """A provider class that authenticates with a plain API key."""
@@ -337,4 +341,5 @@ def create_agent(
         capabilities=capabilities,
         tools=tools,
         output_type=[str, DeferredToolRequests],
+        retries={"tools": TOOL_RETRIES, "output": 1},
     )

@@ -47,6 +47,7 @@ from app_spark_api.publication.exceptions import (
 )
 from app_spark_api.publication.steps import FailureCause, PublicationStepError
 from app_spark_api.utils.api_errors.error_codes import error_codes
+from app_spark_api.utils.concurrency import uninterruptible
 
 if TYPE_CHECKING:
     from django.http import HttpRequest
@@ -82,6 +83,7 @@ async def get_publication(request: HttpRequest, project_id: str = PROJECT_ID):
     url_name="publication-publish",
     summary="把一个版本发布到开发者中心",
 )
+@uninterruptible
 async def publish(request: HttpRequest, payload: PublishRequest, project_id: str = PROJECT_ID):
     """首次发布时同步创建应用，打包、部署在后台进行；已发布时为更新版本，线上旧版本在完成前继续服务。"""
     project = await aget_project_or_404(request, project_id)
@@ -116,6 +118,7 @@ async def publish(request: HttpRequest, payload: PublishRequest, project_id: str
     url_name="publication-interrupt",
     summary="中断进行中的发布",
 )
+@uninterruptible
 async def interrupt_publish(request: HttpRequest, project_id: str = PROJECT_ID):
     """还没提交部署时当场中断；已在开发者中心部署时请求中断，task 随后结束，以部署结果为准。
 
@@ -144,6 +147,7 @@ async def interrupt_publish(request: HttpRequest, project_id: str = PROJECT_ID):
     url_name="publication-unpublish",
     summary="从开发者中心下架项目",
 )
+@uninterruptible
 async def unpublish(request: HttpRequest, project_id: str = PROJECT_ID):
     """归档生产环境，task.kind 为 unpublish，后台查看归档结果直到结束；下架不可中断。
 

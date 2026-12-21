@@ -21,16 +21,18 @@ from typing import Any, Sequence
 
 from attrs import define
 
+from paas_wl.bk_app.cnative.specs.constants import (
+    BKAPP_CODE_ANNO_KEY,
+    ENVIRONMENT_ANNO_KEY,
+    MODULE_NAME_ANNO_KEY,
+    WLAPP_NAME_ANNO_KEY,
+)
 from paas_wl.infras.federation.constants import (
     CLUSTERNET_CLUSTER_NAME_LABEL_KEY,
-    FEDERATION_APP_CODE_LABEL_KEY,
-    FEDERATION_ENVIRONMENT_LABEL_KEY,
     FEDERATION_MANAGED_BY_LABEL_KEY,
     FEDERATION_MANAGED_BY_VALUE,
-    FEDERATION_MODULE_NAME_LABEL_KEY,
     FEDERATION_SUB_CATEGORY_LABEL_KEY,
     FEDERATION_SUB_RESOURCE_TYPE_LABEL_KEY,
-    FEDERATION_WL_APP_NAME_LABEL_KEY,
     ClusternetApiVersion,
     DeletableAuxiliaryType,
     EphemeralPodKind,
@@ -94,12 +96,19 @@ def normalize_k8s_label_value(raw: str) -> str:
     return _truncate_with_hash(cleaned, raw, "-_.") if cleaned else ""
 
 
+def _require_non_empty(value: str, field_name: str) -> str:
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError(f"{field_name} must not be empty")
+    return stripped
+
+
 def build_bkapp_subscription_name(wl_app_name: str) -> str:
-    return normalize_k8s_dns_label(f"sub-bkapp-{wl_app_name}")
+    return normalize_k8s_dns_label(f"sub-bkapp-{_require_non_empty(wl_app_name, 'wl_app_name')}")
 
 
 def build_permanent_auxiliary_subscription_name(wl_app_name: str) -> str:
-    return normalize_k8s_dns_label(f"sub-aux-{wl_app_name}")
+    return normalize_k8s_dns_label(f"sub-aux-{_require_non_empty(wl_app_name, 'wl_app_name')}")
 
 
 def build_deletable_auxiliary_subscription_name(
@@ -109,19 +118,17 @@ def build_deletable_auxiliary_subscription_name(
 ) -> str:
     slug = DeletableAuxiliaryType(resource_type).value
     suffix = f"-{resource_name.strip()}" if resource_name.strip() else ""
-    return normalize_k8s_dns_label(f"sub-{slug}-{wl_app_name}{suffix}")
+    return normalize_k8s_dns_label(f"sub-{slug}-{_require_non_empty(wl_app_name, 'wl_app_name')}{suffix}")
 
 
 def build_ephemeral_pod_subscription_name(pod_kind: EphemeralPodKind, pod_name: str) -> str:
-    if not pod_name.strip():
-        raise ValueError("pod_name must not be empty")
-    return normalize_k8s_dns_label(f"sub-{EphemeralPodKind(pod_kind).value}-{pod_name.strip()}")
+    return normalize_k8s_dns_label(
+        f"sub-{EphemeralPodKind(pod_kind).value}-{_require_non_empty(pod_name, 'pod_name')}"
+    )
 
 
 def build_namespace_subscription_name(namespace: str) -> str:
-    if not namespace.strip():
-        raise ValueError("namespace must not be empty")
-    return normalize_k8s_dns_label(f"sub-ns-{namespace.strip()}")
+    return normalize_k8s_dns_label(f"sub-ns-{_require_non_empty(namespace, 'namespace')}")
 
 
 def build_namespace_subscription_labels() -> dict[str, str]:
@@ -140,10 +147,10 @@ def build_subscription_labels(
 ) -> dict[str, str]:
     labels = {
         FEDERATION_MANAGED_BY_LABEL_KEY: FEDERATION_MANAGED_BY_VALUE,
-        FEDERATION_APP_CODE_LABEL_KEY: normalize_k8s_label_value(scope.app_code),
-        FEDERATION_MODULE_NAME_LABEL_KEY: normalize_k8s_label_value(scope.module_name),
-        FEDERATION_ENVIRONMENT_LABEL_KEY: normalize_k8s_label_value(scope.environment),
-        FEDERATION_WL_APP_NAME_LABEL_KEY: normalize_k8s_label_value(scope.wl_app_name),
+        BKAPP_CODE_ANNO_KEY: normalize_k8s_label_value(scope.app_code),
+        MODULE_NAME_ANNO_KEY: normalize_k8s_label_value(scope.module_name),
+        ENVIRONMENT_ANNO_KEY: normalize_k8s_label_value(scope.environment),
+        WLAPP_NAME_ANNO_KEY: normalize_k8s_label_value(scope.wl_app_name),
         FEDERATION_SUB_CATEGORY_LABEL_KEY: SubscriptionCategory(category).value,
     }
     if resource_type:
@@ -160,7 +167,7 @@ def build_env_subscription_selector_labels(
     """构造按 env（wl_app）批量查询/清理平台自管 Subscription 的 label dict"""
     labels = {
         FEDERATION_MANAGED_BY_LABEL_KEY: FEDERATION_MANAGED_BY_VALUE,
-        FEDERATION_WL_APP_NAME_LABEL_KEY: normalize_k8s_label_value(wl_app_name),
+        WLAPP_NAME_ANNO_KEY: normalize_k8s_label_value(wl_app_name),
     }
     if category is not None:
         labels[FEDERATION_SUB_CATEGORY_LABEL_KEY] = SubscriptionCategory(category).value

@@ -31,20 +31,15 @@ class FederationSchedulingStrategy(StrStructuredEnum):
 
 # BCS / Clusternet standard annotations & labels
 POD_CLUSTER_ID_ANNO_KEY = "bkbcs.tencent.com/cluster-id"
-HOST_NS_CLUSTER_RANGE_ANNO_KEY = "federation.bkbcs.tencent.com/cluster-range"
 CLUSTERNET_CLUSTER_NAME_LABEL_KEY = "clusters.clusternet.io/cluster-name"
 CLUSTERNET_CLUSTER_ID_LABEL_KEY = "clusters.clusternet.io/cluster-id"
 CLUSTERNET_SUBS_UID_LABEL_KEY = "apps.clusternet.io/subs.uid"
 
-# Platform-managed Subscription ownership labels
-FEDERATION_MANAGED_BY_LABEL_KEY = "paas.bk.tencent.com/managed-by"
-FEDERATION_MANAGED_BY_VALUE = "bk-paas"
-FEDERATION_APP_CODE_LABEL_KEY = "paas.bk.tencent.com/app-code"
-FEDERATION_MODULE_NAME_LABEL_KEY = "paas.bk.tencent.com/module-name"
-FEDERATION_ENVIRONMENT_LABEL_KEY = "paas.bk.tencent.com/environment"
-FEDERATION_WL_APP_NAME_LABEL_KEY = "paas.bk.tencent.com/wl-app-name"
-FEDERATION_SUB_CATEGORY_LABEL_KEY = "paas.bk.tencent.com/subscription-category"
-FEDERATION_SUB_RESOURCE_TYPE_LABEL_KEY = "paas.bk.tencent.com/subscription-resource-type"
+# Platform-managed Subscription labels (app/module/env/wl_app reuse cnative.specs.constants)
+FEDERATION_MANAGED_BY_LABEL_KEY = "app.kubernetes.io/managed-by"
+FEDERATION_MANAGED_BY_VALUE = "bk-paas3"
+FEDERATION_SUB_CATEGORY_LABEL_KEY = "bkapp.paas.bk.tencent.com/subscription-category"
+FEDERATION_SUB_RESOURCE_TYPE_LABEL_KEY = "bkapp.paas.bk.tencent.com/subscription-resource-type"
 
 
 class SubscriptionCategory(StrStructuredEnum):

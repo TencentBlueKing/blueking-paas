@@ -19,7 +19,6 @@ from datetime import datetime, timezone
 from unittest import mock
 
 from paas_wl.infras.federation.constants import ClusternetApiVersion
-from paas_wl.infras.federation.fakes import FakeFederationTopologyProvider
 from paas_wl.infras.federation.topology import (
     FederationMemberMetadata,
     FederationTopology,
@@ -27,6 +26,7 @@ from paas_wl.infras.federation.topology import (
     parse_managed_cluster,
 )
 from paas_wl.infras.resources.base import crd
+from tests.paas_wl.infras.federation.fakes import FakeFederationTopologyProvider
 
 SAMPLE_MCLS = {
     "metadata": {

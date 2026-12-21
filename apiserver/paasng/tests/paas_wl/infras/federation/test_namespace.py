@@ -17,17 +17,8 @@
 
 import pytest
 
-from paas_wl.infras.federation.constants import HOST_NS_CLUSTER_RANGE_ANNO_KEY
-from paas_wl.infras.federation.fakes import FakeFederationNamespaceProvisioner
-from paas_wl.infras.federation.namespace import FederationNamespaceNotReadyError, parse_cluster_range_annotation
-
-
-def test_parse_cluster_range_annotation():
-    assert parse_cluster_range_annotation({HOST_NS_CLUSTER_RANGE_ANNO_KEY: "bcs-k8s-10001, bcs-k8s-10002"}) == [
-        "bcs-k8s-10001",
-        "bcs-k8s-10002",
-    ]
-    assert parse_cluster_range_annotation(None) == []
+from paas_wl.infras.federation.namespace import FederationNamespaceNotReadyError
+from tests.paas_wl.infras.federation.fakes import FakeFederationNamespaceProvisioner
 
 
 def test_fake_namespace_provisioner_branches():

@@ -66,6 +66,9 @@ def test_subscription_names_are_valid_unique_and_collision_safe():
     # Deterministic truncation for long identifiers
     assert normalize_k8s_dns_label(f"sub-bkapp-{wl}") == normalize_k8s_dns_label(f"sub-bkapp-{wl}")
 
+    with pytest.raises(ValueError, match="must not be empty"):
+        build_bkapp_subscription_name("   ")
+
 
 def test_env_selector_matches_ownership_labels():
     labels = build_subscription_labels(
@@ -73,6 +76,9 @@ def test_env_selector_matches_ownership_labels():
         SubscriptionCategory.DELETABLE_AUXILIARY,
         resource_type=DeletableAuxiliaryType.DOMAIN_GROUP_MAPPING.value,
     )
+    assert labels["app.kubernetes.io/managed-by"] == "bk-paas3"
+    assert labels["bkapp.paas.bk.tencent.com/code"] == "demo_app"
+    assert labels["bkapp.paas.bk.tencent.com/wl-app-name"] == SCOPE.wl_app_name
     selector = build_env_subscription_selector_labels(
         SCOPE.wl_app_name,
         category=SubscriptionCategory.DELETABLE_AUXILIARY,

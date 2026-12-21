@@ -79,6 +79,8 @@ class FederationTopology:
 
     def get_member_metadata(self, bcs_cluster_id: str) -> FederationMemberMetadata | None:
         target = bcs_cluster_id.strip().lower()
+        if not target:
+            return None
         return next((m for m in self.members if m.bcs_cluster_id.lower() == target), None)
 
     def find_managed_cluster(self, bcs_cluster_id: str) -> ManagedClusterStatus | None:

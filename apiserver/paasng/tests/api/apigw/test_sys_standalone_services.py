@@ -83,6 +83,32 @@ def instance_id(sys_app_spark_api_client) -> str:
 
 
 class TestEnsure:
+    @pytest.mark.parametrize("version", ["2.0.0", "2.0.3", "2.0.4"])
+    def test_gcs_mysql_provision(self, sys_app_spark_api_client, settings, stub_remote_client, version):
+        """旧版预分配 ID，新版仍走远端幂等接口；调用方用相同的请求找回实例。"""
+        service = make_remote_service_data(MYSQL_SERVICE_ID, "gcs_mysql", [MYSQL_PLAN_ID])
+        settings.STANDALONE_SERVICE_PLANS["gcs_mysql"] = settings.STANDALONE_SERVICE_PLANS["mysql"]
+        url = "/sys/api/standalone_services/services/gcs_mysql/instances/"
+        client = stub_remote_client
+        with (
+            store_remote_services([service], version=version),
+            mock.patch.object(client, "provision_instance", wraps=client.provision_instance) as legacy,
+            mock.patch.object(
+                client, "idempotent_provision_instance", wraps=client.idempotent_provision_instance
+            ) as idem,
+        ):
+            first = sys_app_spark_api_client.post(url, data=ENSURE_DATA)
+            assert first.status_code == status.HTTP_200_OK, first.json()
+            assert first.json()["credentials"]["GCS_MYSQL_NAME"] == "instance-1"
+            assert sys_app_spark_api_client.post(url, data=ENSURE_DATA).json() == first.json()
+
+        if version == "2.0.4":
+            idem.assert_called_once()
+            legacy.assert_not_called()
+        else:
+            legacy.assert_called_once()
+            idem.assert_not_called()
+
     def test_ensure(self, sys_app_spark_api_client, stub_remote_client):
         resp = sys_app_spark_api_client.post(ENSURE_URL, data={**ENSURE_DATA, "operator": "admin"})
 

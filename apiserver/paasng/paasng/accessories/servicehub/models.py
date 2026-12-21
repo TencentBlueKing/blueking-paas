@@ -236,6 +236,8 @@ class StandaloneServiceInstance(AuditedModel):
     service_id = Char32UUIDField(verbose_name="远程增强服务 ID")
     plan_id = Char32UUIDField(verbose_name="远程增强服务 Plan ID")
     instance_id = Char32UUIDField(verbose_name="远程增强服务实例 ID", unique=True)
+    # 旧版服务先在本地预留 UUID，远端确认实例存在后才清除此标记
+    provisioning = models.BooleanField(verbose_name="待确认远程实例创建结果", default=False, db_default=False)
     key = models.CharField(
         verbose_name="键",
         max_length=64,

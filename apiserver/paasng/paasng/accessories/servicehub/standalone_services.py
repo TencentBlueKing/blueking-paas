@@ -18,8 +18,8 @@
 """独立增强服务实例：不归属于开发者中心应用，由第三方系统直接申请和管理的增强服务实例
 
 有的系统需要在没有开发者中心应用时就使用增强服务，例如 AppSpark 项目在首次发布前就要用 MySQL。
-这类实例直接调用远程增强服务的幂等创建接口申请，只使用为归属方配置的专用方案，不经过应用模块的绑定流程，
-也不参与常规的方案选择。
+这类实例只使用为归属方配置的专用方案，不经过应用模块的绑定流程，也不参与常规的方案选择。
+优先使用远程服务的幂等创建接口，不支持时由 apiserver 预登记实例 ID，按 ID 找回申请结果。
 
 apiserver 只记录实例的归属方（owner），实例在归属方内部分配给谁由归属方自己记录。归属方申请时提供的键（key）
 是一个幂等键：同一归属方、同一服务下相同的键对应同一个实例，以便归属方重试或并发申请时不重复创建。
@@ -87,6 +87,13 @@ class StandaloneServicePlan:
     plan_id: str
     params_tmpl: Dict[str, str]
 
+    def check_binding(self, record: StandaloneServiceInstance, service_name: str):
+        """同一个键在实例释放前不能换方案。"""
+        if not _is_same_uuid(record.plan_id, self.plan_id):
+            raise StandaloneServiceKeyConflict(
+                f"key {record.key} has been used with plan {record.plan_id} of service {service_name}"
+            )
+
 
 class StandaloneServiceInstanceManager:
     """Manage the standalone service instances of an owner.
@@ -106,7 +113,7 @@ class StandaloneServiceInstanceManager:
 
         The instance is registered by the service ID, so that it's still found after the service is renamed.
 
-        If the registered instance no longer exists in the remote service, a new one is provisioned.
+        A missing instance is recreated only if its previous creation was confirmed.
 
         :param plan_name: The name of the plan configured for the owner, see `settings.STANDALONE_SERVICE_PLANS`.
         :param key: The idempotency key provided by the owner, the same key maps to the same instance of a service,
@@ -120,11 +127,7 @@ class StandaloneServiceInstanceManager:
         plan = self._get_plan(service, plan_name)
         record = StandaloneServiceInstance.objects.filter(owner=self.owner, service_id=service.uuid, key=key).first()
         if record:
-            # 远程服务按 key 识别实例，同一个 key 不能用不同方案再建一个实例
-            if not _is_same_uuid(record.plan_id, plan.plan_id):
-                raise StandaloneServiceKeyConflict(
-                    f"key {key} has been used with plan {record.plan_id} of service {service.name}"
-                )
+            plan.check_binding(record, service.name)
             try:
                 return self._get_info(record)
             except SvcInstanceNotFound:
@@ -164,6 +167,9 @@ class StandaloneServiceInstanceManager:
             return
 
         try:
+            if record.provisioning:
+                # 创建还在执行时 DELETE 也可能返回 404，不能据此解除占用，否则会留下无人管理的实例。
+                self._get_info(record)
             client = self._get_client(str(record.service_id))
             # 同步删除：异步删除只标记待删除，实际回收依赖 apiserver 按应用解绑记录（UnboundRemoteServiceEngineAppAttachment）
             # 执行的定时任务，独立实例没有这类记录，异步删除的资源不会被回收
@@ -237,11 +243,7 @@ class StandaloneServiceInstanceManager:
             raise StandaloneServicePlanNotConfigured(f"active plan {plan_id} not found in service {service.name}")
         if not self.store.get_source_config(str(service.uuid)).is_ready:
             raise StandaloneServicePlanNotConfigured(f"remote service {service.name} is not ready")
-        # 相同幂等键的并发申请只建一个实例，依赖远程服务按幂等键创建实例
-        if not service.supports_idempotent_provision():
-            raise StandaloneServicePlanNotConfigured(
-                f"remote service {service.name} does not support idempotent provision"
-            )
+
         return StandaloneServicePlan(plan_id=str(plan.uuid), params_tmpl=conf.get("params") or {})
 
     def _provision(
@@ -250,6 +252,10 @@ class StandaloneServiceInstanceManager:
         """Provision the instance and register it."""
         service_id, service_name = str(service.uuid), service.name
         params = self._render_params(plan.params_tmpl, key, tenant_id, operator)
+
+        # 低版本增强服务不支持幂等处理，由 apiserver 兼容处理
+        if not service.supports_idempotent_provision():
+            return self._provision_legacy(service, plan, key, tenant_id, params)
 
         try:
             client = self._get_client(service_id)
@@ -278,6 +284,38 @@ class StandaloneServiceInstanceManager:
             )
         return record
 
+    def _provision_legacy(
+        self, service: RemoteServiceObj, plan: StandaloneServicePlan, key: str, tenant_id: str, params: Dict[str, str]
+    ) -> StandaloneServiceInstance:
+        """普通接口先执行 Provider 分配资源，再写远端实例表。仅抢到登记的请求可以发起 POST。"""
+        service_id = str(service.uuid)
+        client = self._get_client(service_id)
+        record, created = StandaloneServiceInstance.objects.get_or_create(
+            owner=self.owner,
+            service_id=service_id,
+            key=key,
+            defaults={
+                "tenant_id": tenant_id,
+                "plan_id": plan.plan_id,
+                "instance_id": uuid.uuid4(),
+                "provisioning": True,
+            },
+        )
+        if not created:
+            plan.check_binding(record, service.name)
+            return record
+
+        instance_id = str(record.instance_id)
+        try:
+            client.provision_instance(service_id, plan.plan_id, instance_id, params=params)
+        except Exception as e:
+            # 鉴权、服务或方案查找失败时还没有执行 Provider；超时、5xx 等结果未知时只能按原 ID 查询。
+            if isinstance(e, RClientResponseError) and e.status_code in (401, 403, 404):
+                record.delete()
+            logger.exception("Unable to provision legacy instance %s of %s/%s", instance_id, self.owner, service.name)
+            raise ProvisionInstanceError(f"unable to provision instance for service {service.name}") from e
+        return record
+
     def _render_params(self, params_tmpl: Dict[str, str], key: str, tenant_id: str, operator: str) -> Dict[str, str]:
         params = {
             name: safe_jinja2.StrFormatCompatTemplate(tmpl).render(
@@ -298,12 +336,20 @@ class StandaloneServiceInstanceManager:
             instance_data = self._get_client(service_id).retrieve_instance(instance_id)
         except Exception as e:
             if isinstance(e, RClientResponseError) and e.status_code == 404:
+                if record.provisioning:
+                    # 创建中和结果未知均不能当作实例已被删除。重试只查询预留 UUID，不再发起创建。
+                    raise SvcInstanceNotAvailableError(f"instance {instance_id} provisioning not confirmed") from e
                 raise SvcInstanceNotFound(f"instance {instance_id} not found in remote service") from e
             logger.exception("Unable to retrieve the service instance %s of %s", instance_id, self.owner)
             raise SvcInstanceNotAvailableError(f"unable to retrieve instance {instance_id}") from e
 
         if not _is_same_uuid(instance_data.get("uuid"), instance_id):
             raise SvcInstanceNotAvailableError(f"uuid in data does not match instance {instance_id}")
+
+        if record.provisioning:
+            StandaloneServiceInstance.objects.filter(pk=record.pk, provisioning=True).update(
+                provisioning=False, updated=timezone.now()
+            )
 
         created = instance_data.get("created")
         instance = create_svc_instance_obj_from_remote(

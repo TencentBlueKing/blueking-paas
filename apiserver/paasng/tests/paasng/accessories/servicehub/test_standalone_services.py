@@ -16,14 +16,19 @@
 # to the current version of the project delivered to anyone in the future.
 
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from typing import Dict, Iterator, List
 from unittest import mock
 
 import pytest
+from django.db import connections
 
 from paasng.accessories.servicehub.exceptions import (
+    ProvisionInstanceError,
     StandaloneServiceKeyConflict,
     StandaloneServicePlanNotConfigured,
+    SvcInstanceDeleteError,
     SvcInstanceNotAvailableError,
 )
 from paasng.accessories.servicehub.models import (
@@ -31,6 +36,7 @@ from paasng.accessories.servicehub.models import (
     RemoteServiceModuleAttachment,
     StandaloneServiceInstance,
 )
+from paasng.accessories.servicehub.remote.exceptions import RClientResponseError, RemoteClientError
 from paasng.accessories.servicehub.remote.store import get_remote_store
 from paasng.accessories.servicehub.standalone_services import (
     StandaloneServiceInstanceManager,
@@ -233,18 +239,19 @@ class TestEnsure:
             StandaloneServiceInstanceManager(owner).ensure(service_name, PLAN, KEY, TENANT_ID)
         assert not stub_remote_client.provision_calls
 
-    def test_idempotent_provision_unsupported(self, stub_remote_client, mgr):
-        """并发申请只建一个实例依赖远程服务的幂等创建，不支持时视为未配置。"""
-        store = get_remote_store()
-        store.bulk_upsert(
-            [store.get(MYSQL_SERVICE_ID)],
-            meta_info={"version": "2.0.3"},
-            source_config=store.get_source_config(MYSQL_SERVICE_ID),
-        )
-
-        with pytest.raises(StandaloneServicePlanNotConfigured):
-            mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
-        assert not stub_remote_client.provision_calls
+    @pytest.mark.parametrize("version", ["2.0.3", "1.0.0", None])
+    def test_legacy_provision(self, stub_remote_client, version):
+        """不支持幂等创建的服务均使用普通接口，重复申请复用同一实例。"""
+        service = make_remote_service_data(REDIS_SERVICE_ID, "redis", [REDIS_PLAN_ID])
+        with (
+            store_remote_services([service], version=version),
+            mock.patch.object(stub_remote_client, "idempotent_provision_instance") as idem,
+        ):
+            mgr = StandaloneServiceInstanceManager(OWNER)
+            first = mgr.ensure("redis", PLAN, KEY, TENANT_ID)
+            assert mgr.ensure("redis", PLAN, KEY, TENANT_ID) == first
+            idem.assert_not_called()
+            assert len(stub_remote_client.provision_calls) == 1
 
     def test_instance_missing(self, stub_remote_client, mgr):
         """登记的实例在远程服务中已被删除时，丢弃登记并用同一幂等键重新建实例。"""
@@ -280,6 +287,100 @@ class TestEnsure:
         assert Application.objects.count() == app_count
         assert not RemoteServiceModuleAttachment.objects.filter(service_id=MYSQL_SERVICE_ID).exists()
         assert not RemoteServiceEngineAppAttachment.objects.filter(service_id=MYSQL_SERVICE_ID).exists()
+
+
+class TestLegacyGCSMySQL:
+    @pytest.fixture(autouse=True)
+    def _setup_gcs_mysql(self, settings) -> Iterator[None]:
+        """模拟内部仍在运行的 paas-service 2.0.0。"""
+        settings.STANDALONE_SERVICE_PLANS["gcs_mysql"] = [
+            make_plan_conf(MYSQL_PLAN_ID, [OWNER]),
+            make_plan_conf(MYSQL_PROD_PLAN_ID, [OWNER], name="prod"),
+        ]
+        service = make_remote_service_data(MYSQL_SERVICE_ID, "gcs_mysql", [MYSQL_PLAN_ID, MYSQL_PROD_PLAN_ID])
+        with store_remote_services([service], version="2.0.0"):
+            yield
+
+    def test_reuse_and_release(self, mgr, stub_remote_client):
+        with mock.patch.object(stub_remote_client, "idempotent_provision_instance") as idem:
+            first = mgr.ensure("gcs_mysql", PLAN, KEY, TENANT_ID, operator="admin")
+            assert mgr.ensure("gcs_mysql", PLAN, KEY, TENANT_ID) == first
+            assert mgr.get(first.instance_id) == first
+            idem.assert_not_called()
+
+        assert first.credentials["GCS_MYSQL_NAME"] == "instance-1"
+        assert not StandaloneServiceInstance.objects.get(instance_id=first.instance_id).provisioning
+        assert stub_remote_client.provision_calls[0]["params"] == {
+            "engine_app_name": f"{OWNER}-{KEY}",
+            "operator": "admin",
+        }
+        with pytest.raises(StandaloneServiceKeyConflict):
+            mgr.ensure("gcs_mysql", "prod", KEY, TENANT_ID)
+        assert len(stub_remote_client.provision_calls) == 1
+
+        mgr.release(first.instance_id)
+        assert first.instance_id not in stub_remote_client.instances
+        assert mgr.ensure("gcs_mysql", PLAN, KEY, TENANT_ID).instance_id != first.instance_id
+
+    @pytest.mark.django_db(transaction=True, databases=["default", "workloads"])
+    def test_concurrent_requests(self, mgr, stub_remote_client):
+        """多个连接同时抢同一个键，未读到实例的请求可稍后重试，只有一个请求能创建。"""
+        start = Barrier(10)
+
+        def ensure():
+            try:
+                start.wait(timeout=10)
+                return mgr.ensure("gcs_mysql", PLAN, KEY, TENANT_ID).instance_id
+            except SvcInstanceNotAvailableError:
+                return None
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            requests = [pool.submit(ensure) for _ in range(10)]
+            results = {request.result() for request in requests}
+        instance_id = mgr.ensure("gcs_mysql", PLAN, KEY, TENANT_ID).instance_id
+        assert results - {None} == {instance_id}
+        assert len(stub_remote_client.provision_calls) == 1
+        assert StandaloneServiceInstance.objects.count() == 1
+
+    def test_timeout_and_late_success(self, mgr, stub_remote_client):
+        """POST 超时后，暂时查不到实例不能删登记或重复 POST；远端完成后仍可找回。"""
+        with mock.patch.object(
+            stub_remote_client, "provision_instance", side_effect=RemoteClientError("timeout")
+        ) as post:
+            with pytest.raises(ProvisionInstanceError):
+                mgr.ensure("gcs_mysql", PLAN, KEY, TENANT_ID)
+            record = StandaloneServiceInstance.objects.get()
+            instance_id = str(record.instance_id)
+            assert record.provisioning
+            assert post.call_args.args[2] == instance_id
+            with pytest.raises(SvcInstanceNotAvailableError):
+                mgr.ensure("gcs_mysql", PLAN, KEY, TENANT_ID)
+            with pytest.raises(SvcInstanceNotAvailableError):
+                mgr.get(instance_id)
+            with pytest.raises(SvcInstanceDeleteError):
+                mgr.release(instance_id)
+            post.assert_called_once()
+            assert StandaloneServiceInstance.objects.filter(pk=record.pk, provisioning=True).exists()
+
+        stub_remote_client.provision_instance(MYSQL_SERVICE_ID, MYSQL_PLAN_ID, instance_id, params={})
+        assert mgr.ensure("gcs_mysql", PLAN, KEY, TENANT_ID).instance_id == instance_id
+        record.refresh_from_db()
+        assert not record.provisioning
+        stub_remote_client.delete_instance_synchronously(instance_id)
+        assert mgr.ensure("gcs_mysql", PLAN, KEY, TENANT_ID).instance_id != instance_id
+
+    def test_rejected_before_create(self, mgr, stub_remote_client):
+        """远程明确拒绝请求时，解除预留，修复配置后可以重新申请。"""
+        error = RClientResponseError("forbidden", status_code=403, response_text="")
+        with (
+            mock.patch.object(stub_remote_client, "provision_instance", side_effect=error),
+            pytest.raises(ProvisionInstanceError),
+        ):
+            mgr.ensure("gcs_mysql", PLAN, KEY, TENANT_ID)
+        assert not StandaloneServiceInstance.objects.exists()
+        assert mgr.ensure("gcs_mysql", PLAN, KEY, TENANT_ID).instance_id in stub_remote_client.instances
 
 
 class TestGet:

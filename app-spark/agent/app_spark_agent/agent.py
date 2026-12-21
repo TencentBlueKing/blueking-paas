@@ -33,7 +33,7 @@ from pydantic_ai_harness.shell import LLM_API_KEY_ENV_PATTERNS
 
 from app_spark_agent import settings
 from app_spark_agent.app_arch.stacks import resolve_workspace_stack
-from app_spark_agent.app_supervisor.preview_addons import PreviewAddonEnv, PreviewWorkspace
+from app_spark_agent.app_supervisor.preview_addons import PreviewAddonEnv
 from app_spark_agent.app_supervisor.project_env import uv_environ
 from app_spark_agent.bkaidev.auth import (
     OPENAI_API_KEY_PLACEHOLDER,
@@ -48,6 +48,7 @@ from app_spark_agent.tools import (
     build_read_app_log_tool,
     build_sync_platform_config_tool,
 )
+from app_spark_agent.workspace import DynamicEnvWorkspace
 
 
 class ApiKeyProvider(Protocol):
@@ -309,10 +310,10 @@ def create_agent(
     capabilities: list[AbstractCapability[object]] = [
         # 文件工具、shell、RepoContext 都经 ctx.workspace 访问，工作目录只能设在这里：它们自己的
         # cwd / workspace_dir 已被 harness 弃用并忽略，留着也不生效。FileSystem 的边界默认就是它。
-        PreviewWorkspace(workspace_path, addon_env=addon_env),
+        DynamicEnvWorkspace(workspace_path, env_provider=addon_env.as_dict),
         FileSystem(),
         Shell(
-            # 静态环境仍交给 Shell 过滤；PreviewWorkspace 只补充每次执行时的增强服务连接信息。
+            # 静态环境交给 Shell 过滤，增强服务的连接信息由工作区在执行命令时补充。
             env=uv_environ(os.environ),
             # harness 默认按命令首词拦 rm、rmdir、dd、shutdown 等，模型正常删文件都会被拒；
             # 而首词黑名单 `/bin/rm` 或 `python -c` 就能绕过，本来也不构成安全边界。真正的隔离

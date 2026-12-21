@@ -14,7 +14,7 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-"""The ``APP_SPARK_AGENT_*`` variables every provider hands to the Runtime it starts."""
+"""各类 provider 启动 Runtime 时统一传入的环境变量。"""
 
 from app_spark_api.agent.runtime.constants import ENV_PREFIX
 from app_spark_api.agent.runtime.entities import (

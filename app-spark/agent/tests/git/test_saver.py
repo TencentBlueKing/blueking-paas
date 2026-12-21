@@ -9,14 +9,16 @@ only meaningful against the errors git actually emits.
 from __future__ import annotations
 
 import asyncio
+import re
 import threading
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from app_spark_agent.git.errors import GitError, GitPolicyError
+from app_spark_agent.git.errors import GitCommandError, GitError, GitPolicyError, GitTimeoutError
 from app_spark_agent.git.policy import WorkspacePolicy
+from app_spark_agent.git.runner import GitResult
 from app_spark_agent.git.saver import (
     Checkpoint,
     CheckpointReporter,
@@ -188,7 +190,8 @@ class TestCommitTurn:
         assert len(reported) == 1
         assert reported[0].commit == sha
         assert reported[0].completed is False
-        pinned = plain_git("rev-parse", "app-spark/checkpoint/run-interrupted^{commit}", cwd=bare_remote)
+        assert re.fullmatch(r"v\d{8}-\d{6}-\d{3}", reported[0].tag)
+        pinned = plain_git("rev-parse", f"refs/tags/{reported[0].tag}", cwd=bare_remote)
         assert pinned.strip() == sha
         await saver.aclose()
 
@@ -369,35 +372,60 @@ class TestPolicyReporting:
 class TestCheckpointReporting:
     """What a saved turn tells the control plane, and when it is allowed to call itself saved."""
 
-    async def test_a_pushed_turn_is_reported_with_its_tag_and_context_version(
-        self, saver: WorkspaceSaver, workspace_dir: Path
+    async def test_each_turn_gets_a_millisecond_timestamp_tag(
+        self, saver: WorkspaceSaver, workspace: GitWorkspace, bare_remote: Path
     ) -> None:
+        workspace.ensure_ready()
         reported: list[Checkpoint] = []
         saver.bind_reporter(_collect(reported))
-        await saver.start()
-        (workspace_dir / "app.py").write_text("print('hi')\n")
+        (workspace.path / "app.py").write_text("first\n")
+        first = await commit_turn(saver, run_id="run-1")
+        assert await saver.push_now()
+        (workspace.path / "app.py").write_text("second\n")
+        second = await commit_turn(saver, run_id="run-2", context_version=2)
+        assert second is not None
+        assert await saver.push_now()
 
-        sha = await commit_turn(saver, run_id="run-1", context_version=4)
-        await wait_for_saved(saver)
+        assert [point.commit for point in reported] == [first, second]
+        assert reported[0].tag != reported[1].tag
+        for point in reported:
+            assert re.fullmatch(r"v\d{8}-\d{6}-\d{3}", point.tag)
+            assert plain_git("rev-parse", f"refs/tags/{point.tag}", cwd=bare_remote).strip() == point.commit
 
-        assert [(point.commit, point.tag, point.context_version) for point in reported] == [
-            (sha, "app-spark/checkpoint/run-1", 4)
-        ]
-        await saver.aclose()
+        assert workspace.tag_checkpoint(second) == reported[1].tag
+        assert plain_git("rev-list", "--count", "HEAD", cwd=bare_remote).strip() == "2"
 
-    async def test_the_tag_is_on_the_remote_so_the_commit_cannot_be_collected(
-        self, saver: WorkspaceSaver, workspace_dir: Path, bare_remote: Path
+    def test_a_lost_acknowledgement_reuses_the_remote_tag(
+        self, workspace: GitWorkspace, bare_remote: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # The reason a checkpoint stores a tag at all: a bare SHA that nothing points at is
-        # something the remote may reclaim, and then the "restore point" restores nothing.
-        await saver.start()
-        (workspace_dir / "app.py").write_text("print('hi')\n")
+        workspace.ensure_ready()
+        (workspace.path / "app.py").write_text("first\n")
+        workspace.commit("first")
+        commit = workspace.push()
+        run = workspace.runner.run
+        attempts: list[str] = []
 
-        sha = await commit_turn(saver, run_id="run-1")
-        await wait_for_saved(saver)
+        def push_with_failures(*args: str, **kwargs) -> GitResult:
+            if args[0] != "push" or ":refs/tags/" not in args[-1]:
+                return run(*args, **kwargs)
 
-        pinned = plain_git("rev-parse", "app-spark/checkpoint/run-1^{commit}", cwd=bare_remote)
-        assert pinned.strip() == sha
+            attempts.append(args[-1].split(":refs/tags/")[1])
+            # 首次推送没有到达远端，网络故障应原样失败，留给下次重试。
+            if len(attempts) == 1:
+                raise GitCommandError("push failed")
+
+            # 第二次推送已成功，只是回执丢失，应根据远端标签确认结果。
+            run(*args, **kwargs)
+            raise GitTimeoutError("lost acknowledgement")
+
+        monkeypatch.setattr(workspace.runner, "run", push_with_failures)
+        with pytest.raises(GitCommandError, match="push failed"):
+            workspace.tag_checkpoint(commit)
+
+        tag = workspace.tag_checkpoint(commit)
+        assert attempts[-1] == tag
+        assert workspace.tag_checkpoint(commit) == tag
+        assert plain_git("tag", "--points-at", commit, cwd=bare_remote).split() == [tag]
 
     async def test_a_turn_is_not_saved_until_its_checkpoint_has_been_taken(
         self, saver: WorkspaceSaver, workspace_dir: Path

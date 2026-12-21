@@ -541,6 +541,11 @@ async def test_a_destroyed_workspace_comes_back_from_its_checkpoint(
     first = await wait_for_replication(aapi_client, number)
     checkpoint = await wait_for_checkpoint(conversation_id)
 
+    # 真实 Runtime 上报的 tag 就是可发布版本号。
+    assert checkpoint.completed
+    assert len(checkpoint.tag) == len("v20261125-123456-632")
+    assert checkpoint.tag.startswith("v")
+
     workspace = workspace_root / PROJECT_ID
     original = (workspace / FIRST_NOTE).read_text()
     provider = cast("LocalProcessProvider", get_agent_runtime_provider())

@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -153,10 +154,11 @@ def test_the_checkpoint_tag_is_pinned_on_the_server(
     saved = wait_for_saved(live_client)["workspace"]
     fresh = clone(project_remote, tmp_path / "clone")
     fresh.runner.run("fetch", "origin", "--tags")
-    tags = fresh.runner.run("tag", "--list", "app-spark/checkpoint/*").stdout.split()
-    assert tags, "the turn's commit reached the server with no tag pinning it"
-    pinned = fresh.runner.run("rev-parse", f"{tags[-1]}^{{commit}}").stdout.strip()
-    assert pinned == saved["pushed_sha"]
+    # 每个用例独占一个仓库，首次打标签不会重名，标签时间应与提交时间一致。
+    commit = saved["pushed_sha"]
+    timestamp = fresh.runner.run("log", "-1", "--format=%ct", commit).stdout
+    saved_at = datetime.fromtimestamp(int(timestamp))
+    assert fresh.runner.run("tag", "--points-at", commit).stdout.split() == [f"v{saved_at:%Y%m%d-%H%M%S}"]
 
 
 def test_a_turn_that_wrote_nothing_adds_no_commit(live_client: TestClient) -> None:

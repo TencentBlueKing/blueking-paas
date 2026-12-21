@@ -16,9 +16,8 @@
 
 """发布流程对版本和打包的依赖。
 
-还没有面向用户的版本列表，发布默认发最新版本。版本暂时就是会话检查点的 tag（形如 app-spark/checkpoint/<run_id>）：
-每轮对话结束 Agent 推送一个不可移动的 tag，钉住那一轮的提交。打包用 repository.git.source_packages，
-把 tag 对应的提交打成源码包存进制品库，再签一个带有效期的下载链接给开发者中心。
+可发布版本就是会话里仍保留的、完整结束的检查点。每个会话默认只留最近 10 条，
+中断产生的检查点可以恢复工作区，但不能发布。
 """
 
 from typing import TYPE_CHECKING
@@ -64,16 +63,24 @@ class PackagedSource:
 
 
 async def aversion_exists(project: Project, version_id: str) -> bool:
-    """Return whether the version belongs to the project and can be published."""
-    # 只认本项目会话留下的检查点：tag 名字可以猜，但别的项目的检查点不能拿来发布。
-    return await ConversationCheckpoint.objects.filter(conversation__project=project, tag=version_id).aexists()
+    """判断指定标签是否属于本项目仍保留的可发布检查点。"""
+
+    # 中断的检查点只用于恢复工作区，不能发布。
+    return await ConversationCheckpoint.objects.filter(
+        conversation__project=project, completed=True, tag=version_id
+    ).aexists()
 
 
 async def alatest_version(project: Project) -> str | None:
-    """Return the project's newest version, or None when no conversation has left one yet."""
-    # 按登记先后而不是上下文版本排，理由见 ConversationCheckpointQuerySet.newest_first。
-    checkpoints = ConversationCheckpoint.objects.filter(conversation__project=project).order_by("-created_at", "-pk")
-    return await checkpoints.values_list("tag", flat=True).afirst()
+    """返回最后登记的可发布检查点标签，没有可发布版本时返回 None。"""
+
+    # 检查点在提交和标签都到达远端后才登记，登记顺序就是可发布版本的顺序。
+    return await (
+        ConversationCheckpoint.objects.filter(conversation__project=project, completed=True)
+        .order_by("-created_at", "-pk")
+        .values_list("tag", flat=True)
+        .afirst()
+    )
 
 
 async def apackage_version(project: Project, version_id: str) -> PackagedSource:
@@ -96,7 +103,7 @@ async def apackage_version(project: Project, version_id: str) -> PackagedSource:
     except (SourcePackageError, ForgejoError, ImproperlyConfigured) as exc:
         raise SourcePackagingError("打包源码失败，请稍后重试") from exc
 
-    # tag 带斜杠（app-spark/checkpoint/<run_id>），版本号会出现在部署记录里，只留最后一段。
+    # 制品版本号会出现在部署记录里，标签中的路径只留最后一段。
     name = version_id.rsplit("/", 1)[-1]
     version = f"{name}-{package.commit_sha[:7]}"[-_MAX_ARTIFACT_VERSION_LENGTH:]
     return PackagedSource(version=version, package_url=package_url)

@@ -20,10 +20,9 @@ Runtime 把 commit 和钉住它的 tag 都推到远端之后才上报，所以�
 远端可达，可以直接用来恢复。
 
 检查点和会话上下文是脱钩的。工作区属于 Project，会被多个会话接着开发，远端分支又只能快进，
-所以冷启动时工作区最终落在远端分支的最新提交上，检查点只用来确认「这个会话推过的代码还在那段
-历史里」（见 Runtime 的 ``restore_to``）；上下文属于会话，冷启动总是注入最新归档的那一版（见
-``lifecycle.utils._restore_files``）。没改文件的轮次不产生检查点，所以两者版本号不一致是常态，不是
-异常。``context_version`` 只作为「这次提交是在哪一版上下文时做的」的记录保留下来，供排查用。
+所以冷启动时工作区最终落在远端分支的最新提交上。没改文件的轮次不产生检查点，
+context_version 只记录这次提交在会话中的位置。可发布版本就是仍保留的完整检查点，
+回收后不能再发布，远端 tag 仍保留。
 """
 
 from __future__ import annotations
@@ -86,21 +85,8 @@ def record(
     ui_event_seq: int,
     state_epoch: int,
 ) -> None:
-    """记下一个 Runtime 报上来的检查点。登记完它就是这个会话冷启动时的恢复目标。
+    """登记一个已经到达远端的检查点。同一个 commit 重复上报时更新原行。"""
 
-    幂等：同一个 commit 重复上报会更新原行而不是新建一行。Runtime 在确认回执丢失时**必须**重报
-    同一个检查点，而不是再做一次提交——代码已经在远端了，再提交只会多出一个内容相同的 SHA。
-
-    :param conversation_id: 检查点所属会话。
-    :param run_id: 产生这次提交的 run。
-    :param commit: 已在远端的提交 SHA。
-    :param tag: 钉住该提交的不可移动远端 tag。
-    :param context_version: 做这次提交时会话所在的上下文版本，只作记录。
-    :param completed: 该 run 是否完整结束，只作记录；中断的那一轮提交同样已经在远端分支上。
-    :param log_seq: 原始记录游标。
-    :param ui_event_seq: AG-UI 事件游标。
-    :param state_epoch: 写入时的状态回写代次。
-    """
     # 和回收拿同一把会话锁：回收要按顺序挑出最老的几个删掉，不能和这里的写入交错。
     with transaction.atomic():
         _lock_conversation(conversation_id)
@@ -117,6 +103,8 @@ def record(
                 "state_epoch": state_epoch,
             },
         )
+        # 归档和登记没有先后保证。登记后立刻裁到保留数，避免先归档再登记时多留一条。
+        _reclaim_checkpoints(conversation_id)
 
 
 def latest(conversation_id: Any) -> ConversationCheckpoint | None:
@@ -148,7 +136,8 @@ def reclaim(conversation_id: Any) -> Reclaimed:
 
 
 def _lock_conversation(conversation_id: Any) -> None:
-    """Serialize checkpoint registration and retention for one conversation."""
+    """锁住会话，避免同一会话的检查点登记和回收同时进行。"""
+
     Conversation.objects.select_for_update().only("pk").get(pk=conversation_id)
 
 

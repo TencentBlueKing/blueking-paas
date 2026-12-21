@@ -1,30 +1,24 @@
-"""The workspace as a Git working tree: attach it to a remote, commit it, push it, restore it.
+"""管理工作区的 Git 操作，包括关联远端仓库、提交、推送和恢复。
 
-Nothing here knows about runs, conversations, or HTTP. That separation is the point of the stage
-this module lands in: the end-of-run barrier is a bad place to discover that Git behaves
-differently than assumed, so every Git behaviour worth relying on is settled and tested here
-first, against real ``git`` processes and a real remote.
+这里不依赖对话、运行状态或 HTTP，便于用真实的 Git 进程和远端仓库独立验证保存行为。
 
-Two invariants hold throughout and are not configurable:
-
-- **One remote, one branch.** Every push targets ``refs/heads/<branch>`` on ``origin``. Nothing
-  in this module names another ref, so "which branch did that turn land on" has one answer.
-- **No force, ever.** A rejected push is reported as :class:`GitDivergedError` and left for a
-  human or a higher layer to resolve. The remote refuses non-fast-forward pushes for the same
-  reason, and that refusal is what stops a stale Runtime from overwriting live work -- a force
-  flag here would be a way around the only defence there is.
+工作分支推送成功后，才用检查点标签固定该提交。分支和标签都不强制推送：
+分支历史分叉时需要人工处理。检查点标签用本地时间加毫秒命名，名字被占用时再取一次当前时间。
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
 from app_spark_agent import settings
 from app_spark_agent.git.errors import (
+    GitAuthError,
     GitCommandError,
     GitDivergedError,
     GitNotConfiguredError,
@@ -46,6 +40,16 @@ _DIVERGED_MARKERS = (
     "non-fast-forward",
     "fetch first",
 )
+
+_TAG_TIME_FORMAT = "v%Y%m%d-%H%M%S"
+CHECKPOINT_TAG_REGEX = re.compile(r"^v\d{8}-\d{6}-\d{3}$")
+
+
+def make_checkpoint_tag() -> str:
+    """用当前本地时间生成检查点标签，精确到毫秒。"""
+
+    now = datetime.now()
+    return f"{now.strftime(_TAG_TIME_FORMAT)}-{now.microsecond // 1000:03d}"
 
 
 @dataclass(frozen=True)
@@ -275,40 +279,99 @@ class GitWorkspace:
         logger.info("pushed %s to %s", head, remote.branch)
         return head
 
-    def tag_checkpoint(self, name: str, commit: str) -> None:
-        """Pin ``commit`` under an immovable remote tag, so it can never be collected.
+    def tag_checkpoint(self, commit: str) -> str:
+        """给已推送的提交打上检查点标签，返回远端确认的标签名。
 
-        A checkpoint that recorded only a SHA would rot: once the commit stops being reachable
-        from any ref, the server is free to garbage-collect it, and the checkpoint silently stops
-        being restorable. Branch protection does not help -- it forbids rewriting history, not
-        an object becoming unreachable.
-
-        Immovable in both directions: the tag is created without ``--force``, and pushed without
-        it, so an existing tag of the same name is never repointed. Re-tagging the same commit
-        under the same name is therefore a no-op rather than an error, which is what makes this
-        safe to retry.
-
-        :param name: Tag name, unique per checkpoint.
-        :param commit: The commit to pin.
-        :raises GitNotConfiguredError: No remote is configured.
-        :raises GitCommandError: The tag exists on the remote pointing at a different commit.
+        标签用进程本地时间，精确到毫秒，形如 v20261125-123456-632。同一提交若远端已有这种
+        标签，重试时沿用，避免回执丢失后打出第二个版本号。名字被占用时再取一次当前时间。
         """
-        remote = self._require_remote()
-        existing = self.runner.run("rev-parse", "--verify", "--quiet", f"refs/tags/{name}", check=False)
-        if not existing.ok:
-            self.runner.run("tag", name, commit)
-        result = self.runner.run(
-            "push",
-            "--no-verify",
-            "origin",
-            f"refs/tags/{name}:refs/tags/{name}",
-            check=False,
-        )
-        if not result.ok:
-            # Either somebody else already pinned this name to a different commit, or the
-            # transport failed. Both need the caller to know; neither is fixed by forcing.
-            raise classify_failure(result)
-        logger.info("pinned checkpoint %s at %s on %s", name, commit, remote.branch)
+
+        self._require_remote()
+
+        # 回执丢失或进程重启后，远端可能已经钉住这次提交。
+        existing = self._existing_checkpoint_tag(commit)
+        if existing is not None:
+            conflict = self._push_checkpoint_tag(commit, existing)
+            if conflict is not None:
+                raise GitCommandError(f"checkpoint tag {existing} is already in use: {conflict}")
+
+            return existing
+
+        # 毫秒冲突极少见，同一轮最多再取一次当前时间。
+        last_conflict = ""
+        for attempt in range(1, 3):
+            tag = make_checkpoint_tag()
+            conflict = self._push_checkpoint_tag(commit, tag)
+            if conflict is None:
+                return tag
+
+            last_conflict = conflict
+            logger.warning(
+                "checkpoint tag %s for %s failed on attempt %d: %s",
+                tag,
+                commit,
+                attempt,
+                conflict,
+            )
+
+        raise GitCommandError(f"checkpoint tag for {commit} is already in use: {last_conflict}")
+
+    def _existing_checkpoint_tag(self, commit: str) -> str | None:
+        """返回远端已经钉住该提交的检查点标签；没有则 None。"""
+
+        listed = self.runner.run("ls-remote", "--tags", "--refs", "origin").stdout
+        names = []
+        for line in listed.splitlines():
+            sha, ref = line.split("\t", 1)
+            name = ref.removeprefix("refs/tags/")
+            if sha == commit and CHECKPOINT_TAG_REGEX.fullmatch(name):
+                names.append(name)
+
+        if not names:
+            return None
+
+        return min(names)
+
+    def _push_checkpoint_tag(self, commit: str, tag: str) -> str | None:
+        """推送检查点标签。成功返回 None，名字被占用时返回冲突原因。"""
+
+        ref = f"refs/tags/{tag}"
+        local = self.runner.run("rev-parse", "--verify", "--quiet", ref, check=False)
+
+        # 本地已有同名标签且指向别处时，不覆盖用户标签，也不把分歧留给后续 fetch。
+        if local.ok and local.stdout.strip() != commit:
+            return f"local tag already points at {local.stdout.strip()}"
+
+        # 直接按提交 SHA 推送，不会覆盖远端已有标签。
+        try:
+            self.runner.run("push", "--no-verify", "origin", f"{commit}:{ref}")
+        except GitAuthError:
+            raise
+        except GitCommandError:
+            # 连接断开前远端可能已接受推送。查不到标签就保留原错误，不能把网络故障当成重名。
+            remote = self._remote_tag_commit(tag)
+            if remote is None:
+                raise
+
+            if remote != commit:
+                return f"remote tag already points at {remote}"
+
+        # 远端确认后只补建本地缺少的标签，不能移动已有标签。
+        if not local.ok:
+            self.runner.run("update-ref", ref, commit, "")
+
+        return None
+
+    def _remote_tag_commit(self, tag: str) -> str | None:
+        """返回远端该标签指向的提交；远端没有这个标签时返回 None。"""
+
+        listed = self.runner.run("ls-remote", "--refs", "origin", f"refs/tags/{tag}").stdout
+        for line in listed.splitlines():
+            sha, ref = line.split("\t", 1)
+            if ref == f"refs/tags/{tag}":
+                return sha
+
+        return None
 
     def is_ancestor(self, commit: str, descendant: str) -> bool:
         """Whether ``commit`` is reachable from ``descendant``.

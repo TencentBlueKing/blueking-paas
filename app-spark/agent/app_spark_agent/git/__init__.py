@@ -28,19 +28,16 @@ from app_spark_agent.git.policy import (
 )
 from app_spark_agent.git.runner import GitIdentity, GitResult, GitRunner, RemoteConfig
 from app_spark_agent.git.saver import (
-    CHECKPOINT_TAG_PREFIX,
     Checkpoint,
     CheckpointReporter,
     RestoreOutcome,
     SaveState,
     SaveStatus,
     WorkspaceSaver,
-    checkpoint_tag,
 )
 from app_spark_agent.git.workspace import GitWorkspace, StatusEntry, WorkspaceStatus
 
 __all__ = [
-    "CHECKPOINT_TAG_PREFIX",
     "Checkpoint",
     "CheckpointReporter",
     "GitAuthError",
@@ -65,6 +62,5 @@ __all__ = [
     "WorkspacePolicy",
     "WorkspaceSaver",
     "WorkspaceStatus",
-    "checkpoint_tag",
     "get_default_excludes",
 ]

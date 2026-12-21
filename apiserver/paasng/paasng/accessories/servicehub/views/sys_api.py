@@ -102,6 +102,27 @@ class SysManagedModuleServiceViewSet(viewsets.ViewSet, SysManagedAppInPathMixin)
             raise error_codes.CANNOT_BIND_SERVICE.f(str(e))
         return Response()
 
+    @swagger_auto_schema(
+        tags=["增强服务"],
+        operation_id="sys_get_managed_module_service_credentials",
+        responses={200: "credentials 字典"},
+    )
+    def retrieve_credentials(self, request, code, module_name, environment, service_name):
+        """查询所管理应用某环境某增强服务的连接凭据。"""
+        env = self.get_managed_env_via_path()
+        try:
+            service = mixed_service_mgr.find_by_name(name=service_name)
+        except ServiceObjNotFound:
+            raise Http404
+
+        if not mixed_service_mgr.module_is_bound_with(service, env.module):
+            raise Http404
+
+        credentials = mixed_service_mgr.get_env_vars(engine_app=env.engine_app, service=service)
+        if not credentials:
+            raise error_codes.CANNOT_READ_INSTANCE_INFO.f(_("无法获取到有效的配置信息."))
+        return Response(data={"credentials": credentials})
+
 
 class SysRelatedApplicationsInfoViewSet(viewsets.ViewSet):
     permission_classes = [sysapi_client_perm_class(ClientAction.READ_APPLICATIONS)]

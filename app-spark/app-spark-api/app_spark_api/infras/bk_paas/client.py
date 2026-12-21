@@ -24,6 +24,7 @@ AppSpark 角色也只放行 prod。项目发布前预览用的增强服务实例
 """
 
 import json
+from http import HTTPStatus
 from typing import Any, Self
 
 import httpx2
@@ -31,6 +32,7 @@ from django.conf import settings
 
 from app_spark_api.infras.bk_apigw import BKAPI_AUTHORIZATION_HEADER
 from app_spark_api.infras.bk_paas.entities import (
+    CANNOT_READ_INSTANCE_INFO_CODE,
     STANDALONE_SERVICE_INSTANCE_NOT_FOUND_CODE,
     AppBasicInfoValidation,
     ArchiveOperation,
@@ -235,6 +237,35 @@ class BkPaaSClient:
         # 成功时没有响应体，不能按 JSON 读。
         if not response.is_success:
             raise _build_api_error(response)
+
+    async def get_service_credentials(
+        self, code: str, module: str, service_name: str, *, environment: str = "prod"
+    ) -> dict[str, str] | None:
+        """Return credentials of a bound add-on service in one environment, or None when unbound.
+
+        已绑定但还没分配实例时开发者中心返回 CANNOT_READ_INSTANCE_INFO，按未就绪处理，返回空字典。
+        网关自己的 404（数字 code）仍按对接错误抛出，不与「未绑定」混淆。
+
+        :param service_name: 增强服务在开发者中心注册的名字，如 mysql。
+        :param environment: 环境名，AppSpark 只支持 prod。
+        :return: 连接用的环境变量；未绑定为 None；已绑定未分配实例为 {}。
+        """
+        response = await self._client.get(
+            f"{self._build_module_path(code, module)}/envs/{environment}/service_bindings/{service_name}/"
+        )
+        try:
+            payload = read_gateway_json(response)
+        except BkPaaSApiError as exc:
+            if exc.status_code == HTTPStatus.NOT_FOUND and (exc.code is None or not str(exc.code).isdigit()):
+                return None
+            if exc.code == CANNOT_READ_INSTANCE_INFO_CODE:
+                return {}
+            raise
+
+        credentials = payload.get("credentials") if isinstance(payload, dict) else None
+        if not isinstance(credentials, dict):
+            raise BkPaaSUnavailableError("Unreadable service credentials response: missing credentials object")
+        return {str(key): str(value) for key, value in credentials.items()}
 
     async def ensure_standalone_instance(
         self, service_name: str, *, plan: str, key: str, tenant_id: str, operator: str | None = None

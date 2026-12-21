@@ -14,10 +14,11 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-"""为项目开通、释放增强服务的预览实例。
+"""为项目开通、释放增强服务的预览实例，并查询预览 / 正式环境的连接信息。
 
 预览实例是开发者中心的独立增强服务实例，建在为 AppSpark 配置的方案上，不挂在任何应用下；本服务只记
-哪个项目的哪种服务用哪个实例。连接信息含密码，只透传给调用方，不落库也不进日志。
+哪个项目的哪种服务用哪个实例。正式实例在发布部署后由开发者中心分配。连接信息含密码，只透传给调用方，
+不落库也不进日志。
 """
 
 from __future__ import annotations
@@ -26,10 +27,12 @@ import logging
 from http import HTTPStatus
 from typing import TYPE_CHECKING
 
+import attrs
 import httpx2
 from asgiref.sync import sync_to_async
 
 from app_spark_api.addons.constants import AddonKind, PreviewStatus
+from app_spark_api.addons.entities import MysqlConnection
 from app_spark_api.addons.exceptions import AddonNotConfiguredError, AddonUnavailableError
 from app_spark_api.addons.models import ProjectAddon
 from app_spark_api.addons.specs import get_addon_spec
@@ -43,14 +46,57 @@ from app_spark_api.infras.bk_paas import (
     BkPaaSUnavailableError,
     StandaloneServiceInstance,
 )
+from app_spark_api.publication.models import BkPaaSAppBinding
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from app_spark_api.core.projects.models import Project
 
 logger = logging.getLogger(__name__)
 
 # 增强服务后端一时建不了或读不出实例，稍后重试可能成功。
 _RETRYABLE_CODES = frozenset({CANNOT_PROVISION_INSTANCE_CODE, CANNOT_READ_INSTANCE_INFO_CODE})
+
+# 与应用模板 config/settings.py 一致：优先 MYSQL_*，再 GCS_MYSQL_*。
+_MYSQL_FIELD_SUFFIXES = ("HOST", "PORT", "NAME", "USER", "PASSWORD")
+_MYSQL_ENV_PREFIXES = ("MYSQL", "GCS_MYSQL")
+
+
+@attrs.frozen
+class MysqlConnectionState:
+    """某一环境的 MySQL 连接查询结果。含密码，不进 repr。"""
+
+    status: str
+    host: str | None = None
+    port: int | None = None
+    name: str | None = None
+    username: str | None = None
+    password: str | None = attrs.field(default=None, repr=False)
+
+    @classmethod
+    def empty(cls, status: str) -> MysqlConnectionState:
+        return cls(status=status)
+
+    @classmethod
+    def from_connection(cls, status: str, connection: MysqlConnection) -> MysqlConnectionState:
+        return cls(
+            status=status,
+            host=connection.host,
+            port=connection.port,
+            name=connection.name,
+            username=connection.username,
+            password=connection.password,
+        )
+
+
+@attrs.frozen
+class MysqlAddonState:
+    """项目 MySQL 增强服务的开通状态与两端连接信息。"""
+
+    enabled: bool
+    preview: MysqlConnectionState
+    prod: MysqlConnectionState
 
 
 async def aensure_addon(project: Project, kind: AddonKind, *, operator: str | None = None) -> dict[str, str]:
@@ -68,6 +114,102 @@ async def aensure_addon(project: Project, kind: AddonKind, *, operator: str | No
     :raises BkPaaSApiError: 开发者中心回了上面两类之外的错误（如幂等键冲突），重试也没用，按内部错误处理。
     """
     return await PreviewInstance(project, kind).aensure(operator=operator)
+
+
+async def aget_mysql_addon(project: Project) -> MysqlAddonState:
+    """查询项目是否启用了 MySQL，以及预览 / 正式环境的连接信息。
+
+    只读：不会申请或刷新实例。正式环境仅在项目已发布到开发者中心且已分配实例时有连接信息。
+    """
+    record = await ProjectAddon.objects.filter(project=project, kind=AddonKind.MYSQL).afirst()
+    enabled = record is not None and record.enabled_at is not None
+    preview = await _aget_preview_mysql(record)
+    prod = await _aget_prod_mysql(project, enabled=enabled)
+    return MysqlAddonState(enabled=enabled, preview=preview, prod=prod)
+
+
+def parse_mysql_connection(env: Mapping[str, str]) -> MysqlConnection | None:
+    """从 MYSQL_* / GCS_MYSQL_* 环境变量解析连接字段；缺一组或不完整时返回 None。"""
+
+    for prefix in _MYSQL_ENV_PREFIXES:
+        values = {suffix: (env.get(f"{prefix}_{suffix}") or "").strip() for suffix in _MYSQL_FIELD_SUFFIXES}
+        if not any(values.values()):
+            continue
+        if not all(values.values()):
+            return None
+        try:
+            port = int(values["PORT"])
+        except ValueError:
+            return None
+        return MysqlConnection(
+            host=values["HOST"],
+            port=port,
+            name=values["NAME"],
+            username=values["USER"],
+            password=values["PASSWORD"],
+        )
+    return None
+
+
+def _active_or_unavailable(
+    credentials: Mapping[str, str], *, project_id: object, environment: str
+) -> MysqlConnectionState:
+    """凭据完整时返回 active，否则记日志并返回 unavailable。"""
+    connection = parse_mysql_connection(credentials)
+    if connection is None:
+        logger.warning("%s MySQL credentials of project %s are incomplete", environment, project_id)
+        return MysqlConnectionState.empty("unavailable")
+    return MysqlConnectionState.from_connection("active", connection)
+
+
+async def _aget_preview_mysql(record: ProjectAddon | None) -> MysqlConnectionState:
+    if record is None or record.enabled_at is None:
+        return MysqlConnectionState.empty("not_enabled")
+
+    status = PreviewStatus(record.preview_status)
+    if status == PreviewStatus.REQUESTING:
+        return MysqlConnectionState.empty("requesting")
+    if status != PreviewStatus.ACTIVE or not record.preview_instance_id:
+        return MysqlConnectionState.empty("released")
+
+    try:
+        async with BkPaaSClient.from_settings() as client:
+            instance = await client.get_standalone_instance(record.preview_instance_id)
+    except BkPaaSConfigurationError, BkPaaSUnavailableError, BkPaaSApiError, httpx2.HTTPError:
+        logger.exception("Unable to read preview MySQL of project %s", record.project_id)
+        return MysqlConnectionState.empty("unavailable")
+
+    if instance is None:
+        return MysqlConnectionState.empty("released")
+    return _active_or_unavailable(instance.credentials, project_id=record.project_id, environment="Preview")
+
+
+async def _aget_prod_mysql(project: Project, *, enabled: bool) -> MysqlConnectionState:
+    if not enabled:
+        return MysqlConnectionState.empty("not_enabled")
+
+    try:
+        binding = await BkPaaSAppBinding.objects.aget(project=project)
+    except BkPaaSAppBinding.DoesNotExist:
+        return MysqlConnectionState.empty("not_published")
+
+    try:
+        service_name = get_addon_spec(AddonKind.MYSQL).service_name
+    except AddonNotConfiguredError:
+        return MysqlConnectionState.empty("unavailable")
+
+    try:
+        async with BkPaaSClient.from_settings() as client:
+            credentials = await client.get_service_credentials(
+                binding.app_code, binding.module_name, service_name, environment="prod"
+            )
+    except BkPaaSConfigurationError, BkPaaSUnavailableError, BkPaaSApiError, httpx2.HTTPError:
+        logger.exception("Unable to read production MySQL of project %s", project.pk)
+        return MysqlConnectionState.empty("unavailable")
+
+    if not credentials:
+        return MysqlConnectionState.empty("not_provisioned")
+    return _active_or_unavailable(credentials, project_id=project.pk, environment="Production")
 
 
 async def arelease_project_addons(project: Project) -> None:

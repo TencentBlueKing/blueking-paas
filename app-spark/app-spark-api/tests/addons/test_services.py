@@ -29,7 +29,7 @@ from app_spark_api.addons import specs
 from app_spark_api.addons.constants import AddonKind, AddonSpec, PreviewStatus
 from app_spark_api.addons.exceptions import AddonNotConfiguredError, AddonUnavailableError
 from app_spark_api.addons.models import ProjectAddon, ProjectAddonManager
-from app_spark_api.addons.services import aensure_addon, arelease_project_addons
+from app_spark_api.addons.services import aensure_addon, arelease_project_addons, parse_mysql_connection
 from app_spark_api.core.projects.models import Project
 from app_spark_api.infras.bk_paas import BkPaaSApiError, BkPaaSClient, BkPaaSConfigurationError
 from tests.conftest import DEFAULT_ADDONS
@@ -430,3 +430,40 @@ async def test_a_failed_release_keeps_the_record_for_a_retry(spark_project, fake
     fake_standalone_services.failure = None
     await arelease_project_addons(spark_project)
     assert (await get_record(spark_project)).preview_status == PreviewStatus.RELEASED
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {
+            "MYSQL_HOST": "10.0.0.1",
+            "MYSQL_PORT": "3306",
+            "MYSQL_NAME": "db",
+            "MYSQL_USER": "u",
+            "MYSQL_PASSWORD": "p",
+        },
+        {
+            "GCS_MYSQL_HOST": "10.0.0.2",
+            "GCS_MYSQL_PORT": "3307",
+            "GCS_MYSQL_NAME": "gdb",
+            "GCS_MYSQL_USER": "gu",
+            "GCS_MYSQL_PASSWORD": "gp",
+        },
+    ],
+)
+def test_parse_mysql_connection_accepts_either_prefix(env):
+    connection = parse_mysql_connection(env)
+
+    assert connection is not None
+    assert connection.host in {"10.0.0.1", "10.0.0.2"}
+    assert connection.port in {3306, 3307}
+    assert "password" not in repr(connection).lower()
+    assert connection.password in {"p", "gp"}
+
+
+def test_parse_mysql_connection_rejects_incomplete_groups():
+    assert (
+        parse_mysql_connection({"MYSQL_HOST": "10.0.0.1", "MYSQL_PORT": "3306", "MYSQL_NAME": "db", "MYSQL_USER": "u"})
+        is None
+    )
+    assert parse_mysql_connection({}) is None

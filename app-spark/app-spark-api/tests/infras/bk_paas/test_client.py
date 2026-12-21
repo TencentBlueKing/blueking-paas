@@ -227,6 +227,43 @@ async def test_binding_a_service_posts_to_the_module_and_accepts_an_empty_body()
     )
 
 
+async def test_getting_service_credentials_reads_the_environment_bindings():
+    requests: list[httpx2.Request] = []
+    credentials = {"MYSQL_HOST": "10.0.0.1", "MYSQL_PASSWORD": "s3cret"}
+    answer = httpx2.Response(200, json={"credentials": credentials})
+
+    async with make_client(answer, requests) as client:
+        result = await client.get_service_credentials("demo", "default", "mysql")
+
+    assert (requests[0].method, requests[0].url.path) == (
+        "GET",
+        "/api/bkpaas3/prod/system/bkapps/applications/demo/modules/default/envs/prod/service_bindings/mysql/",
+    )
+    assert result == credentials
+
+
+async def test_unbound_service_credentials_are_none():
+    answer = httpx2.Response(404, json={"detail": "Not found."})
+
+    async with make_client(answer, []) as client:
+        assert await client.get_service_credentials("demo", "default", "mysql") is None
+
+
+async def test_unprovisioned_service_credentials_are_an_empty_dict():
+    answer = httpx2.Response(400, json={"code": "CANNOT_READ_INSTANCE_INFO", "detail": "未分配实例"})
+
+    async with make_client(answer, []) as client:
+        assert await client.get_service_credentials("demo", "default", "mysql") == {}
+
+
+async def test_a_gateway_404_for_service_credentials_is_not_mistaken_for_unbound():
+    answer = httpx2.Response(404, json={"code": 1640401, "message": "resource not found"})
+
+    async with make_client(answer, []) as client:
+        with pytest.raises(BkPaaSApiError):
+            await client.get_service_credentials("demo", "default", "mysql")
+
+
 async def test_a_refused_service_binding_raises_the_developer_center_error():
     answer = httpx2.Response(403, json={"code": "APP_SPARK_APP_REQUIRED", "detail": "应用不归 AppSpark 管理"})
 

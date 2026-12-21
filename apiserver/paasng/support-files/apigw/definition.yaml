@@ -12,9 +12,9 @@ apigateway:
 
 # 更新了 resource.yaml 后必须修改 title
 release:
-  version: 1.4.28
-  title: "Add app-scoped Agent Sandbox volume file APIs under the /app_scoped/ prefix for app-scoped maintainer role."
-  comment: "Add app-scoped Agent Sandbox volume file APIs (list/stat/preview/delete/download_url) under the /app_scoped/ prefix for maintainers with the NON_SYSTEM_APP_SCOPED_MAINTAINER role."
+  version: 1.4.29
+  title: "Add the API to read managed application add-on credentials."
+  comment: "Add sys_get_managed_module_service_credentials (path /envs/{env}/service_bindings/{service_name}/) for AppSpark to read production add-on credentials of its own applications, grant it to bk-app-spark."
 
 stages:
   - name: "prod"
@@ -181,6 +181,7 @@ grant_permissions:
       - "sys_get_standalone_service_instance"
       - "sys_release_standalone_service_instance"
       - "sys_bind_managed_module_service"
+      - "sys_get_managed_module_service_credentials"
   - bk_app_code: bk_dbm
     grant_dimension: "resource"
     resource_names:

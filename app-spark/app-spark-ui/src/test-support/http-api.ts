@@ -38,6 +38,7 @@ export const publishProject = route('publishProject');
 export const startConversationPreview = route('startConversationPreview');
 export const startConversationRun = route('startConversationRun');
 export const stopConversationRun = route('stopConversationRun');
+export const streamConversationRun = route('streamConversationRun');
 export const unpublishProject = route('unpublishProject');
 export const uploadConversationAttachment = route('uploadConversationAttachment');
 export const validatePublicationAppName = route('validatePublicationAppName');

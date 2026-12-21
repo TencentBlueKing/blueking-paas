@@ -382,6 +382,45 @@ class AgentRuntimeClient:
 
         return AgentRun(run_id, client, response)
 
+    async def attach_run(self, run_id: str) -> AgentRun | None:
+        """Attach to the AG-UI event stream of a run currently in progress on this Runtime.
+
+        Replays every chunk ``run_id`` has emitted so far and follows new ones until the turn ends.
+
+        :param run_id: Identifier of the run to follow. Naming it prevents a late subscriber from
+            attaching to a subsequent turn.
+        :return: The open stream, or ``None`` when ``run_id`` is not the run in progress (including
+            one that has already ended).
+        :raises AgentUnavailableError: If the Runtime cannot be reached or answers unexpectedly.
+        """
+        # No read timeout: the attached stream stays open for as long as the model keeps working.
+        client = self._new_http_client(httpx2.Timeout(self._timeout_seconds, read=None))
+        try:
+            request = client.build_request(
+                "GET",
+                f"/runs/{run_id}/stream",
+                headers={"Accept": "text/event-stream"},
+            )
+            response = await client.send(request, stream=True)
+        except httpx2.HTTPError as exc:
+            await client.aclose()
+            raise AgentUnavailableError(f"Could not attach to run {run_id} on the Agent Runtime: {exc}") from exc
+        except BaseException:
+            await client.aclose()
+            raise
+
+        if response.status_code == HTTPStatus.OK:
+            return AgentRun(run_id, client, response)
+
+        detail = await self._read_error(response)
+        await response.aclose()
+        await client.aclose()
+        if response.status_code == HTTPStatus.NOT_FOUND:
+            return None
+        raise AgentUnavailableError(
+            f"The Agent Runtime refused to stream run {run_id} with {response.status_code}: {detail}"
+        )
+
     async def stop_run(self, run_id: str) -> bool:
         """Ask the Runtime to stop the run in progress, without waiting for it to wind down.
 

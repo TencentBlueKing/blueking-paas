@@ -456,6 +456,39 @@ async def stop_run(conversation: Conversation, run_id: str) -> None:
     :raises RunNotInProgressError: 这一轮已经结束，或者它所在的 Runtime 已经不在了。
     :raises AgentUnavailableError: Runtime 联系不上，或者回了不该回的东西。
     """
+    client = await _require_live_run_client(conversation, run_id)
+    if not await client.stop_run(run_id):
+        raise RunNotInProgressError(f"Run {run_id} of conversation {conversation.id} is not in progress")
+    logger.info("Conversation %s asked its Agent Runtime to stop run %s", conversation.id, run_id)
+
+
+async def attach_run(conversation: Conversation, run_id: str) -> AgentRun:
+    """附着到这个会话正在跑的那一轮的 AG-UI 事件流，从本轮第一条事件起实时转发直到结束。
+
+    用于刷新页面、切换标签页或新打开同一会话时接回实时流；只看不拉，不会为了看流而启动 Runtime。
+    这一轮已经结束时抛出 :exc:`RunNotInProgressError`，调用方应回退到 history / ui-events 读库。
+
+    :param conversation: 这一轮所属的会话。
+    :param run_id: 要订阅的那一轮。点名是为了避免请求晚到时误接到下一轮。
+    :return: 已打开的 SSE 事件流。
+    :raises RunNotFoundError: 这个会话从来没有接受过这一轮。
+    :raises RunNotInProgressError: 这一轮已经结束，或者它所在的 Runtime 已经不在了。
+    :raises AgentUnavailableError: Runtime 联系不上，或者回了不该回的东西。
+    """
+    client = await _require_live_run_client(conversation, run_id)
+    run = await client.attach_run(run_id)
+    if run is None:
+        raise RunNotInProgressError(f"Run {run_id} of conversation {conversation.id} is not in progress")
+    logger.info("Conversation %s attached to stream of run %s", conversation.id, run_id)
+    return run
+
+
+async def _require_live_run_client(conversation: Conversation, run_id: str) -> AgentRuntimeClient:
+    """Return a client for ``conversation``'s live Runtime after verifying ``run_id`` belongs to it.
+
+    Shared by :func:`stop_run` and :func:`attach_run`: neither provisions a Runtime, and both need
+    to tell apart "this run never belonged to this conversation" (404) from "it already ended" (409).
+    """
     handle = await get_agent_runtime_provider().peek(str(conversation.id))
     if handle is None:
         # 没有活跃 Runtime 时不可能有在跑的一轮；按库里记录区分「已结束」还是「查无此轮」。
@@ -465,15 +498,13 @@ async def stop_run(conversation: Conversation, run_id: str) -> None:
 
     client = AgentRuntimeClient(handle)
 
-    # 先认归属，再发停止：run_id 是客户端传来的，不能借这个会话的 Runtime 去试探别的会话。
+    # 先认归属，再操作 Runtime：run_id 是客户端传来的，不能借这个会话的 Runtime 去试探别的会话。
     # 普通对话在启动前就写了 ConversationUserMessage，已结束的恢复 run 会留在 ConversationUiEvent；
     # 正在跑的 ask_user 恢复 run 尚未落库，库里查不到时再用这台会话专属 Runtime 的 /health.run_id 确认归属。
     if not await _has_recorded_run(conversation, run_id) and (await client.health()).run_id != run_id:
         raise RunNotFoundError(f"Conversation {conversation.id} has no run {run_id}")
 
-    if not await client.stop_run(run_id):
-        raise RunNotInProgressError(f"Run {run_id} of conversation {conversation.id} is not in progress")
-    logger.info("Conversation %s asked its Agent Runtime to stop run %s", conversation.id, run_id)
+    return client
 
 
 async def _has_recorded_run(conversation: Conversation, run_id: str) -> bool:

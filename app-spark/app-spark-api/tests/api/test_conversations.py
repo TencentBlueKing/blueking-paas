@@ -866,6 +866,41 @@ async def test_a_turn_can_be_stopped_while_it_runs(aapi_client, project, slow_ag
     assert json.loads(unknown.content)["code"] == "RUN_NOT_FOUND"
 
 
+async def test_a_client_can_attach_to_a_run_stream_in_progress(aapi_client, project, slow_agent):
+    state = await create_conversation(aapi_client)
+    number = state["number"]
+    stream_url = f"/api/projects/{PROJECT_ID}/conversations/{number}/runs/{{run_id}}/stream/"
+    stop_url = f"/api/projects/{PROJECT_ID}/conversations/{number}/runs/{{run_id}}/stop/"
+
+    origin = BrowserReading(await post_run(aapi_client, number, "reload mid-turn"))
+    run_id = await origin.started()
+    # 模拟原标签页刷新断开连接，再按会话状态里的 run_id 重新附着到实时事件流。
+    await origin.close()
+    assert (await read_state(aapi_client, number))["run_id"] == run_id
+
+    attached_resp = await aapi_client.get(stream_url.format(run_id=run_id))
+    assert attached_resp.status_code == HTTPStatus.OK, getattr(attached_resp, "content", b"")
+    assert attached_resp["Content-Type"].startswith("text/event-stream")
+    attached = BrowserReading(attached_resp)
+    assert await attached.started() == run_id
+
+    stopped = await aapi_client.post(stop_url.format(run_id=run_id))
+    assert stopped.status_code == HTTPStatus.ACCEPTED
+    types = event_types(await attached.finished())
+    assert types[0] == "RUN_STARTED"
+    assert types[-1] == "RUN_FINISHED"
+
+    await wait_for_replication(aapi_client, number, after=state)
+
+    # 结束后再附着返回 409 RUN_NOT_RUNNING，查无此轮返回 404 RUN_NOT_FOUND。
+    ended = await aapi_client.get(stream_url.format(run_id=run_id))
+    assert ended.status_code == HTTPStatus.CONFLICT, ended.content
+    assert json.loads(ended.content)["code"] == "RUN_NOT_RUNNING"
+    unknown = await aapi_client.get(stream_url.format(run_id="not-a-run-of-this-conversation"))
+    assert unknown.status_code == HTTPStatus.NOT_FOUND, unknown.content
+    assert json.loads(unknown.content)["code"] == "RUN_NOT_FOUND"
+
+
 async def test_a_turn_on_the_built_in_model_runs_like_one_without_a_model(aapi_client, project, chat_agent):
     # direct 下 AGENT_DIRECT_MODEL_CONFIG.model 是 fake:chat，内置模型的 ID 就是冒号后的 chat。
     state = await create_conversation(aapi_client)

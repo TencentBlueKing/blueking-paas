@@ -261,6 +261,36 @@ async def get_attachment_content(
     )
 
 
+@router.get(
+    "{number}/runs/{run_id}/stream/",
+    response={**ERROR_RESPONSES, HTTPStatus.OK: None},
+    url_name="conversations-stream-run",
+    summary="附着并实时读取正在进行的一轮对话的 AG-UI 事件流",
+)
+async def stream_run(
+    request: HttpRequest,
+    number: int,
+    run_id: str,
+    project_id: str = PROJECT_ID,
+):
+    """附着到正在跑的那一轮对话，从本轮第一条事件起实时转发 AG-UI SSE 事件流。
+
+    - 用于刷新页面、重新打开会话或并发标签页接入实时输出；不会为了读流而拉起新的 Runtime；
+    - 与 `POST .../runs/` 同样只是在「看」这一轮：客户端断开不会打断本轮执行；
+    - `run_id` 来自会话状态接口的 `run_id`；
+    - 这一轮不属于本会话返回 404（`RUN_NOT_FOUND`），已经结束或 Runtime 已不在返回 409（`RUN_NOT_RUNNING`），
+      客户端应据此回退到 `history` / `ui-events` 读库。
+    """
+    # 所有 ORM 操作都在返回 StreamingHttpResponse 之前完成，避免把数据库连接钉在长连接上。
+    conversation = await _get_conversation(request, project_id, number)
+    run = await services.attach_run(conversation, run_id)
+    return StreamingHttpResponse(
+        services.stream_run(run, conversation.id),
+        content_type="text/event-stream",
+        headers=SSE_RESPONSE_HEADERS,
+    )
+
+
 @router.post(
     "{number}/runs/{run_id}/stop/",
     response={**ERROR_RESPONSES, HTTPStatus.ACCEPTED: RunStopResponse},

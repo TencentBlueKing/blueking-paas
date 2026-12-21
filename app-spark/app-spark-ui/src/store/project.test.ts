@@ -102,7 +102,9 @@ test('RUN_STARTED 之前按下的停止，等 RUN_STARTED 到了补发一次', a
 
 test('RUN_STARTED 之前按下停止、SSE 又在 RUN_STARTED 之前断开，恢复时补发停止', async () => {
   const sse = controlledSse();
+  const reattachedSse = controlledSse();
   handlers.startConversationRun = async () => sse.response;
+  handlers.streamConversationRun = async () => reattachedSse.response;
   const sending = store.sendMessage('做个番茄钟');
   await settle();
   await store.stopRun();
@@ -115,6 +117,7 @@ test('RUN_STARTED 之前按下停止、SSE 又在 RUN_STARTED 之前断开，恢
   assert.deepEqual(callsOf('stopConversationRun'), [[PROJECT, NUMBER, RUN]]);
   assert.equal(store.stopping, true);
   assert.equal(store.status, 'thinking');
+  reattachedSse.close();
 });
 
 test('SSE 断开时这一轮已经结束，不再补发停止', async () => {
@@ -249,9 +252,12 @@ test('无法识别的 RUN_ERROR 保守地按历史恢复', async () => {
 
 /** 进入一个正在跑的会话：run ID 来自会话状态。 */
 const enterRunningConversation = async () => {
+  const sse = controlledSse();
+  handlers.streamConversationRun = async () => sse.response;
   serverState = conversationState({ running: true, run_id: RUN });
   await store.enterProject(PROJECT, NUMBER);
   assert.equal(store.canStop, true);
+  return sse;
 };
 
 test('要停的那一轮已经结束，不算失败', async () => {
@@ -604,4 +610,243 @@ test('历史加载失败留有 history-error 占位时提交回答，新开助�
   assert.equal(store.messages.length, 2);
   assert.equal(store.messages[0].id, 'history-error');
   assert.equal(store.messages[1].blocks.some(block => block.text === '收到，继续执行。'), true);
+});
+
+test('进入正在运行的会话时优先附着实时 SSE 流，跳过本轮已入库事件不重复渲染', async () => {
+  const sse = controlledSse();
+  serverState = conversationState({ running: true, run_id: 'run-2', ui_event_seq: 4 });
+  handlers.listHistory = async () => ({
+    records: [
+      {
+        ui_event: null,
+        user_message: { id: 1, run_id: 'run-1', after_seq: 0, created_at: '2026-01-01T00:00:00Z', content: '第一轮', attachments: [] },
+      },
+      {
+        ui_event: { seq: 1, run_id: 'run-1', event: { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' } },
+        user_message: null,
+      },
+      {
+        ui_event: { seq: 2, run_id: 'run-1', event: { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: '第一轮回复' } },
+        user_message: null,
+      },
+      {
+        ui_event: null,
+        user_message: { id: 2, run_id: 'run-2', after_seq: 2, created_at: '2026-01-01T00:01:00Z', content: '第二轮', attachments: [] },
+      },
+      // 库里已经回写了一截 run-2 的事件；附着流会从头回放 run-2，这里不能重复渲染。
+      {
+        ui_event: { seq: 3, run_id: 'run-2', event: { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' } },
+        user_message: null,
+      },
+      {
+        ui_event: { seq: 4, run_id: 'run-2', event: { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: '前半段' } },
+        user_message: null,
+      },
+    ],
+    next_cursor: null,
+    last_seq: 4,
+  });
+  handlers.streamConversationRun = async () => sse.response;
+
+  await store.enterProject(PROJECT, NUMBER);
+
+  // enterProject 不会阻塞在流结束上，且不会触发 ui-events 轮询。
+  assert.equal(store.entering, false);
+  assert.equal(store.status, 'thinking');
+  assert.equal(callsOf('streamConversationRun').length, 1);
+  assert.deepEqual(callsOf('streamConversationRun')[0].slice(0, 3), [PROJECT, NUMBER, 'run-2']);
+  assert.equal(callsOf('listUiEvents').length, 0);
+  // 本地水位停在 run-2 开始前的 seq=2，历史里只保留第一轮 + 第二轮用户消息。
+  assert.equal(store.uiEventSeq, 2);
+  assert.deepEqual(store.messages.map(m => m.role), ['user', 'assistant', 'user']);
+
+  sse.send({ type: 'RUN_STARTED', runId: 'run-2' });
+  sse.send({ type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' });
+  sse.send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: '前半段' });
+  sse.send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: '后半段' });
+  sse.send({ type: 'TEXT_MESSAGE_END', messageId: 'm2' });
+  await settle();
+
+  assert.equal(store.status, 'streaming');
+  const reply = store.messages[store.messages.length - 1];
+  assert.equal(reply.role, 'assistant');
+  assert.equal(reply.blocks.find(b => b.type === 'text')?.text, '前半段后半段');
+
+  serverState = conversationState({ running: false, run_id: null, ui_event_seq: 6 });
+  sse.send({ type: 'RUN_FINISHED' });
+  sse.close();
+  await settle();
+
+  assert.equal(store.status, 'idle');
+  assert.equal(store.uiEventSeq, 6);
+  assert.equal(callsOf('listUiEvents').length, 0);
+});
+
+test('附着到 ask_user_responses 续跑流时原地更新既有提问卡片且不重复', async () => {
+  const sse = controlledSse();
+  serverState = conversationState({ running: true, run_id: 'run-resume', ui_event_seq: 5 });
+  handlers.listHistory = async () => ({
+    records: [
+      {
+        ui_event: null,
+        user_message: { id: 1, run_id: 'run-pause', after_seq: 0, created_at: '2026-01-01T00:00:00Z', content: '做个应用', attachments: [] },
+      },
+      {
+        ui_event: {
+          seq: 1,
+          run_id: 'run-pause',
+          event: { type: 'TOOL_CALL_START', toolCallId: 'call-ask-1', toolCallName: 'ask_user_question' },
+        },
+        user_message: null,
+      },
+      {
+        ui_event: {
+          seq: 2,
+          run_id: 'run-pause',
+          event: {
+            type: 'TOOL_CALL_ARGS',
+            toolCallId: 'call-ask-1',
+            delta: JSON.stringify({ questions: samplePendingQuestion.questions }),
+          },
+        },
+        user_message: null,
+      },
+      {
+        ui_event: { seq: 3, run_id: 'run-pause', event: { type: 'TOOL_CALL_END', toolCallId: 'call-ask-1' } },
+        user_message: null,
+      },
+      {
+        ui_event: {
+          seq: 4,
+          run_id: 'run-resume',
+          event: { type: 'TOOL_CALL_RESULT', toolCallId: 'call-ask-1', content: JSON.stringify({ Style: ['Bold'] }) },
+        },
+        user_message: null,
+      },
+    ],
+    next_cursor: null,
+    last_seq: 4,
+  });
+  handlers.streamConversationRun = async () => sse.response;
+
+  await store.enterProject(PROJECT, NUMBER);
+  sse.send({ type: 'RUN_STARTED', runId: 'run-resume' });
+  sse.send({ type: 'TOOL_CALL_RESULT', toolCallId: 'call-ask-1', content: JSON.stringify({ Style: ['Bold'] }) });
+  sse.send({ type: 'TEXT_MESSAGE_START', messageId: 'm-res', role: 'assistant' });
+  sse.send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm-res', delta: '继续实现中' });
+  sse.send({ type: 'TEXT_MESSAGE_END', messageId: 'm-res' });
+  serverState = conversationState({ running: false, run_id: null, ui_event_seq: 8 });
+  sse.send({ type: 'RUN_FINISHED' });
+  sse.close();
+  await settle();
+
+  assert.equal(store.status, 'idle');
+  assert.equal(store.messages.length, 2);
+  const assistant = store.messages[1];
+  const askBlocks = assistant.blocks.filter(b => b.type === 'ask-user');
+  assert.equal(askBlocks.length, 1);
+  assert.equal(askBlocks[0].askUser?.state, 'answered');
+  assert.deepEqual(askBlocks[0].askUser?.answers, { Style: ['Bold'] });
+  assert.equal(assistant.blocks.some(b => b.text === '继续实现中'), true);
+});
+
+test('附着实时流返回 409 RUN_NOT_RUNNING 时回退完整历史并立即追平到空闲', async () => {
+  let stateReads = 0;
+  handlers.getConversation = async () => {
+    stateReads += 1;
+    return stateReads === 1
+      ? conversationState({ running: true, run_id: RUN, ui_event_seq: 1 })
+      : conversationState({ running: false, run_id: null, ui_event_seq: 2 });
+  };
+  handlers.listHistory = async () => ({
+    records: [
+      {
+        ui_event: null,
+        user_message: { id: 1, run_id: RUN, after_seq: 0, created_at: '2026-01-01T00:00:00Z', content: '你好', attachments: [] },
+      },
+      {
+        ui_event: { seq: 1, run_id: RUN, event: { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' } },
+        user_message: null,
+      },
+    ],
+    next_cursor: null,
+    last_seq: 1,
+  });
+  handlers.streamConversationRun = async () => {
+    throw new RequestError('RUN_NOT_RUNNING', 'This run is not in progress.');
+  };
+  handlers.listUiEvents = async () => ({
+    since: 1,
+    last_seq: 2,
+    exhausted: true,
+    records: [
+      { seq: 2, run_id: RUN, event: { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: '已完成' } },
+    ],
+  });
+
+  await store.enterProject(PROJECT, NUMBER);
+  await settle();
+
+  assert.equal(store.status, 'idle');
+  assert.equal(store.uiEventSeq, 2);
+  const reply = store.messages[store.messages.length - 1];
+  assert.equal(reply.blocks.find(b => b.type === 'text')?.text, '已完成');
+});
+
+test('附着实时流期间点击停止与切换会话均行为正确', async () => {
+  const sse = await enterRunningConversation();
+
+  await store.stopRun();
+  assert.deepEqual(callsOf('stopConversationRun'), [[PROJECT, NUMBER, RUN]]);
+  serverState = conversationState({ running: false, run_id: null, ui_event_seq: 2 });
+  sse.send({ type: 'RUN_FINISHED', outcome: { type: 'cancelled' } });
+  sse.close();
+  await settle();
+
+  assert.equal(store.status, 'idle');
+  assert.equal(store.messages[store.messages.length - 1].stopped, true);
+
+  // 重新附着到会话 1 的运行中流，然后立即切到会话 2：旧流被 abort，后续事件不再污染会话 2。
+  let aborted = false;
+  const sse2 = controlledSse();
+  handlers.getConversation = async (_project, number) => (
+    number === 1
+      ? conversationState({ number: 1, conversation_id: 'c1', running: true, run_id: 'run-live' })
+      : conversationState({ number: 2, conversation_id: 'c2', running: false, run_id: null })
+  );
+  handlers.streamConversationRun = async (_p, _n, _r, signal) => {
+    signal?.addEventListener('abort', () => { aborted = true; });
+    return sse2.response;
+  };
+  handlers.startConversationPreview = async () => ({ outcome: 'starting' });
+
+  await store.enterProject(PROJECT, 1);
+  assert.equal(store.status, 'thinking');
+
+  await store.openConversation(2);
+  assert.equal(aborted, true);
+  assert.equal(store.conversationNumber, 2);
+  assert.equal(store.status, 'idle');
+
+  sse2.send({ type: 'TEXT_MESSAGE_START', messageId: 'stale', role: 'assistant' });
+  sse2.send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'stale', delta: '不应出现' });
+  await settle();
+  assert.equal(store.messages.some(m => m.blocks.some(b => b.text === '不应出现')), false);
+});
+
+test('附着实时流连续半路断开达到上限后降级为轮询，不会无限重连', async () => {
+  serverState = conversationState({ running: true, run_id: RUN, ui_event_seq: 1 });
+  handlers.listUiEvents = async () => ({ since: 1, last_seq: 1, exhausted: true, records: [] });
+  handlers.streamConversationRun = async () => {
+    const broken = controlledSse();
+    queueMicrotask(() => broken.drop());
+    return broken.response;
+  };
+
+  await store.enterProject(PROJECT, NUMBER);
+  // 等待 3 次断流重试跑完并降级到轮询。
+  for (let i = 0; i < 10; i++) await settle();
+
+  assert.equal(callsOf('streamConversationRun').length, 3);
+  assert.equal(store.status, 'thinking');
 });

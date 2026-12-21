@@ -16,8 +16,8 @@ is handed in by the caller as ``finish``.
 """
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic_ai.capabilities import AbstractCapability
@@ -69,9 +69,9 @@ class RunStopper(AbstractCapability[Any]):
 class RunEvents:
     """The encoded SSE chunks of one run, kept for as long as the run is referenced.
 
-    There is one subscriber today, the response that started the run, and it is always late: the
-    task is running before that response is even returned, let alone iterated, so the first
-    chunks exist before anyone reads them. Every subscriber therefore starts from the first chunk.
+    The task is running before even the starting response is iterated, and additional subscribers
+    may attach mid-run via ``GET /runs/{run_id}/stream``; every subscriber therefore starts from
+    the first chunk and follows new ones until the stream closes.
 
     Nothing is trimmed once read. Trimming would buy little -- one turn's events are kilobytes to
     a few megabytes, and they go when the run does -- and would make "from the first chunk" true
@@ -119,6 +119,8 @@ class ActiveRun:
     events: RunEvents
     stopper: RunStopper
     task: asyncio.Task[None]
+    content_type: str = "text/event-stream"
+    response_headers: Mapping[str, str] = field(default_factory=dict)
 
 
 class RunSupervisor:
@@ -156,6 +158,8 @@ class RunSupervisor:
         finish: Callable[[bool], Awaitable[None]],
         release: Callable[[], None],
         record_error: Callable[[str], Awaitable[str]],
+        content_type: str = "text/event-stream",
+        response_headers: Mapping[str, str] | None = None,
     ) -> ActiveRun:
         """Start driving one run, and return it with the task already scheduled.
 
@@ -177,6 +181,9 @@ class RunSupervisor:
         :param record_error: Records a failure that broke the event stream itself, wherever the
             run's events are kept, and returns it encoded as a final chunk -- so that neither a
             subscriber nor a later replay sees a run that just stopped. Must not raise.
+        :param content_type: Media type the stream is served under for both initial and attached
+            subscribers.
+        :param response_headers: Additional encoder headers to carry onto attached subscribers.
         :return: The run now in progress.
         :raises RuntimeClosingError: If shutdown has begun. A run admitted just before it, still
             preparing when the run in progress was stopped, would otherwise start afterwards and
@@ -196,8 +203,28 @@ class RunSupervisor:
             ),
             name=f"run-{run_id}",
         )
-        run = ActiveRun(run_id=run_id, events=buffered, stopper=stopper, task=task)
+        run = ActiveRun(
+            run_id=run_id,
+            events=buffered,
+            stopper=stopper,
+            task=task,
+            content_type=content_type,
+            response_headers=dict(response_headers or {}),
+        )
         self._current = run
+        return run
+
+    def get(self, run_id: str) -> ActiveRun | None:
+        """Return the run in progress if its id matches ``run_id``, else ``None``.
+
+        Naming ``run_id`` prevents a late subscriber from silently attaching to the next turn.
+
+        :param run_id: Identifier of the run the caller wants to follow.
+        :return: The matching :class:`ActiveRun`, or ``None`` if it has ended or never matched.
+        """
+        run = self._current
+        if run is None or run.run_id != run_id:
+            return None
         return run
 
     def request_stop(self, run_id: str) -> bool:

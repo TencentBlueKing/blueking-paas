@@ -74,6 +74,9 @@ class FakeClient:
     # What POST /runs/{id}/stop answers, and the run ids it was asked to stop.
     stop_accepted: bool = True
     stopped: list[str] = []
+    # What GET /runs/{id}/stream answers, and the run ids it was asked to attach to.
+    attached_run: FakeRun | None = None
+    attached: list[str] = []
 
     def __init__(self, handle: AgentRuntimeHandle, **_kwargs: Any) -> None:
         self.handle = handle
@@ -86,6 +89,10 @@ class FakeClient:
     async def stop_run(self, run_id: str) -> bool:
         self.stopped.append(run_id)
         return self.stop_accepted
+
+    async def attach_run(self, run_id: str) -> FakeRun | None:
+        self.attached.append(run_id)
+        return self.attached_run
 
 
 class FakeRun:
@@ -116,4 +123,6 @@ def install_fake_provider(monkeypatch: pytest.MonkeyPatch) -> FakeProvider:
     monkeypatch.setattr(FakeClient, "answer", HEALTH)
     monkeypatch.setattr(FakeClient, "stop_accepted", True)
     monkeypatch.setattr(FakeClient, "stopped", [])
+    monkeypatch.setattr(FakeClient, "attached_run", FakeRun([b'data: {"type":"RUN_FINISHED"}\n\n']))
+    monkeypatch.setattr(FakeClient, "attached", [])
     return fake

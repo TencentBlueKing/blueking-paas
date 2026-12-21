@@ -335,6 +335,36 @@ export const stopConversationRun = (
   )
 );
 
+/**
+ * 附着到正在跑的那一轮对话，返回从本轮首条事件起的 AG-UI SSE Response。
+ *
+ * 用于刷新页面或重新打开会话时接回实时流；这一轮已结束时回 409 `RUN_NOT_RUNNING`，
+ * 由调用方回退到历史与轮询补齐。
+ */
+export const streamConversationRun = async (
+  projectId: string,
+  number: number,
+  runId: string,
+  signal?: AbortSignal,
+): Promise<Response> => {
+  const response = await fetch(resolveApiUrl(
+    `${apiPrefix}/projects/${projectId}/conversations/${number}/runs/${encodeURIComponent(runId)}/stream/`,
+  ), {
+    method: 'GET',
+    credentials: 'include',
+    headers: {
+      Accept: 'text/event-stream',
+    },
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await createRequestError(response, '连接对话事件流失败');
+  }
+
+  return response;
+};
+
 /** 发起一轮对话，返回 AG-UI SSE Response，调用方自行读流 */
 export const startConversationRun = async (
   projectId: string,

@@ -214,6 +214,63 @@ async def test_a_finished_resumed_ask_user_run_reports_not_in_progress(provider,
         await services.stop_run(conversation, "run-answer-done")
 
 
+# --- 附着到正在进行的 run 事件流 ---------------------------------------------------------------
+
+
+@STOP_TESTS
+async def test_attach_run_streams_from_the_runtime_running_the_turn(provider, conversation):
+    await accepted_run(conversation, "run-1")
+
+    run = await services.attach_run(conversation, "run-1")
+
+    assert run is FakeClient.attached_run
+    assert FakeClient.attached == ["run-1"]
+
+
+@STOP_TESTS
+async def test_attach_run_rejects_a_run_of_another_conversation(provider, conversation):
+    with pytest.raises(RunNotFoundError):
+        await services.attach_run(conversation, "run-of-someone-else")
+
+    assert FakeClient.attached == []
+
+
+@STOP_TESTS
+async def test_attach_run_for_unknown_run_with_no_runtime_is_not_found(provider, conversation):
+    provider.handle = None
+
+    with pytest.raises(RunNotFoundError):
+        await services.attach_run(conversation, "run-never-existed")
+
+
+@STOP_TESTS
+async def test_attach_run_with_no_runtime_left_is_not_in_progress(provider, conversation):
+    await accepted_run(conversation, "run-1")
+    provider.handle = None
+
+    with pytest.raises(RunNotInProgressError):
+        await services.attach_run(conversation, "run-1")
+
+
+@STOP_TESTS
+async def test_attach_run_when_runtime_already_finished_is_not_in_progress(provider, conversation):
+    await accepted_run(conversation, "run-1")
+    FakeClient.attached_run = None
+
+    with pytest.raises(RunNotInProgressError):
+        await services.attach_run(conversation, "run-1")
+
+
+@STOP_TESTS
+async def test_attach_run_supports_resumed_ask_user_run_via_runtime_health(provider, conversation):
+    FakeClient.answer = attrs.evolve(HEALTH, run_id="run-answer-1")
+
+    run = await services.attach_run(conversation, "run-answer-1")
+
+    assert run is FakeClient.attached_run
+    assert FakeClient.attached == ["run-answer-1"]
+
+
 # --- 一轮结束时续期 ----------------------------------------------------------------------------
 
 

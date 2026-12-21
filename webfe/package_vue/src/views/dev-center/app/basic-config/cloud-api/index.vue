@@ -248,7 +248,7 @@ export default {
     displayPanels() {
       const panels = [
         { name: 'gatewayApi', label: this.$t('网关API') },
-        { name: 'componentApi', label: this.$t('组件API'), show: this.platformFeature?.ESB_API },
+        { name: 'componentApi', label: this.$t('组件API'), show: this.isEsbEnabled },
         { name: 'mcpServer', label: this.$t('MCP Server'), show: this.userFeature?.MCP_SERVER_API },
         { name: 'appPerm', label: this.$t('已申请的权限') },
         { name: 'applyRecord', label: this.$t('申请记录') },
@@ -256,10 +256,13 @@ export default {
       ];
       return panels.filter(panel => panel.show === undefined || !!panel.show);
     },
+    isEsbEnabled() {
+      return !!this.platformFeature?.ESB_API && !!this.platformFeature?.ESB_ENABLED;
+    },
     typeList() {
       const types = [
         { id: 'gateway', name: this.$t('网关API') },
-        { id: 'component', name: this.$t('组件API'), visible: this.platformFeature?.ESB_API },
+        { id: 'component', name: this.$t('组件API'), visible: this.isEsbEnabled },
         { id: 'mcp', name: this.$t('MCP Server'), visible: this.userFeature?.MCP_SERVER_API },
       ];
       return types.filter(type => type.visible !== false);

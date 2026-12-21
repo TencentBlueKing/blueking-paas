@@ -91,6 +91,8 @@ class FrontendFeatureViewSet(ViewSet):
             "BK_LOG": BK_LOG_DEFAULT_ENABLED,
             # 是否开启前端加密
             "FRONTEND_ENCRYPTION": settings.ENABLE_FRONTEND_ENCRYPT,
+            # 域名 txt 校验文件
+            "DOMAIN_TXT_VERIFICATION": settings.ENABLE_DOMAIN_TXT_VERIFICATION,
         }
 
         return Response(data={**features_reuses_backend_settings, **fronted_features})

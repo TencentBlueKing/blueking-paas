@@ -15,11 +15,20 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
+import re
 from typing import Dict, Optional
 
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.utils.translation import gettext_lazy as _
 from rest_framework.exceptions import ValidationError
 
 from paas_wl.infras.cluster.serializers import IngressConfigSLZ
+
+# 集群名称规则: 3-32 位, 仅允许大小写字母、数字和连字符
+CLUSTER_NAME_PATTERN = r"^[A-Za-z0-9-]+$"
+CLUSTER_NAME_MIN_LENGTH = 3
+CLUSTER_NAME_MAX_LENGTH = 32
+_CLUSTER_NAME_RE = re.compile(CLUSTER_NAME_PATTERN)
 
 
 def validate_ingress_config(ingress_config: Optional[Dict]):
@@ -27,3 +36,12 @@ def validate_ingress_config(ingress_config: Optional[Dict]):
         raise ValidationError("IngressConfig should not be None.")
 
     IngressConfigSLZ(data=ingress_config).is_valid(raise_exception=True)
+
+
+def validate_cluster_name(name: str) -> None:
+    """校验集群名称, 不合法时抛出 Django ValidationError"""
+    if not (CLUSTER_NAME_MIN_LENGTH <= len(name) <= CLUSTER_NAME_MAX_LENGTH) or not _CLUSTER_NAME_RE.fullmatch(name):
+        raise DjangoValidationError(
+            _("集群名称必须为 %(min_length)s-%(max_length)s 个字符，只能包含大小写字母、数字和连字符(-)"),
+            params={"min_length": CLUSTER_NAME_MIN_LENGTH, "max_length": CLUSTER_NAME_MAX_LENGTH},
+        )

@@ -132,6 +132,16 @@ def build_fake_model(scenario: str) -> Model:
                 await asyncio.sleep(settings.FAKE_DELAY_SECONDS)
 
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        # 版本摘要调用不提供工具。只有补丁里确实新增了假模型写出的笔记，才返回对应说明。
+        if name == SCENARIO_WRITE_FILE and not info.function_tools:
+            try:
+                payload = json.loads(last_user_prompt(messages))
+            except json.JSONDecodeError:
+                payload = None
+
+            if isinstance(payload, dict) and "+++ b/fake-agent-note-" in payload.get("git_diff", ""):
+                return ModelResponse(parts=[TextPart(content="feat(workspace): 新增本轮对话笔记")])
+
         # 非流式入口。正常 run 全走 stream，但压缩之类的内部调用可能落到这里，给它一个
         # 说得通的答复，好过让 FunctionModel 抛「必须提供 function」。
         step = plan_step(name, messages)

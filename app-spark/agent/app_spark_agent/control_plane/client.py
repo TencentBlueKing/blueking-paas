@@ -168,6 +168,11 @@ class ControlPlaneClient:
         """
         await self._send("PUT", CHECKPOINT_PATH, checkpoint)
 
+    async def put_checkpoint_summary(self, commit: str, summary: str | None) -> None:
+        """单独回写指定提交的摘要，None 表示本次没有生成可用的说明。"""
+
+        await self._send("PUT", f"{CHECKPOINT_PATH}/summary", {"commit": commit, "summary": summary})
+
     async def get_attachment(self, attachment_id: str) -> AttachmentMeta:
         """Return what one of the conversation's attachments is and where it comes from.
 

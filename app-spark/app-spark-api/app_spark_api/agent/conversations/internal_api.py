@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 from http import HTTPStatus
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 # django-ninja resolves an operation's annotations at runtime to build its request parsers, so
 # a type used in a path parameter cannot live in the TYPE_CHECKING block below.
@@ -162,6 +162,18 @@ class CheckpointRequest(Schema):
     run_id: str = Field(min_length=1, max_length=64, description="产生这次提交的 run")
     context_version: int = Field(ge=0, description="做这次提交时的上下文版本，只作记录")
     completed: bool = Field(description="该 run 是否完整结束并提交了最终上下文")
+    summary_status: Literal["generating", "unavailable"] = Field(
+        default="unavailable", description="登记时的摘要状态，开始生成时为 generating"
+    )
+
+
+class CheckpointSummaryRequest(Schema):
+    """一个已登记版本的摘要结果。"""
+
+    commit: str = Field(min_length=7, max_length=64, description="产生该版本的提交 SHA")
+    summary: str | None = Field(
+        min_length=1, max_length=120, description="提交说明格式的中文变更说明，生成失败时为 null"
+    )
 
 
 class CheckpointResponse(Schema):
@@ -275,10 +287,29 @@ async def put_checkpoint(
         tag=payload.tag,
         context_version=payload.context_version,
         completed=payload.completed,
+        summary_status=payload.summary_status,
         log_seq=await state.alast_seq(conversation_id, state.MESSAGE_CHANNEL),
         ui_event_seq=await state.alast_seq(conversation_id, state.UI_EVENT_CHANNEL),
         state_epoch=conversation.state_epoch,
     )
+    return CheckpointResponse()
+
+
+@router.put(
+    f"{{conversation_id}}/{CHECKPOINT_PATH}/summary",
+    response={**ERROR_RESPONSES, HTTPStatus.OK: CheckpointResponse},
+    url_name="internal-put-checkpoint-summary",
+    summary="回写版本变更说明",
+)
+async def put_checkpoint_summary(
+    request: HttpRequest,
+    payload: CheckpointSummaryRequest,
+    conversation_id: UUID = CONVERSATION_ID,
+) -> CheckpointResponse:
+    """将摘要关联到当前会话已登记的提交。"""
+
+    await _authorized_conversation(request, conversation_id)
+    await checkpoints.afinish_summary(conversation_id, payload.commit, payload.summary)
     return CheckpointResponse()
 
 

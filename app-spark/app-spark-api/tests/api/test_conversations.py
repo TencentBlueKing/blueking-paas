@@ -408,6 +408,40 @@ async def test_a_turn_streams_agui_events_and_changes_the_workspace(
     assert "write my first note" in note.read_text()
 
 
+async def test_version_summary_reaches_publication_and_the_same_remote_commit(
+    aapi_client, project, agent, git_remote_root
+):
+    state = await create_conversation(aapi_client)
+    await run_turn(aapi_client, state["number"], "write my first note")
+    # 检查点出现只说明代码和 tag 已登记，版本此时就能发布。摘要还在后台生成。
+    checkpoint = await wait_for_checkpoint(state["conversation_id"])
+    remote = git_remote_root / ORG / f"{PROJECT_ID}.git"
+
+    # 登记先于摘要。发布接口和控制面、Git Notes 和仓库，两边可能先后完成，要一起等到都有结果。
+    async with asyncio.timeout(REPLICATION_TIMEOUT_SECONDS):
+        while True:
+            response = await aapi_client.get(f"/api/projects/{PROJECT_ID}/publication/")
+            entry = response.json()["version_summaries"][checkpoint.tag]
+            # Notes 挂在 commit 上。这里按 SHA 读，确认说明没有写到别的提交。
+            note = await asyncio.to_thread(
+                subprocess.run,
+                ["git", "notes", "show", checkpoint.commit],
+                cwd=remote,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            # 生成失败也会离开 generating，所以还要等 notes 出现，避免把 unavailable 当成成功。
+            if entry["status"] != "generating" and note.returncode == 0:
+                break
+
+            await asyncio.sleep(REPLICATION_POLL_INTERVAL_SECONDS)
+
+    # fake:write-file 只在补丁里看到本轮笔记时才回这句，用来确认摘要来自实际 diff。
+    assert entry == {"status": "ready", "summary": "feat(workspace): 新增本轮对话笔记"}
+    assert note.stdout.strip() == entry["summary"]
+
+
 async def test_a_second_turn_continues_the_same_conversation(
     aapi_client,
     project,

@@ -100,6 +100,7 @@ async def test_an_unpublished_project_has_nothing_to_show(aapi_client, owned_pro
         "default_app_name": "SparkDemo",
         "bkpaas_links": None,
         "latest_version_id": "v2",
+        "version_summaries": {"v2": {"summary": "", "status": "unavailable"}},
     }
 
 
@@ -121,6 +122,7 @@ async def test_a_project_without_versions_cannot_be_published(aapi_client, owned
 
     # 状态里能看出没有版本，前端据此禁用发布按钮；硬发也会被拒。
     assert state["latest_version_id"] is None
+    assert state["version_summaries"] == {}
     assert (response.status_code, response.json()["code"]) == (HTTPStatus.BAD_REQUEST, "PUBLICATION_NO_VERSION")
     assert not await PublicationTask.objects.filter(project=owned_project).aexists()
 

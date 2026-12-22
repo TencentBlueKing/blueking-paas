@@ -39,6 +39,7 @@ from app_spark_api.agent.conversations.models import Conversation
 from app_spark_api.agent.conversations.state_models import (
     ConversationCheckpoint,
     ConversationContextVersion,
+    SummaryStatus,
 )
 
 if TYPE_CHECKING:
@@ -84,27 +85,47 @@ def record(
     log_seq: int,
     ui_event_seq: int,
     state_epoch: int,
+    summary_status: str = SummaryStatus.UNAVAILABLE,
 ) -> None:
     """登记一个已经到达远端的检查点。同一个 commit 重复上报时更新原行。"""
 
     # 和回收拿同一把会话锁：回收要按顺序挑出最老的几个删掉，不能和这里的写入交错。
     with transaction.atomic():
         _lock_conversation(conversation_id)
+        defaults = {
+            "run_id": run_id,
+            "tag": tag,
+            "context_version": context_version,
+            "completed": completed,
+            "log_seq": log_seq,
+            "ui_event_seq": ui_event_seq,
+            "state_epoch": state_epoch,
+        }
+        # 只有新版本才进入生成中。重复登记不能重置已完成的摘要，也不能给旧版本补发任务。
+        initial_status = summary_status if completed else SummaryStatus.UNAVAILABLE
         ConversationCheckpoint.objects.update_or_create(
             conversation_id=conversation_id,
             commit=commit,
-            defaults={
-                "run_id": run_id,
-                "tag": tag,
-                "context_version": context_version,
-                "completed": completed,
-                "log_seq": log_seq,
-                "ui_event_seq": ui_event_seq,
-                "state_epoch": state_epoch,
-            },
+            defaults=defaults,
+            create_defaults={**defaults, "summary_status": initial_status},
         )
         # 归档和登记没有先后保证。登记后立刻裁到保留数，避免先归档再登记时多留一条。
         _reclaim_checkpoints(conversation_id)
+
+
+async def afinish_summary(conversation_id: UUID, commit: str, summary: str | None) -> None:
+    """只接收本会话指定提交的首份摘要结果，生成失败时记为无摘要。"""
+
+    # 不按最新版本查找，也不重建已回收的检查点。条件更新让乱序和重复回写都不影响其他版本。
+    await ConversationCheckpoint.objects.filter(
+        conversation_id=conversation_id,
+        commit=commit,
+        completed=True,
+        summary_status=SummaryStatus.GENERATING,
+    ).aupdate(
+        summary=summary or "",
+        summary_status=SummaryStatus.READY if summary else SummaryStatus.UNAVAILABLE,
+    )
 
 
 def latest(conversation_id: Any) -> ConversationCheckpoint | None:

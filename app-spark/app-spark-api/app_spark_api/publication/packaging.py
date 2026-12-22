@@ -20,12 +20,14 @@
 中断产生的检查点可以恢复工作区，但不能发布。
 """
 
+from datetime import timedelta
 from typing import TYPE_CHECKING
 
 import attrs
 from django.core.exceptions import ImproperlyConfigured
+from django.utils import timezone
 
-from app_spark_api.agent.conversations.state_models import ConversationCheckpoint
+from app_spark_api.agent.conversations.state_models import ConversationCheckpoint, SummaryStatus
 from app_spark_api.infras.forgejo.exceptions import ForgejoError
 from app_spark_api.repository.git.exceptions import (
     GitRepositoryNotReadyError,
@@ -44,6 +46,8 @@ BUILD_METHOD = "buildpack"
 PACKAGE_URL_EXPIRES_IN = 30 * 60
 # 版本号的长度上限。上传接口允许 128，但部署记录（Deployment.source_version_name）只存得下 64。
 _MAX_ARTIFACT_VERSION_LENGTH = 64
+# Agent 生成摘要限时 60 秒。再留出回写时间；超过后仍显示生成中，发布页会一直轮询。
+SUMMARY_WAIT_TIMEOUT = timedelta(minutes=2)
 
 
 class SourcePackagingError(Exception):
@@ -60,6 +64,42 @@ class PackagedSource:
 
     version: str
     package_url: str
+
+
+@attrs.frozen
+class VersionSummary:
+    """一个版本的变更说明和生成状态。"""
+
+    summary: str = ""
+    status: SummaryStatus = SummaryStatus.UNAVAILABLE
+
+
+def display_summary_status(checkpoint: ConversationCheckpoint) -> SummaryStatus:
+    """返回发布页要展示的摘要状态。"""
+
+    status = SummaryStatus(checkpoint.summary_status)
+    if status != SummaryStatus.GENERATING:
+        return status
+
+    # 沙箱可能在回写前被回收，库里的 generating 不会自己结束。
+    if timezone.now() - checkpoint.created_at < SUMMARY_WAIT_TIMEOUT:
+        return status
+
+    return SummaryStatus.UNAVAILABLE
+
+
+async def aget_version_summaries(project: Project, version_ids: set[str]) -> dict[str, VersionSummary]:
+    """一次取出指定版本的摘要，不请求模型或代码仓库。"""
+
+    # 线上版本的检查点可能已经回收，仍需明确返回无摘要。
+    summaries = dict.fromkeys(version_ids, VersionSummary())
+    checkpoints = ConversationCheckpoint.objects.filter(
+        conversation__project=project, completed=True, tag__in=version_ids
+    )
+    async for checkpoint in checkpoints:
+        summaries[checkpoint.tag] = VersionSummary(checkpoint.summary, display_summary_status(checkpoint))
+
+    return summaries
 
 
 async def aversion_exists(project: Project, version_id: str) -> bool:

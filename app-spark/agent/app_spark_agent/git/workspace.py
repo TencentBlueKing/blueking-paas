@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
+from uuid import uuid4
 
 from app_spark_agent import settings
 from app_spark_agent.git.errors import (
@@ -43,6 +44,7 @@ _DIVERGED_MARKERS = (
 
 _TAG_TIME_FORMAT = "v%Y%m%d-%H%M%S"
 CHECKPOINT_TAG_REGEX = re.compile(r"^v\d{8}-\d{6}-\d{3}$")
+_NOTES_REF = "refs/notes/commits"
 
 
 def make_checkpoint_tag() -> str:
@@ -96,8 +98,7 @@ class WorkspaceStatus:
 class GitWorkspace:
     """One workspace directory, managed as a Git working tree.
 
-    Every method is blocking; see :mod:`app_spark_agent.git.runner` for why that is deliberate
-    rather than an oversight. Async callers use ``asyncio.to_thread``.
+    Git operations are blocking, so async callers use asyncio.to_thread.
 
     Example::
 
@@ -372,6 +373,36 @@ class GitWorkspace:
                 return sha
 
         return None
+
+    def push_commit_note(self, commit: str, summary: str) -> None:
+        """把摘要附在远端提交上，不移动工作分支或检查点标签。"""
+
+        # 每个任务只操作自己的临时引用，不碰索引、FETCH_HEAD 或其他轮次还没推完的 notes。
+        local = f"refs/notes/app-spark-{uuid4().hex}"
+        run = self.runner.run
+        try:
+            # 不同沙箱可能同时更新同一条 notes 历史。只允许快进，发生竞争就从远端重新追加一次。
+            for attempt in range(2):
+                if run("ls-remote", "--refs", "origin", _NOTES_REF).stdout:
+                    run("fetch", "--no-tags", "--no-write-fetch-head", "origin", f"{_NOTES_REF}:{local}")
+
+                # 同一提交已有说明时保留原文，包括推送成功但回执丢失的情况。
+                if run("notes", f"--ref={local}", "show", commit, check=False).ok:
+                    return
+
+                run("notes", f"--ref={local}", "add", "-m", summary, commit)
+                result = run("push", "--no-verify", "origin", f"{local}:{_NOTES_REF}", check=False)
+                if result.ok:
+                    return
+
+                # 两个进程同时首次创建 notes 时，服务端报的是引用锁冲突而非普通的非快进。
+                raced = _is_diverged(result.stderr) or "cannot lock ref" in result.stderr
+                if attempt or not raced:
+                    raise classify_failure(result)
+
+                run("update-ref", "-d", local)
+        finally:
+            run("update-ref", "-d", local, check=False)
 
     def is_ancestor(self, commit: str, descendant: str) -> bool:
         """Whether ``commit`` is reachable from ``descendant``.

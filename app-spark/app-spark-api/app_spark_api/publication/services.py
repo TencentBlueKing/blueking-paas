@@ -117,6 +117,7 @@ class PublicationState:
     :param default_app_name: 首次发布时弹窗里预填的应用名称；已绑定应用后为 None。
     :param console_links: 开发者中心页面链接，未绑定应用或没配置站点地址时为 None。
     :param latest_version_id: 不指定版本时会发布的最新版本，项目还没有版本时为 None。
+    :param version_summaries: 发布面板涉及的版本按标签索引的变更说明。
     """
 
     online: OnlineVersion | None
@@ -127,6 +128,7 @@ class PublicationState:
     default_app_name: str | None
     console_links: ConsoleLinks | None
     latest_version_id: str | None
+    version_summaries: dict[str, packaging.VersionSummary]
 
 
 async def start_publish(
@@ -475,15 +477,24 @@ async def get_publication_state(project: Project) -> PublicationState:
     if active is None and latest is not None and not latest.result_seen:
         unseen_result = UnseenResult(kind=latest.kind, status=latest.status)
 
+    online = await _get_online_version(project)
+    latest_version_id = await packaging.alatest_version(project)
+
+    # 同一版本可能同时是最新、线上和任务版本，按标签去重后一次读取。
+    version_ids = {item.version_id for item in (online, active, last_failure) if item is not None}
+    if latest_version_id:
+        version_ids.add(latest_version_id)
+
     return PublicationState(
-        online=await _get_online_version(project),
+        online=online,
         task=active,
         last_failure=last_failure,
         unseen_result=unseen_result,
         app_code=None if binding is None else binding.app_code,
         default_app_name=resolve_default_app_name(project) if binding is None else None,
         console_links=links,
-        latest_version_id=await packaging.alatest_version(project),
+        latest_version_id=latest_version_id,
+        version_summaries=await packaging.aget_version_summaries(project, version_ids),
     )
 
 

@@ -32,6 +32,7 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
 from typing import Any
 
 from django.db import models
@@ -168,6 +169,17 @@ class ConversationContextVersion(TimestampedModel):
         return make_blob_store(self.backend, self.config)
 
 
+class SummaryStatus(StrEnum):
+    """当前版本的代码变更内容摘要所处的状态。"""
+
+    # 摘要还在生成。
+    GENERATING = "generating"
+    # 已经有可以展示的说明。
+    READY = "ready"
+    # 没有说明。生成失败、旧版本，以及超时仍未回写，都用这个状态。
+    UNAVAILABLE = "unavailable"
+
+
 class ConversationCheckpointQuerySet(models.QuerySet["ConversationCheckpoint"]):
     """检查点的查询集。"""
 
@@ -211,6 +223,11 @@ class ConversationCheckpoint(TimestampedModel):
     tag = models.CharField(verbose_name="钉住该提交的远端 tag", max_length=255)
     context_version = models.PositiveIntegerField(verbose_name="配套的上下文版本")
     completed = models.BooleanField(verbose_name="该 run 是否完整结束", default=True)
+    summary = models.CharField(verbose_name="版本变更说明", max_length=120, default="", blank=True)
+    # 取值见 SummaryStatus。不用 choices，避免状态增减时改 migration。
+    summary_status = models.CharField(
+        verbose_name="版本变更说明状态", max_length=16, default=SummaryStatus.UNAVAILABLE
+    )
     # 提交到达远端那一刻，两条频道各自存到了哪。记的是**当时的位置**，供排查「这个检查点落后
     # 了多少」用；冷恢复给新 Runtime 的游标不取自这里，取的是恢复那一刻的真实位置——频道只增不
     # 删，从一个旧位置续写只会撞上已经存在的序号。理由见 lifecycle.utils.resume_if_cold。

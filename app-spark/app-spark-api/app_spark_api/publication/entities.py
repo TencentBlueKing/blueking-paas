@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING
 import attrs
 from ninja import Field, Schema
 
+from app_spark_api.agent.conversations.state_models import SummaryStatus
+
 if TYPE_CHECKING:
     from app_spark_api.publication.app_name import AppNameValidationRet
     from app_spark_api.publication.services import PublicationState
@@ -95,6 +97,13 @@ class BkPaaSLinksResponse(Schema):
     members: str = Field(description="成员管理")
 
 
+class VersionSummaryResponse(Schema):
+    """一个版本的自动变更说明。"""
+
+    summary: str = Field(max_length=120, description="不超过 120 字的提交说明格式摘要，未生成时为空字符串")
+    status: SummaryStatus = Field(description="generating 生成中，ready 已生成，unavailable 暂无变更说明")
+
+
 class PublicationResponse(Schema):
     """项目在开发者中心的发布状态。"""
 
@@ -110,6 +119,7 @@ class PublicationResponse(Schema):
     latest_version_id: str | None = Field(
         description="不指定版本时会发布的最新版本；为空表示还没有可发布的版本，发布按钮应禁用"
     )
+    version_summaries: dict[str, VersionSummaryResponse] = Field(description="按版本号索引的变更说明和生成状态")
 
     @classmethod
     def from_state(cls, state: PublicationState) -> PublicationResponse:
@@ -150,6 +160,10 @@ class PublicationResponse(Schema):
             default_app_name=state.default_app_name,
             bkpaas_links=bkpaas_links,
             latest_version_id=state.latest_version_id,
+            version_summaries={
+                tag: VersionSummaryResponse(summary=item.summary, status=item.status)
+                for tag, item in state.version_summaries.items()
+            },
         )
 
 

@@ -52,6 +52,27 @@ API 启动沙箱 Agent 时不再传入 `TZ`。版本号不含时区，不要按�
 
 不指定版本时，按检查点的登记时间选择最后一条完整检查点。标签名只用于辨认和定位提交，不参与排序。
 
+### 版本变更说明
+
+完整检查点登记后即可发布。Agent 在后台只根据当轮用户输入生成摘要，去掉客套和重复内容，保留主要需求和限制。
+模型按用户表达需求时的主要语言撰写中文或英文摘要。中英混用时忽略代码、技术术语、文件路径和 URL，
+无法判断时默认使用中文。摘要生成后不会随查看者的界面语言改变。
+摘要帮助用户按对话意图辨认版本，不读取代码 diff，也不保证所提需求均已实现。没有当轮文本时不使用历史消息替代。
+
+摘要标题为 `type(scope): subject`，例如 `style(login): 仅加宽登录页按钮`。
+`type` 必填，只能是 feat、fix、docs、style、refactor、perf、test、chore 之一。
+无法确定影响范围时省略 `scope` 和括号，例如 `fix: 修复偶发闪退` 或 `fix: Prevent intermittent crashes`。
+全文最多 120 个字符，尽量精简。仅在标题不足以说明需求时，空一行补充正文。
+中断、没有文件改动的轮次不生成摘要，旧版本不补生成。
+
+发布状态的 `version_summaries` 按版本号索引最新版本、线上版本、进行中任务和最近失败涉及的版本。
+每项的 `status` 为 `generating`（生成中）、`ready`（展示 `summary`）或 `unavailable`（暂无变更说明）。
+生成失败、旧版没有摘要或登记后两分钟仍未收到结果时，均按 `unavailable` 展示。摘要不影响版本选择和部署。
+
+摘要也会作为 Git Notes 推送到 Forgejo 的 `refs/notes/commits`，不改提交标题、SHA 或版本标签。
+控制面回写和 Git Notes 推送失败时互不回滚。普通克隆不会拉取 notes，可在本地用
+`git fetch origin refs/notes/commits:refs/notes/commits` 拉取后，用 `git notes show <版本标签>` 查看。
+
 ## 怎么工作
 
 ```mermaid

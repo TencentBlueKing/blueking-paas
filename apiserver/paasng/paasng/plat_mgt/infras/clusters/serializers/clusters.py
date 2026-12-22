@@ -25,7 +25,7 @@ from rest_framework.exceptions import ValidationError
 from paas_wl.infras.cluster.constants import BK_LOG_DEFAULT_ENABLED, ClusterAnnotationKey, ClusterFeatureFlag
 from paas_wl.infras.cluster.entities import Domain, IngressConfig
 from paas_wl.infras.cluster.models import APIServer, Cluster, ClusterAppImageRegistry, ClusterElasticSearchConfig
-from paas_wl.infras.cluster.validators import validate_cluster_name
+from paas_wl.infras.cluster.validators import CLUSTER_NAME_VALIDATORS
 from paas_wl.workloads.networking.egress.models import RCStateAppBinding, RegionClusterState
 from paas_wl.workloads.networking.entrance.constants import AddressType
 from paasng.core.tenant.user import DEFAULT_TENANT_ID, OP_TYPE_TENANT_ID
@@ -244,7 +244,7 @@ class ClusterCreateInputSLZ(serializers.Serializer):
 
     name = serializers.CharField(
         help_text="集群名称",
-        validators=[validate_cluster_name],
+        validators=CLUSTER_NAME_VALIDATORS,
     )
     description = serializers.CharField(help_text="集群描述", max_length=256)
     cluster_source = serializers.ChoiceField(

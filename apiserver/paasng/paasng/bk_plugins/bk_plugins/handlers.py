@@ -22,9 +22,13 @@ import logging
 from django.dispatch import receiver
 
 from paasng.platform.applications.models import Application, ModuleEnvironment
-from paasng.platform.applications.signals import application_member_updated, post_create_application
+from paasng.platform.applications.signals import (
+    application_member_updated,
+    module_environment_offline_success,
+    post_create_application,
+)
 from paasng.platform.engine.constants import AppEnvName
-from paasng.platform.engine.models import Deployment
+from paasng.platform.engine.models import Deployment, OfflineOperation
 from paasng.platform.engine.signals import pre_appenv_deploy, pre_appenv_offline
 
 from .apigw import get_profile_or_none, safe_sync_apigw, safe_update_gateway_status
@@ -93,6 +97,35 @@ def on_pre_offline(sender, env: ModuleEnvironment, **kwargs):
         return
 
     logger.info("Disabling api-gw resource for %s, triggered by offline.", application)
+    safe_update_gateway_status(application, enabled=False)
+
+
+@receiver(module_environment_offline_success)
+def on_offline_succeeded(sender, offline_instance: OfflineOperation, **kwargs):
+    """Disable plugin's API-Gateway resource after a prod env was archived successfully"""
+    if not offline_instance.has_succeeded():
+        return
+
+    env = offline_instance.app_environment
+    application = env.application
+    if not is_bk_plugin(application):
+        logger.debug('Disabling plugin\'s api-gw resource: "%s" is not plugin type, will not proceed.', application)
+        return
+
+    # 仅正式环境下架成功才触发停用网关
+    if not env.is_production():
+        return
+
+    # 应用还有其他仍在运行的正式环境时, 停用网关会影响其他模块的线上流量
+    other_prod_envs = application.envs.filter(environment=AppEnvName.PROD.value).exclude(pk=env.pk)
+    if any(other_env.is_running() for other_env in other_prod_envs):
+        logger.info(
+            "Application %s still has other running prod environments, skip disabling api-gw resource.",
+            application.code,
+        )
+        return
+
+    logger.info("Disabling api-gw resource for %s, triggered by offline success.", application)
     safe_update_gateway_status(application, enabled=False)
 
 

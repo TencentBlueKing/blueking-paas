@@ -23,7 +23,9 @@ from unittest import mock
 import pytest
 from bkapi_client_core.exceptions import BKAPIError
 
+from paasng.platform.engine.constants import ReleaseStatus
 from paasng.platform.engine.deploy.archive import start_archive_step
+from paasng.platform.engine.deploy.archive.base import ArchiveResultHandler
 from paasng.platform.engine.models.offline import OfflineOperation
 from tests.paasng.platform.engine.setup_utils import create_fake_deployment
 
@@ -84,3 +86,28 @@ class TestPluginArchiveGateway:
         assert isinstance(offline_op, OfflineOperation)
         assert OfflineOperation.objects.filter(pk=offline_op.pk).exists()
         assert "Unable to update gateway status" in caplog.text
+
+    @pytest.mark.usefixtures("stub_archive_implement")
+    def test_overlapping_prod_offline_disable_gateway_after_success(
+        self, synced_plugin_app, bk_prod_env, bk_module_2, fake_gateway_client
+    ):
+        """两个正式环境下架执行重叠时, 先开始的因对方仍在运行而跳过, 均成功后最终仍应停用网关"""
+        create_fake_deployment(synced_plugin_app.default_module, app_environment="prod", status="successful")
+        create_fake_deployment(bk_module_2, app_environment="prod", status="successful")
+        second_prod_env = bk_module_2.get_envs("prod")
+
+        # 两个下架任务都在开始阶段: 此时对方都尚未下架, 两次开始信号均跳过停用
+        offline_op_a = start_archive_step(env=bk_prod_env, operator=synced_plugin_app.owner)
+        offline_op_b = start_archive_step(env=second_prod_env, operator=synced_plugin_app.owner)
+        fake_gateway_client.update_gateway_status.assert_not_called()
+
+        # 先完成 A, B 仍在运行(尚未下架成功), 不触发停用
+        result_handler = ArchiveResultHandler()
+        result_handler.finish_archive(str(offline_op_a.pk), ReleaseStatus.SUCCESSFUL, "")
+        fake_gateway_client.update_gateway_status.assert_not_called()
+
+        # 再完成 B, 所有正式环境均已下架, 应停用网关
+        result_handler.finish_archive(str(offline_op_b.pk), ReleaseStatus.SUCCESSFUL, "")
+        fake_gateway_client.update_gateway_status.assert_called_once_with(
+            path_params={"api_name": f"bp-{synced_plugin_app.code}"}, data={"status": 0}
+        )

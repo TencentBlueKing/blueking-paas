@@ -122,26 +122,18 @@ def get_profile_or_none(plugin_app: Application) -> Optional[BkPluginProfile]:
         return None
 
 
-def get_synced_profile_or_none(plugin_app: Application) -> Optional[BkPluginProfile]:
-    """获取插件应用已同步网关的 profile, 无 profile 或网关尚未同步时返回 None"""
-    profile = get_profile_or_none(plugin_app)
-    if profile is None:
-        return None
-
-    if not profile.is_synced:
-        logger.info("Gateway for %s is not synced yet, skip api-gw operation.", plugin_app.code)
-        return None
-    return profile
-
-
 def safe_update_gateway_status(plugin_app: Application, enabled: bool):
     """Update a plugin's API Gateway status, ignore errors.
 
     Only works on the synced plugin gateway: skip when the gateway has not been created yet,
     and never create a gateway when offlining or deploying.
     """
-    profile = get_synced_profile_or_none(plugin_app)
+    profile = get_profile_or_none(plugin_app)
     if profile is None:
+        return
+
+    if not profile.is_synced:
+        logger.info("Gateway for %s is not synced yet, skip updating status.", plugin_app.code)
         return
 
     try:

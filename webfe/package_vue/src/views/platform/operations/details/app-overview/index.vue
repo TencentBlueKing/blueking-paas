@@ -8,7 +8,7 @@
       <div class="view-title">{{ $t('基本信息') }}</div>
       <div class="info-wrapper">
         <DetailsRow
-          v-for="(val, key) in baseInfoKeys"
+          v-for="(val, key) in displayBaseInfoKeys"
           :label-width="150"
           :is-full="true"
           :align="'flex-start'"
@@ -434,6 +434,14 @@ export default {
   computed: {
     ...mapState(['platformFeature', 'curUserInfo']),
     ...mapGetters(['tenantId', 'isMultiTenantDisplayMode']),
+    // 单租户模式下租户模式与租户 ID 无实际意义，隐藏以减少用户理解成本
+    displayBaseInfoKeys() {
+      if (this.platformFeature?.MULTI_TENANT_MODE) {
+        return this.baseInfoKeys;
+      }
+      const { app_tenant_mode, app_tenant_id, ...rest } = this.baseInfoKeys;
+      return rest;
+    },
     appCode() {
       return this.$route.params.code;
     },

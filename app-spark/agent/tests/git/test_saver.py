@@ -9,6 +9,7 @@ only meaningful against the errors git actually emits.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import threading
 from collections.abc import Callable
@@ -16,11 +17,12 @@ from pathlib import Path
 from unittest.mock import AsyncMock, call, patch
 
 import pytest
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 
 from app_spark_agent.control_plane import ControlPlaneClient
+from app_spark_agent.fake_model import last_user_prompt
 from app_spark_agent.git.errors import GitCommandError, GitError, GitPolicyError, GitTimeoutError
 from app_spark_agent.git.policy import WorkspacePolicy
 from app_spark_agent.git.runner import GitResult
@@ -384,23 +386,27 @@ class TestCheckpointReporting:
     ) -> None:
         # 第一轮摘要故意不返回。保存和第二轮摘要都应先完成，且两份说明仍写回各自的 commit。
         release_first = asyncio.Event()
+        context = ContextStore(tmp_path / "context.json")
+        first_prompt = "麻烦帮我加宽提交按钮，谢谢"
+        second_prompt = "新增预览入口"
 
         async def summarize(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-            prompt = messages[-1].parts[-1].content
-            # 用补丁内容区分两轮，不依赖两次模型调用的先后。第一轮一直等到第二份说明写完。
-            if isinstance(prompt, str) and "width" in prompt:
+            # 摘要请求只能包含对应轮次的用户输入，不能混入历史消息或仓库内容。
+            payload = json.loads(last_user_prompt(messages))
+            if payload == {"user_message": first_prompt}:
                 await release_first.wait()
                 return ModelResponse(parts=[TextPart("fix(button): 加宽提交按钮")])
 
+            assert payload == {"user_message": second_prompt}
             return ModelResponse(parts=[TextPart("feat(preview): 新增预览入口")])
 
         control = AsyncMock(spec=ControlPlaneClient)
-        publisher = CheckpointPublisher(
-            control, workspace, ContextStore(tmp_path / "context.json"), FunctionModel(summarize)
-        )
+        publisher = CheckpointPublisher(control, workspace, context, FunctionModel(summarize))
         saver.bind_reporter(publisher.report)
         workspace.ensure_ready()
 
+        history = [ModelRequest(parts=[UserPromptPart(first_prompt)], run_id="first")]
+        await context.commit(history, conversation_id="conv-1")
         (workspace.path / "button.css").write_text("button {width: 200px;}\n")
         first = await commit_turn(saver, run_id="first")
         assert first is not None
@@ -408,12 +414,14 @@ class TestCheckpointReporting:
         assert await asyncio.wait_for(saver.push_now(), 5)
         assert not saver.status.outstanding
 
+        history.append(ModelRequest(parts=[UserPromptPart(second_prompt)], run_id="second"))
+        await context.commit(history, conversation_id="conv-1")
         (workspace.path / "preview.py").write_text("show_preview()\n")
         second = await commit_turn(saver, run_id="second", context_version=2)
         assert second is not None
         assert await saver.push_now()
 
-        def note_of(commit: str) -> str:
+        def get_note(commit: str) -> str:
             return plain_git("notes", "show", commit, cwd=bare_remote).strip()
 
         # 后一轮先写出 notes，再放行第一轮。
@@ -426,37 +434,62 @@ class TestCheckpointReporting:
             call(second, "feat(preview): 新增预览入口"),
             call(first, "fix(button): 加宽提交按钮"),
         ]
-        assert note_of(first) == "fix(button): 加宽提交按钮"
-        assert note_of(second) == "feat(preview): 新增预览入口"
+        assert get_note(first) == "fix(button): 加宽提交按钮"
+        assert get_note(second) == "feat(preview): 新增预览入口"
         # 写 notes 不能移动分支。
         assert plain_git("rev-parse", "HEAD", cwd=bare_remote).strip() == second
 
-    async def test_failure_does_not_reopen_the_save_and_interrupted_turns_skip_generation(
-        self, workspace: GitWorkspace, tmp_path: Path
+    @pytest.mark.parametrize("prompt_run", ["old", "current"])
+    async def test_missing_prompt_or_timeout_reports_no_summary_only_for_completed_turns(
+        self, workspace: GitWorkspace, tmp_path: Path, prompt_run: str
     ) -> None:
         control = AsyncMock(spec=ControlPlaneClient)
-        publisher = CheckpointPublisher(control, workspace, ContextStore(tmp_path / "context.json"), TestModel())
-        checkpoint = Checkpoint("run", "conv", "a" * 40, "v1", 1, True)
-        with patch.object(workspace, "read_commit_diff", side_effect=TimeoutError) as read_diff:
+        context = ContextStore(tmp_path / "context.json")
+        message = ModelRequest(parts=[UserPromptPart("加宽按钮")], run_id=prompt_run)
+        await context.commit([message], conversation_id="conv")
+        model = TestModel()
+        publisher = CheckpointPublisher(control, workspace, context, model)
+        checkpoint = Checkpoint("current", "conv", "a" * 40, "v1", 1, True)
+
+        # 只有历史提示词时不能调用模型；本轮有输入但模型超时时也要结束生成，不能影响保存。
+        with patch.object(model, "request", side_effect=TimeoutError) as request:
             await publisher.report(Checkpoint("stop", "conv", "b" * 40, "v2", 2, False))
             await publisher.report(checkpoint)
             await wait_until(lambda: control.put_checkpoint_summary.await_count > 0)
             await publisher.aclose()
-            read_diff.assert_awaited_once_with(checkpoint.commit)
+            assert request.await_count == (1 if prompt_run == "current" else 0)
 
         control.put_checkpoint_summary.assert_awaited_once_with(checkpoint.commit, None)
         assert control.put_checkpoint.await_count == 2
 
     @pytest.mark.parametrize(
         "output",
-        ["请加宽按钮", "fix(button): 加宽提交按钮\n缺少空行", "feat(button): " + "长" * 120, "NONE"],
+        [
+            "请加宽按钮",
+            "(button): 加宽按钮",
+            "fix(): 加宽按钮",
+            "update: 加宽按钮",
+            "fix(button): ...",
+            "fix(button): 加宽提交按钮\n缺少空行",
+            "feat(button): " + "长" * 120,
+            "NONE",
+        ],
     )
     async def test_unusable_summaries_are_not_published(self, output: str) -> None:
-        assert await generate_summary(TestModel(custom_output_text=output), "+width: 200px", "请加宽按钮") is None
+        assert await generate_summary(TestModel(custom_output_text=output), "请加宽按钮") is None
 
-    async def test_a_summary_with_a_body_is_kept(self) -> None:
-        output = "fix(button): 加宽提交按钮\n\n- 将按钮宽度调整为补丁中的尺寸"
-        assert await generate_summary(TestModel(custom_output_text=output), "+width: 200px", "请加宽按钮") == output
+    @pytest.mark.parametrize(
+        ("prompt", "output"),
+        [
+            ("帮我修一下偶尔闪退的问题", "fix: 修复偶发闪退"),
+            ("Please fix occasional crashes", "fix: Prevent intermittent crashes"),
+            ("请优化 dashboard 的 loading 效果", "style(dashboard): 优化加载效果"),
+            ("Widen the submit button on desktop only", "style(button): Widen submit button\n\n- Keep mobile width"),
+            ("请加宽提交按钮，手机上不要改", "style(button): 加宽提交按钮\n\n- 保持移动端宽度不变"),
+        ],
+    )
+    async def test_summary_allows_optional_scope_and_body(self, prompt: str, output: str) -> None:
+        assert await generate_summary(TestModel(custom_output_text=output), prompt) == output
 
     async def test_each_turn_gets_a_millisecond_timestamp_tag(
         self, saver: WorkspaceSaver, workspace: GitWorkspace, bare_remote: Path

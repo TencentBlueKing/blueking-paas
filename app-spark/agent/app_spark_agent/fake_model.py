@@ -132,15 +132,17 @@ def build_fake_model(scenario: str) -> Model:
                 await asyncio.sleep(settings.FAKE_DELAY_SECONDS)
 
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        # 版本摘要调用不提供工具。只有补丁里确实新增了假模型写出的笔记，才返回对应说明。
+        # 摘要调用只接收本轮用户输入，不应再次触发写文件工具。
         if name == SCENARIO_WRITE_FILE and not info.function_tools:
             try:
                 payload = json.loads(last_user_prompt(messages))
             except json.JSONDecodeError:
                 payload = None
 
-            if isinstance(payload, dict) and "+++ b/fake-agent-note-" in payload.get("git_diff", ""):
-                return ModelResponse(parts=[TextPart(content="feat(workspace): 新增本轮对话笔记")])
+            if isinstance(payload, dict) and payload.keys() == {"user_message"}:
+                # 写笔记场景只模拟两种固定回答，混合输入的语言判断交给真实模型测试。
+                subject = "新增笔记" if "笔记" in payload["user_message"] else "Add a note"
+                return ModelResponse(parts=[TextPart(content=f"feat(notes): {subject}")])
 
         # 非流式入口。正常 run 全走 stream，但压缩之类的内部调用可能落到这里，给它一个
         # 说得通的答复，好过让 FunctionModel 抛「必须提供 function」。

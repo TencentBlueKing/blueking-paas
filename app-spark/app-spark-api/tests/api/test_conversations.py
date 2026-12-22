@@ -408,11 +408,16 @@ async def test_a_turn_streams_agui_events_and_changes_the_workspace(
     assert "write my first note" in note.read_text()
 
 
+@pytest.mark.usefixtures("project", "agent")
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [("帮我写一条笔记", "feat(notes): 新增笔记"), ("write my first note", "feat(notes): Add a note")],
+)
 async def test_version_summary_reaches_publication_and_the_same_remote_commit(
-    aapi_client, project, agent, git_remote_root
+    aapi_client, git_remote_root, prompt: str, expected: str
 ):
     state = await create_conversation(aapi_client)
-    await run_turn(aapi_client, state["number"], "write my first note")
+    await run_turn(aapi_client, state["number"], prompt)
     # 检查点出现只说明代码和 tag 已登记，版本此时就能发布。摘要还在后台生成。
     checkpoint = await wait_for_checkpoint(state["conversation_id"])
     remote = git_remote_root / ORG / f"{PROJECT_ID}.git"
@@ -437,8 +442,8 @@ async def test_version_summary_reaches_publication_and_the_same_remote_commit(
 
             await asyncio.sleep(REPLICATION_POLL_INTERVAL_SECONDS)
 
-    # fake:write-file 只在补丁里看到本轮笔记时才回这句，用来确认摘要来自实际 diff。
-    assert entry == {"status": "ready", "summary": "feat(workspace): 新增本轮对话笔记"}
+    # 两种语言都应原样到达发布接口和远端提交。
+    assert entry == {"status": "ready", "summary": expected}
     assert note.stdout.strip() == entry["summary"]
 
 

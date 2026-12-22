@@ -172,7 +172,7 @@ class CheckpointSummaryRequest(Schema):
 
     commit: str = Field(min_length=7, max_length=64, description="产生该版本的提交 SHA")
     summary: str | None = Field(
-        min_length=1, max_length=120, description="提交说明格式的中文变更说明，生成失败时为 null"
+        min_length=1, max_length=120, description="按当轮用户输入的主要语言生成的中英文版本摘要，生成失败时为 null"
     )
 
 

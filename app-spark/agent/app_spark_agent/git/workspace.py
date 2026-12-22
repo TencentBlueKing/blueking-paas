@@ -8,11 +8,9 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 from collections.abc import Mapping
-from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -29,7 +27,6 @@ from app_spark_agent.git.errors import (
 )
 from app_spark_agent.git.policy import WorkspaceFile, WorkspacePolicy, measure
 from app_spark_agent.git.runner import GitIdentity, GitRunner, RemoteConfig, classify_failure
-from app_spark_agent.masking import mask_text
 
 logger = logging.getLogger(__name__)
 
@@ -48,8 +45,6 @@ _DIVERGED_MARKERS = (
 _TAG_TIME_FORMAT = "v%Y%m%d-%H%M%S"
 CHECKPOINT_TAG_REGEX = re.compile(r"^v\d{8}-\d{6}-\d{3}$")
 _NOTES_REF = "refs/notes/commits"
-# 常见上下文约 12.8 万 token，能放下大约 512KB 文本。摘要只取四分之一，避免一次大改动占满 60 秒。
-_SUMMARY_DIFF_BYTES = 128 * 1024
 
 
 def make_checkpoint_tag() -> str:
@@ -103,8 +98,7 @@ class WorkspaceStatus:
 class GitWorkspace:
     """One workspace directory, managed as a Git working tree.
 
-    Saving is blocking, so async callers use asyncio.to_thread. The optional summary reads
-    a bounded diff asynchronously so it can stop Git as soon as it has enough input.
+    Git operations are blocking, so async callers use asyncio.to_thread.
 
     Example::
 
@@ -379,58 +373,6 @@ class GitWorkspace:
                 return sha
 
         return None
-
-    async def read_commit_diff(self, commit: str) -> str:
-        """按固定提交读取供版本摘要使用的变更，首个提交与空树比较。"""
-
-        # 工作区允许数百 MB 的文件，不能先把整份补丁读进内存再截断。
-        # --format= 去掉提交说明，避免模型把标题当成这次改动。--root 让首次提交相对空树出补丁。
-        # --stat 放在补丁前，截断后仍能看到文件名。三个数字分别是总宽、文件名宽和计数列宽。
-        # --unified=1 只留一行上下文，同样长度能覆盖更多改动。
-        # --no-ext-diff 和 --no-textconv 关掉外部 diff 与文本转换，避免执行仓库配置的命令。
-        # --no-notes 不把已有摘要写进输入。--no-color 去掉颜色控制符。
-        process = await asyncio.create_subprocess_exec(
-            self.runner.git_binary,
-            "show",
-            "--format=",
-            "--root",
-            "--stat=100,70,40",
-            "--patch",
-            "--unified=1",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-notes",
-            commit,
-            "--",
-            ".",
-            ":(exclude,glob,icase)**/.env*",
-            ":(exclude,glob,icase)**/*.pem",
-            ":(exclude,glob,icase)**/*.key",
-            ":(exclude,glob)**/*.lock",
-            ":(exclude,glob)**/package-lock.json",
-            cwd=self.path,
-            env=self.runner.build_env(),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        assert process.stdout is not None
-        try:
-            data = await process.stdout.readexactly(_SUMMARY_DIFF_BYTES)
-        except asyncio.IncompleteReadError as exc:
-            # 提前读完一般只是补丁较小，只有 Git 正常退出才能使用这部分内容。
-            if await process.wait():
-                raise GitCommandError(f"could not read changes for commit {commit}")
-
-            data = exc.partial
-        finally:
-            # 已拿够上下文或任务被取消后，不再让 Git 继续生成余下的补丁。
-            if process.returncode is None:
-                with suppress(ProcessLookupError):
-                    process.kill()
-                await process.communicate()
-
-        return mask_text(data.decode("utf-8", errors="replace"))
 
     def push_commit_note(self, commit: str, summary: str) -> None:
         """把摘要附在远端提交上，不移动工作分支或检查点标签。"""

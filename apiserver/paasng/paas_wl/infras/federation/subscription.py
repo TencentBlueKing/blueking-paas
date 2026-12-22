@@ -44,7 +44,7 @@ from paas_wl.infras.federation.constants import (
     FederationSchedulingStrategy,
     SubscriptionCategory,
 )
-from paas_wl.infras.federation.utils import normalize_k8s_dns_label
+from paas_wl.utils.text import normalize_k8s_dns_label
 
 
 class SubscriptionMetadata(BaseModel):

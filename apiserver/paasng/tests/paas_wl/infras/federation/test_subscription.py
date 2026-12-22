@@ -38,8 +38,7 @@ from paas_wl.infras.federation.subscription import (
     build_subscription,
     build_subscription_labels,
 )
-from paas_wl.infras.federation.utils import K8S_NAME_MAX_LENGTH, normalize_k8s_dns_label
-from paas_wl.utils.text import DNS_SAFE_PATTERN
+from paas_wl.utils.text import DNS_SAFE_PATTERN, K8S_NAME_MAX_LENGTH, normalize_k8s_dns_label
 
 DNS_1123_RE = re.compile(DNS_SAFE_PATTERN)
 SCOPE = SubscriptionOwnerScope(

@@ -17,17 +17,22 @@
 
 import datetime
 import hashlib
-from collections.abc import MutableMapping
+import re
+from collections.abc import Mapping, MutableMapping
 from typing import Any, Collection, Dict
+from urllib.parse import urlparse
 from uuid import UUID
 
 import cattr
 import requests
 import requests.adapters
 from blue_krill.cubing_case import shortcuts
+from django.utils.dateparse import parse_datetime
 from django.utils.encoding import force_bytes
 from pydantic import ValidationError as PDValidationError
 from pydantic.error_wrappers import display_errors
+
+_BCS_CLUSTER_ID_RE = re.compile(r"^BCS-[A-Z0-9]+-[A-Z0-9-]+$", re.IGNORECASE)
 
 # Register cattr custom hooks
 cattr.register_unstructure_hook(UUID, str)  # type: ignore
@@ -117,3 +122,32 @@ def to_error_string(exc: PDValidationError) -> str:
     """Transform a pydantic Exception object to a one-line string"""
     # TODO: Improve error message format
     return display_errors(exc.errors()).replace("\n", " ")
+
+
+def to_k8s_dict(obj: Any) -> dict[str, Any]:
+    """将 dict 或 kubernetes dynamic client 的 ResourceInstance 统一转为 dict"""
+    if isinstance(obj, Mapping):
+        return dict(obj)
+    return obj.to_dict() if hasattr(obj, "to_dict") else {}
+
+
+def parse_rfc3339_utc(raw: Any) -> datetime.datetime | None:
+    """解析 K8s status 中的 RFC3339 时间戳为 UTC datetime，非法输入返回 None"""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    dt = parse_datetime(raw.strip())
+    if dt is None:
+        return None
+    return dt.astimezone(datetime.timezone.utc) if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)
+
+
+def extract_bcs_cluster_id(apiserver_url: str, cluster_name: str = "") -> str:
+    """从 apiserverURL（如 .../clusters/BCS-K8S-10001/）或集群名提取规范化 BCS Cluster ID"""
+    if apiserver_url:
+        segments = [seg for seg in urlparse(apiserver_url).path.split("/") if seg]
+        for idx, seg in enumerate(segments):
+            if seg.lower() == "clusters" and idx + 1 < len(segments):
+                return segments[idx + 1].upper()
+    if _BCS_CLUSTER_ID_RE.match(cluster_name):
+        return cluster_name.upper()
+    return ""

@@ -37,9 +37,9 @@ from paas_wl.infras.federation.constants import (
     ClusternetApiVersion,
     FederationSchedulingStrategy,
 )
-from paas_wl.infras.federation.utils import extract_bcs_cluster_id, parse_rfc3339_utc, to_k8s_dict
 from paas_wl.infras.resources.base import crd
 from paas_wl.infras.resources.base.base import EnhancedApiClient
+from paas_wl.utils.basic import extract_bcs_cluster_id, parse_rfc3339_utc, to_k8s_dict
 
 
 @define

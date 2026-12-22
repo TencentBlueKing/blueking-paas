@@ -43,8 +43,14 @@ FEDERATION_SUB_RESOURCE_TYPE_LABEL_KEY = "bkapp.paas.bk.tencent.com/subscription
 
 
 class SubscriptionCategory(StrStructuredEnum):
-    """按调度策略与生命周期区分的 4 类 Subscription：
+    """按调度策略与生命周期区分的 4 类 Subscription。
 
+    背景（Clusternet 核心概念）：
+    - Subscription：联邦分发规则 CRD，声明「把哪些源资源按何种策略下发到哪些成员集群」；删除它会级联清理
+      成员集群上的对应资源，Clusternet 也会为每个目标成员生成 Description 回传分发与运行状态。
+    - feeds（spec.feeds）：Subscription 中待分发的源资源引用列表（apiVersion/kind/name/namespace），至少 1 项。
+
+    分类设计：
     - BKAPP: 应用主资源，唯一允许使用 Dividing（按副本数拆分到各成员集群）的类别；
       部署就绪检测（WaitAppModelReady）也只追踪该 Sub 生成的 Description 状态。
     - AUXILIARY: 附属配置资源（Secret / ConfigMap / DomainGroupMapping / BkLogConfig 等）。

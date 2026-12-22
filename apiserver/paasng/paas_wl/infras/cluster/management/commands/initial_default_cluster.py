@@ -327,7 +327,9 @@ class Command(BaseCommand):
         try:
             validate_cluster_name(name)
         except DjangoValidationError as exc:
-            raise CommandError(f"{EnvVarKey.NAME} (or --cluster-name) is invalid: {'; '.join(exc.messages)}") from None
+            raise CommandError(
+                f"{EnvVarKey.NAME} (or --cluster-name) is invalid: {name!r}: {'; '.join(exc.messages)}"
+            ) from None
         return name
 
     def _upsert_cluster_and_related_configs(self, data: InitialClusterData):

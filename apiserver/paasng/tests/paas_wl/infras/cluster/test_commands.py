@@ -100,12 +100,11 @@ class TestClusterIdentity:
     CUSTOM_NAME = "default-sub"
 
     @pytest.fixture(autouse=True)
-    def _clear_identity_envs(self, monkeypatch):
+    def _clear_identity_envs(self, monkeypatch, _cluster_envs):
         """确保每个用例不受外部环境变量影响"""
         monkeypatch.delenv("PAAS_WL_CLUSTER_UUID", raising=False)
         monkeypatch.delenv("PAAS_WL_CLUSTER_NAME", raising=False)
 
-    @pytest.mark.usefixtures("_cluster_envs")
     @pytest.mark.parametrize(
         ("args", "envs"),
         [
@@ -127,7 +126,6 @@ class TestClusterIdentity:
         assert Cluster.objects.get(uuid=UUID(self.CUSTOM_UUID)).name == self.CUSTOM_NAME
         assert not Cluster.objects.filter(uuid=UUID(DEFAULT_CLUSTER_UUID)).exists()
 
-    @pytest.mark.usefixtures("_cluster_envs")
     @pytest.mark.parametrize(
         ("options", "match"),
         [
@@ -139,7 +137,6 @@ class TestClusterIdentity:
         with pytest.raises(CommandError, match=match):
             call_command("initial_default_cluster", **options)
 
-    @pytest.mark.usefixtures("_cluster_envs")
     def test_existing_cluster_skipped_without_overwrite(self):
         Cluster.objects.create(uuid=DEFAULT_CLUSTER_UUID, name=DEFAULT_CLUSTER_NAME, ingress_config={})
         out, err = StringIO(), StringIO()
@@ -149,7 +146,6 @@ class TestClusterIdentity:
         assert Cluster.objects.get(uuid=UUID(DEFAULT_CLUSTER_UUID)).name == DEFAULT_CLUSTER_NAME
         assert "skip" in err.getvalue()
 
-    @pytest.mark.usefixtures("_cluster_envs")
     def test_overwrite_updates_existing_cluster(self):
         Cluster.objects.create(uuid=DEFAULT_CLUSTER_UUID, name=DEFAULT_CLUSTER_NAME, ingress_config={})
 
@@ -157,21 +153,18 @@ class TestClusterIdentity:
 
         assert Cluster.objects.get(uuid=UUID(DEFAULT_CLUSTER_UUID)).token_value == "blueking"
 
-    @pytest.mark.usefixtures("_cluster_envs")
     def test_name_conflict_with_other_cluster(self):
         Cluster.objects.create(uuid="11111111-1111-1111-1111-111111111111", name="taken-name", ingress_config={})
 
         with pytest.raises(CommandError, match="is already used by cluster"):
             call_command("initial_default_cluster", cluster_name="taken-name")
 
-    @pytest.mark.usefixtures("_cluster_envs")
     def test_rename_existing_cluster_not_allowed(self):
         Cluster.objects.create(uuid=DEFAULT_CLUSTER_UUID, name="original-name", ingress_config={})
 
         with pytest.raises(CommandError, match="Cluster name can not be changed"):
             call_command("initial_default_cluster", overwrite=True, cluster_name=self.CUSTOM_NAME)
 
-    @pytest.mark.usefixtures("_cluster_envs")
     def test_dry_run(self):
         Cluster.objects.create(uuid="11111111-1111-1111-1111-111111111111", name="taken-name", ingress_config={})
         out, err = StringIO(), StringIO()

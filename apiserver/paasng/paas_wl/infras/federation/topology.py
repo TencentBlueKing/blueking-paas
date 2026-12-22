@@ -15,10 +15,18 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-import re
+"""联邦集群拓扑抽象与运行态 ManagedCluster 解析。
+
+在 BCS 联邦架构下，PaaS 只连接 entry 集群而不直连成员集群，集群拓扑由两部分拼合而成：
+- 配置态（FederationMemberMetadata）：录入联邦集群时在 PaaS DB 维护的成员业务字段
+  （bcs_cluster_id / bcs_project_id / bk_biz_id），这些字段无法从 entry 查到，供 Web Console 与监控告警使用。
+- 运行态（ManagedClusterStatus）：实时经 entry 读取 Clusternet ManagedCluster 得到的健康与心跳摘要。
+- FederationTopology：按 bcs_cluster_id 关联配置态与运行态的统一视图，上层通过 FederationTopologyProvider 获取。
+"""
+
 from abc import ABC, abstractmethod
-from datetime import datetime, timezone
-from typing import Any, Mapping
+from datetime import datetime
+from typing import Any
 from urllib.parse import urlparse
 
 from attrs import Factory, define
@@ -29,10 +37,9 @@ from paas_wl.infras.federation.constants import (
     ClusternetApiVersion,
     FederationSchedulingStrategy,
 )
+from paas_wl.infras.federation.utils import extract_bcs_cluster_id, parse_rfc3339_utc, to_k8s_dict
 from paas_wl.infras.resources.base import crd
 from paas_wl.infras.resources.base.base import EnhancedApiClient
-
-_BCS_CLUSTER_ID_RE = re.compile(r"^BCS-[A-Z0-9]+-[A-Z0-9-]+$", re.IGNORECASE)
 
 
 @define
@@ -87,46 +94,18 @@ class FederationTopology:
         return next((mc for mc in self.managed_clusters if mc.matches_bcs_cluster_id(bcs_cluster_id)), None)
 
 
-def _to_dict(obj: Any) -> dict[str, Any]:
-    if isinstance(obj, Mapping):
-        return dict(obj)
-    return obj.to_dict() if hasattr(obj, "to_dict") else {}
-
-
-def _parse_rfc3339(raw: Any) -> datetime | None:
-    if not isinstance(raw, str) or not raw.strip():
-        return None
-    try:
-        dt = datetime.fromisoformat(raw.strip())
-    except ValueError:
-        return None
-    return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-
-
-def extract_bcs_cluster_id(apiserver_url: str, cluster_name: str = "") -> str:
-    """从 apiserverURL（如 .../clusters/BCS-K8S-10001/）或集群名提取规范化 BCS Cluster ID"""
-    if apiserver_url:
-        segments = [seg for seg in urlparse(apiserver_url).path.split("/") if seg]
-        for idx, seg in enumerate(segments):
-            if seg.lower() == "clusters" and idx + 1 < len(segments):
-                return segments[idx + 1].upper()
-    if _BCS_CLUSTER_ID_RE.match(cluster_name):
-        return cluster_name.upper()
-    return ""
-
-
 def parse_managed_cluster(raw: Any) -> ManagedClusterStatus:
     """将 Clusternet ManagedCluster（dict 或 ResourceInstance）解析为 ManagedClusterStatus"""
-    data = _to_dict(raw)
-    metadata = _to_dict(data.get("metadata"))
-    spec = _to_dict(data.get("spec"))
-    status = _to_dict(data.get("status"))
-    labels = {str(k): str(v) for k, v in _to_dict(metadata.get("labels")).items()}
+    data = to_k8s_dict(raw)
+    metadata = to_k8s_dict(data.get("metadata"))
+    spec = to_k8s_dict(data.get("spec"))
+    status = to_k8s_dict(data.get("status"))
+    labels = {str(k): str(v) for k, v in to_k8s_dict(metadata.get("labels")).items()}
 
     name = str(metadata.get("name") or labels.get(CLUSTERNET_CLUSTER_NAME_LABEL_KEY) or "")
     apiserver_url = str(status.get("apiserverURL") or "")
     is_ready = any(
-        _to_dict(c).get("type") == "Ready" and str(_to_dict(c).get("status")) == "True"
+        to_k8s_dict(c).get("type") == "Ready" and str(to_k8s_dict(c).get("status")) == "True"
         for c in (status.get("conditions") or [])
     )
     raw_freq = status.get("heartbeatFrequencySeconds")
@@ -141,7 +120,7 @@ def parse_managed_cluster(raw: Any) -> ManagedClusterStatus:
         heartbeat_frequency_seconds=(
             int(raw_freq) if isinstance(raw_freq, (int, float)) and not isinstance(raw_freq, bool) else 0
         ),
-        last_observed_time=_parse_rfc3339(status.get("lastObservedTime")),
+        last_observed_time=parse_rfc3339_utc(status.get("lastObservedTime")),
         labels=labels,
     )
 

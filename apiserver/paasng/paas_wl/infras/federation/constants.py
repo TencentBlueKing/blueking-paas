@@ -43,12 +43,20 @@ FEDERATION_SUB_RESOURCE_TYPE_LABEL_KEY = "bkapp.paas.bk.tencent.com/subscription
 
 
 class SubscriptionCategory(StrStructuredEnum):
-    """按代码约束区分的 4 类 Subscription：
+    """按调度策略与生命周期区分的 4 类 Subscription：
 
-    - BKAPP: 主资源，唯一允许 Dividing 策略，部署等待器仅追踪该 Sub 下的 Description
-    - AUXILIARY: 附属资源，必须 Replication；按资源类型独立 Sub（不共用 feeds，避免部署与部署外域名/证书操作并发冲突，且删 Sub 即可级联清理子集群资源，不受空 feeds 限制）
-    - EPHEMERAL_POD: 构建/Hook 一次性 Pod 临时 Sub，强制单目标集群，执行完即删
-    - NAMESPACE: 命名空间下发 Sub，不打 wl-app-name 标签，防止环境清理按标签删 Sub 时误删命名空间
+    - BKAPP: 应用主资源，唯一允许使用 Dividing（按副本数拆分到各成员集群）的类别；
+      部署就绪检测（WaitAppModelReady）也只追踪该 Sub 生成的 Description 状态。
+    - AUXILIARY: 附属配置资源（Secret / ConfigMap / DomainGroupMapping / BkLogConfig 等）。
+      1) 必须使用 Replication（全量复制）：附属资源没有副本概念，每个成员集群上的 Pod 都需要读到完整一份。
+      2) 按资源类型各自独立建 Sub，而不合并到同一个共享 spec.feeds 的 Sub：
+         - 避免并发写冲突：独立域名和 HTTPS 证书会在部署流程之外被用户随时增删，而部署会同步更新挂载卷、
+           服务发现、日志等资源；如果共用同一个 Subscription 的 spec.feeds，两条链路同时「读-改-写」
+           会触发 resourceVersion 冲突或互相覆盖。
+         - 避免空 feeds 限制：Clusternet 要求 Subscription.spec.feeds 至少包含 1 项，不允许置空；
+           独立建 Sub 后，某类资源全部删除时可直接删除对应 Sub，由 Clusternet 级联清理子集群资源。
+    - EPHEMERAL_POD: 构建 / Pre-Release Hook 一次性 Pod 的临时 Sub，强制单目标集群执行，结束后即删。
+    - NAMESPACE: 联邦命名空间下发 Sub，不打 wl-app-name 标签，避免环境清理按标签批量删 Sub 时误删命名空间。
     """
 
     BKAPP = "bkapp"

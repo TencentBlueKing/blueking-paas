@@ -26,21 +26,22 @@ from paas_wl.infras.federation.constants import (
     SubscriptionCategory,
 )
 from paas_wl.infras.federation.subscription import (
-    K8S_NAME_MAX_LENGTH,
+    Subscription,
     SubscriptionFeed,
     SubscriptionOwnerScope,
     build_auxiliary_subscription_name,
     build_bkapp_subscription_name,
     build_env_subscription_selector_labels,
     build_ephemeral_pod_subscription_name,
-    build_namespace_subscription_manifest,
+    build_namespace_subscription,
     build_namespace_subscription_name,
+    build_subscription,
     build_subscription_labels,
-    build_subscription_manifest,
-    normalize_k8s_dns_label,
 )
+from paas_wl.infras.federation.utils import K8S_NAME_MAX_LENGTH, normalize_k8s_dns_label
+from paas_wl.utils.text import DNS_SAFE_PATTERN
 
-DNS_1123_RE = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
+DNS_1123_RE = re.compile(DNS_SAFE_PATTERN)
 SCOPE = SubscriptionOwnerScope(
     app_code="demo_app", module_name="default", environment="stag", wl_app_name="bkapp-demo_app-stag"
 )
@@ -61,7 +62,6 @@ def test_subscription_names_are_valid_unique_and_collision_safe():
     assert len(set(names)) == len(names)
     assert all(DNS_1123_RE.match(name) for name in names)
     assert all(len(name) <= K8S_NAME_MAX_LENGTH for name in names)
-    # Deterministic truncation for long identifiers
     assert normalize_k8s_dns_label(f"sub-bkapp-{wl}") == normalize_k8s_dns_label(f"sub-bkapp-{wl}")
 
     with pytest.raises(ValueError, match="must not be empty"):
@@ -85,11 +85,11 @@ def test_env_selector_matches_ownership_labels():
     assert selector.items() <= labels.items()
 
 
-def test_subscription_manifest_invariants():
-    feed = SubscriptionFeed(api_version="paas.bk.tencent.com/v1alpha2", kind="BkApp", name="demo", namespace="ns-1")
+def test_subscription_model_and_invariants():
+    feed = SubscriptionFeed(apiVersion="paas.bk.tencent.com/v1alpha2", kind="BkApp", name="demo", namespace="ns-1")
 
-    # BkApp Sub 允许 Dividing
-    bkapp_sub = build_subscription_manifest(
+    # BkApp Sub 允许 Dividing，且支持 to_deployable / parse_obj 往返
+    bkapp_sub = build_subscription(
         name=build_bkapp_subscription_name(SCOPE.wl_app_name),
         namespace="ns-1",
         scope=SCOPE,
@@ -98,12 +98,14 @@ def test_subscription_manifest_invariants():
         target_cluster_names=["bcs-k8s-10001", "bcs-k8s-10002"],
         scheduling_strategy=FederationSchedulingStrategy.DIVIDING,
     )
-    assert bkapp_sub["spec"]["schedulingStrategy"] == "Dividing"
-    assert bkapp_sub["spec"]["feeds"] == [feed.to_manifest()]
+    manifest = bkapp_sub.to_deployable()
+    assert manifest["spec"]["schedulingStrategy"] == "Dividing"
+    assert manifest["spec"]["feeds"] == [feed.dict(exclude_none=True)]
+    assert Subscription.parse_obj(manifest) == bkapp_sub
 
     # 非 BkApp Sub 禁止 Dividing
     with pytest.raises(ValueError, match="must use Replication"):
-        build_subscription_manifest(
+        build_subscription(
             name="sub-aux",
             namespace="ns-1",
             scope=SCOPE,
@@ -114,27 +116,27 @@ def test_subscription_manifest_invariants():
 
     # 一次性 Pod Sub 强制单目标集群
     with pytest.raises(ValueError, match="exactly 1 member cluster"):
-        build_subscription_manifest(
+        build_subscription(
             name="sub-hook-1",
             namespace="ns-1",
             scope=SCOPE,
             category=SubscriptionCategory.EPHEMERAL_POD,
-            feeds=[SubscriptionFeed(api_version="v1", kind="Pod", name="hook-1", namespace="ns-1")],
+            feeds=[SubscriptionFeed(apiVersion="v1", kind="Pod", name="hook-1", namespace="ns-1")],
             target_cluster_names=["bcs-k8s-10001", "bcs-k8s-10002"],
         )
 
     # Namespace Sub 必须走专用构造器，且禁止空 feeds
-    with pytest.raises(ValueError, match="build_namespace_subscription_manifest"):
-        build_subscription_manifest(
+    with pytest.raises(ValueError, match="build_namespace_subscription"):
+        build_subscription(
             name="sub-ns-1",
             namespace="default",
             scope=SCOPE,
             category=SubscriptionCategory.NAMESPACE,
-            feeds=[SubscriptionFeed(api_version="v1", kind="Namespace", name="ns-1")],
+            feeds=[SubscriptionFeed(apiVersion="v1", kind="Namespace", name="ns-1")],
         )
 
     with pytest.raises(ValueError, match="must not be empty"):
-        build_subscription_manifest(
+        build_subscription(
             name="sub-empty",
             namespace="ns-1",
             scope=SCOPE,
@@ -143,28 +145,29 @@ def test_subscription_manifest_invariants():
         )
 
     # 未指定目标集群时 clusterAffinity 为空 dict（匹配联邦内全部成员）
-    all_clusters_sub = build_subscription_manifest(
+    all_clusters_sub = build_subscription(
         name=build_auxiliary_subscription_name(SCOPE.wl_app_name, AuxiliaryResourceType.IMAGE_CREDENTIALS),
         namespace="ns-1",
         scope=SCOPE,
         category=SubscriptionCategory.AUXILIARY,
-        feeds=[SubscriptionFeed(api_version="v1", kind="Secret", name="img-cred", namespace="ns-1")],
+        feeds=[SubscriptionFeed(apiVersion="v1", kind="Secret", name="img-cred", namespace="ns-1")],
         resource_type=AuxiliaryResourceType.IMAGE_CREDENTIALS.value,
     )
-    assert all_clusters_sub["spec"]["subscribers"] == [{"clusterAffinity": {}}]
+    assert all_clusters_sub.to_deployable()["spec"]["subscribers"] == [{"clusterAffinity": {}}]
 
 
-def test_namespace_subscription_manifest_isolated_from_env_cleanup():
-    ns_sub = build_namespace_subscription_manifest(
+def test_namespace_subscription_isolated_from_env_cleanup():
+    ns_sub = build_namespace_subscription(
         namespace="bkapp-demo-stag",
         target_cluster_names=["bcs-k8s-10001", "bcs-k8s-10002"],
     )
-    assert ns_sub["metadata"]["name"] == "sub-ns-bkapp-demo-stag"
-    assert ns_sub["metadata"]["namespace"] == "default"
-    assert ns_sub["spec"]["schedulingStrategy"] == "Replication"
+    manifest = ns_sub.to_deployable()
+    assert manifest["metadata"]["name"] == "sub-ns-bkapp-demo-stag"
+    assert manifest["metadata"]["namespace"] == "default"
+    assert manifest["spec"]["schedulingStrategy"] == "Replication"
     # Cluster-scoped feed must not include an empty namespace field
-    assert ns_sub["spec"]["feeds"] == [{"apiVersion": "v1", "kind": "Namespace", "name": "bkapp-demo-stag"}]
+    assert manifest["spec"]["feeds"] == [{"apiVersion": "v1", "kind": "Namespace", "name": "bkapp-demo-stag"}]
 
     # Env cleanup selector must never match Namespace Subscription labels
     env_selector = build_env_subscription_selector_labels(SCOPE.wl_app_name)
-    assert not (env_selector.items() <= ns_sub["metadata"]["labels"].items())
+    assert not (env_selector.items() <= manifest["metadata"]["labels"].items())

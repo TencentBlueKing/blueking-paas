@@ -79,7 +79,7 @@ class FakeStandaloneServices:
             "MYSQL_PORT": "3306",
             "MYSQL_NAME": f"db-{instance_id[:8]}",
             "MYSQL_USER": f"user-{instance_id[:8]}",
-            "MYSQL_PASSWORD": "s3cret",
+            "MYSQL_PASSWORD": " s3cret ",
         }
 
     def _handle(self, request: httpx2.Request) -> httpx2.Response:

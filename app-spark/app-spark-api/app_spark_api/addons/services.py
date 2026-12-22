@@ -132,7 +132,7 @@ def parse_mysql_connection(env: Mapping[str, str]) -> MysqlConnection | None:
     """从 MYSQL_* / GCS_MYSQL_* 环境变量解析连接字段；缺一组或不完整时返回 None。"""
 
     for prefix in _MYSQL_ENV_PREFIXES:
-        values = {suffix: (env.get(f"{prefix}_{suffix}") or "").strip() for suffix in _MYSQL_FIELD_SUFFIXES}
+        values = {suffix: env.get(f"{prefix}_{suffix}") or "" for suffix in _MYSQL_FIELD_SUFFIXES}
         if not any(values.values()):
             continue
         if not all(values.values()):
@@ -163,7 +163,8 @@ def _active_or_unavailable(
 
 
 async def _aget_preview_mysql(record: ProjectAddon | None) -> MysqlConnectionState:
-    if record is None or record.enabled_at is None:
+    # 申请中优先于开通时间：首次申请时 enabled_at 仍为空，也要报 requesting。
+    if record is None or (record.preview_status != PreviewStatus.REQUESTING and record.enabled_at is None):
         return MysqlConnectionState.empty("not_enabled")
 
     status = PreviewStatus(record.preview_status)

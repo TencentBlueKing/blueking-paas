@@ -436,29 +436,32 @@ async def test_a_failed_release_keeps_the_record_for_a_retry(spark_project, fake
     "env",
     [
         {
-            "MYSQL_HOST": "10.0.0.1",
+            "MYSQL_HOST": " 10.0.0.1 ",
             "MYSQL_PORT": "3306",
-            "MYSQL_NAME": "db",
-            "MYSQL_USER": "u",
-            "MYSQL_PASSWORD": "p",
+            "MYSQL_NAME": " db ",
+            "MYSQL_USER": " u ",
+            "MYSQL_PASSWORD": " p ",
         },
         {
-            "GCS_MYSQL_HOST": "10.0.0.2",
+            "GCS_MYSQL_HOST": " 10.0.0.2 ",
             "GCS_MYSQL_PORT": "3307",
-            "GCS_MYSQL_NAME": "gdb",
-            "GCS_MYSQL_USER": "gu",
-            "GCS_MYSQL_PASSWORD": "gp",
+            "GCS_MYSQL_NAME": " gdb ",
+            "GCS_MYSQL_USER": " gu ",
+            "GCS_MYSQL_PASSWORD": "   ",
         },
     ],
 )
 def test_parse_mysql_connection_accepts_either_prefix(env):
     connection = parse_mysql_connection(env)
+    prefix = "MYSQL" if "MYSQL_HOST" in env else "GCS_MYSQL"
 
     assert connection is not None
-    assert connection.host in {"10.0.0.1", "10.0.0.2"}
-    assert connection.port in {3306, 3307}
+    assert connection.host == env[f"{prefix}_HOST"]
+    assert connection.port == int(env[f"{prefix}_PORT"])
+    assert connection.name == env[f"{prefix}_NAME"]
+    assert connection.username == env[f"{prefix}_USER"]
+    assert connection.password == env[f"{prefix}_PASSWORD"]
     assert "password" not in repr(connection).lower()
-    assert connection.password in {"p", "gp"}
 
 
 def test_parse_mysql_connection_rejects_incomplete_groups():

@@ -22,8 +22,10 @@ from http import HTTPStatus
 from typing import TYPE_CHECKING
 
 import pytest
+from asgiref.sync import sync_to_async
 
 from app_spark_api.addons.constants import AddonKind
+from app_spark_api.addons.models import ProjectAddon
 from app_spark_api.addons.services import aensure_addon
 from app_spark_api.core.projects.models import Project
 from app_spark_api.core.tenant.user import get_tenant
@@ -73,6 +75,21 @@ async def test_reading_never_provisions_a_preview_instance(
     assert response.status_code == HTTPStatus.OK
     assert fake_standalone_services.provisioned == 0
     assert fake_standalone_services.instances == {}
+
+
+async def test_a_first_request_in_progress_is_reported_as_requesting(
+    aapi_client, owned_project, fake_standalone_services: FakeStandaloneServices
+):
+    await sync_to_async(ProjectAddon.objects.mark_requesting)(owned_project, AddonKind.MYSQL)
+
+    response = await aapi_client.get(URL)
+
+    assert response.status_code == HTTPStatus.OK
+    body = response.json()
+    assert body["enabled"] is False
+    assert body["preview"] == _connection(status="requesting")
+    assert fake_standalone_services.provisioned == 0
+    assert fake_standalone_services.requests == []
 
 
 async def test_an_active_preview_returns_connection_fields(

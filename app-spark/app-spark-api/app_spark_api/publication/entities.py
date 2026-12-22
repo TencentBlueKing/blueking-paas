@@ -29,6 +29,18 @@ if TYPE_CHECKING:
     from app_spark_api.publication.services import PublicationState
 
 
+class ProjectVersionResponse(Schema):
+    """项目最近的检查点中可供选择的一个版本。"""
+
+    version_id: str = Field(description="版本号即原始 Git tag，发布时原样传回")
+    saved_at: datetime = Field(description="检查点登记时间")
+    conversation_number: int = Field(description="来源会话在项目中的序号")
+    summary: str = Field(max_length=120, description="版本变更说明，未生成时为空字符串")
+    summary_status: SummaryStatus = Field(description="generating 生成中，ready 已生成，unavailable 暂无变更说明")
+    is_latest: bool = Field(description="不指定版本时会选中这一版")
+    is_online: bool = Field(description="当前正在提供线上服务")
+
+
 class PublishRequest(Schema):
     """把一个版本发布到开发者中心；已发布时即为更新版本。"""
 

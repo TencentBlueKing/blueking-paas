@@ -24,12 +24,14 @@ from typing import TYPE_CHECKING
 
 from ninja import Path, Query, Router, Status
 
+from app_spark_api.agent.conversations.state_models import ConversationCheckpoint
 from app_spark_api.core.shortcuts import aget_project_or_404
 from app_spark_api.entities import ERROR_RESPONSES
 from app_spark_api.infras.accounts.auth import get_authenticated_username, login_required
-from app_spark_api.publication import app_name, services
+from app_spark_api.publication import app_name, packaging, services
 from app_spark_api.publication.entities import (
     AppNameValidationRetResponse,
+    ProjectVersionResponse,
     PublicationResponse,
     PublishRequest,
 )
@@ -43,6 +45,7 @@ from app_spark_api.publication.exceptions import (
     PublicationProjectGoneError,
     PublicationSubmitError,
     PublicationTaskInProgressError,
+    PublicationVersionAlreadyOnlineError,
     PublicationVersionNotFoundError,
 )
 from app_spark_api.publication.steps import FailureCause, PublicationStepError
@@ -52,6 +55,7 @@ if TYPE_CHECKING:
     from django.http import HttpRequest
 
 router = Router(tags=["publication"], auth=login_required)
+versions_router = Router(tags=["publication"], auth=login_required)
 
 PROJECT_ID = Path(..., description="项目 ID")
 
@@ -62,6 +66,36 @@ _SUBMIT_ERRORS = {
     FailureCause.MISCONFIGURED: error_codes.PUBLICATION_BKPAAS_MISCONFIGURED,
     FailureCause.INTERNAL: error_codes.PUBLICATION_INTERNAL_ERROR,
 }
+
+
+@versions_router.get(
+    "",
+    response={**ERROR_RESPONSES, HTTPStatus.OK: list[ProjectVersionResponse]},
+    url_name="project-versions-list",
+    summary="列出项目最近十个检查点中的可发布版本",
+)
+async def list_versions(request: HttpRequest, project_id: str = PROJECT_ID):
+    """跨会话按保存时间倒序返回版本，摘要未就绪不影响发布。"""
+
+    project = await aget_project_or_404(request, project_id)
+    versions = await ConversationCheckpoint.objects.alist_publishable(project.pk)
+    if not versions:
+        return []
+
+    # 只比较当前生效的发布，不把已下架或部署中的版本标为线上。
+    online = await services.get_online_version(project)
+    return [
+        ProjectVersionResponse(
+            version_id=checkpoint.tag,
+            saved_at=checkpoint.created_at,
+            conversation_number=checkpoint.conversation.number,
+            summary=checkpoint.summary,
+            summary_status=packaging.display_summary_status(checkpoint),
+            is_latest=index == 0,
+            is_online=online is not None and online.version_id == checkpoint.tag,
+        )
+        for index, checkpoint in enumerate(versions)
+    ]
 
 
 @router.get(
@@ -95,6 +129,8 @@ async def publish(request: HttpRequest, payload: PublishRequest, project_id: str
         raise error_codes.PUBLICATION_NO_VERSION from exc
     except PublicationVersionNotFoundError as exc:
         raise error_codes.PUBLICATION_VERSION_NOT_FOUND.f(version_id=payload.version_id) from exc
+    except PublicationVersionAlreadyOnlineError as exc:
+        raise error_codes.PUBLICATION_VERSION_ALREADY_ONLINE from exc
     except PublicationAppNameInvalidError as exc:
         raise error_codes.PUBLICATION_APP_NAME_INVALID from exc
     except PublicationAppNameConflictError as exc:

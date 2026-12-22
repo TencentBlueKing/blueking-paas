@@ -137,7 +137,6 @@ class ErrorCodes:
         _("Application name `{name}` is already used by another application in the developer center."),
         status_code=HTTPStatus.CONFLICT,
     )
-    # 还没有哪轮对话改过代码，没有可发布的版本，先在对话里开发一些功能。
     PUBLICATION_NO_VERSION = ErrorCode(
         _("This project has no version to publish yet."),
         status_code=HTTPStatus.BAD_REQUEST,
@@ -145,6 +144,10 @@ class ErrorCodes:
     PUBLICATION_VERSION_NOT_FOUND = ErrorCode(
         _("Version `{version_id}` does not belong to this project or cannot be published."),
         status_code=HTTPStatus.BAD_REQUEST,
+    )
+    PUBLICATION_VERSION_ALREADY_ONLINE = ErrorCode(
+        _("This version is already online."),
+        status_code=HTTPStatus.CONFLICT,
     )
     # 下面四个都是创建开发者中心应用失败：任务已记为失败，detail 是给用户看的原因，按该由谁处理分开。
     # 开发者中心按业务规则拒绝了（如应用 ID 已被占用），用户看了原因自己能处理。

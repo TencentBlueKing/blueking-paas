@@ -23,7 +23,7 @@ from django.dispatch import receiver
 
 from paasng.platform.applications.models import Application, ModuleEnvironment
 from paasng.platform.applications.signals import application_member_updated, post_create_application
-from paasng.platform.engine.constants import AppEnvName, JobStatus
+from paasng.platform.engine.constants import AppEnvName
 from paasng.platform.engine.models import Deployment
 from paasng.platform.engine.signals import pre_appenv_deploy, pre_appenv_offline
 
@@ -85,7 +85,7 @@ def on_pre_offline(sender, env: ModuleEnvironment, **kwargs):
 
     # 应用还有其他仍在运行的正式环境时, 停用网关会影响其他模块的线上流量
     other_prod_envs = application.envs.filter(environment=AppEnvName.PROD.value).exclude(pk=env.pk)
-    if other_prod_envs.filter(is_offlined=False, deployments__status=JobStatus.SUCCESSFUL.value).exists():
+    if any(other_env.is_running() for other_env in other_prod_envs):
         logger.info(
             "Application %s still has other running prod environments, skip disabling api-gw resource.",
             application.code,

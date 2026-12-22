@@ -28,6 +28,7 @@ from django.http import Http404
 from ninja import Router
 from ninja.errors import AuthenticationError, HttpError, ValidationError
 
+from app_spark_api.addons.api import router as addons_router
 from app_spark_api.addons.exceptions import AddonNotConfiguredError, AddonUnavailableError
 from app_spark_api.agent.conversations.api import router as conversations_router
 from app_spark_api.agent.conversations.exceptions import (
@@ -77,6 +78,7 @@ root_router.add_router("/projects/", projects_router)
 root_router.add_router("/projects/{project_id}/git-repository/", git_repository_router)
 root_router.add_router("/projects/{project_id}/conversations/", conversations_router)
 root_router.add_router("/projects/{project_id}/publication/", publication_router)
+root_router.add_router("/projects/{project_id}/addons/", addons_router)
 # Mounted under `/internal/` and addressed by conversation id rather than by project and
 # number: the caller is an Agent Runtime this service started, it has no user and no project
 # context, and the token it holds names exactly one conversation. Keeping it off the

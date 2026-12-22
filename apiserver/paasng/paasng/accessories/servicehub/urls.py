@@ -151,6 +151,17 @@ urlpatterns += [
         views.SysManagedModuleServiceViewSet.as_view({"post": "bind"}),
         name="sys.api.services.bind",
     ),
+    # Read credentials of a bound add-on service in production of a managed application (AppSpark).
+    re_path(
+        make_app_pattern(
+            r"/service_bindings/(?P<service_name>[\w-]{1,64})/$",
+            include_envs=True,
+            support_envs=("prod",),
+            prefix="sys/api/bkapps/applications/",
+        ),
+        views.SysManagedModuleServiceViewSet.as_view({"get": "retrieve_credentials"}),
+        name="sys.api.services.credentials",
+    ),
     # Retrieve application information related to the mysql db_name
     re_path(
         r"^sys/api/services/mysql/(?P<db_name>[^/]+)/related_applications_info/$",

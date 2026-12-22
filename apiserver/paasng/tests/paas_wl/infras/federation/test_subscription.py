@@ -20,7 +20,7 @@ import re
 import pytest
 
 from paas_wl.infras.federation.constants import (
-    DeletableAuxiliaryType,
+    AuxiliaryResourceType,
     EphemeralPodKind,
     FederationSchedulingStrategy,
     SubscriptionCategory,
@@ -29,13 +29,12 @@ from paas_wl.infras.federation.subscription import (
     K8S_NAME_MAX_LENGTH,
     SubscriptionFeed,
     SubscriptionOwnerScope,
+    build_auxiliary_subscription_name,
     build_bkapp_subscription_name,
-    build_deletable_auxiliary_subscription_name,
     build_env_subscription_selector_labels,
     build_ephemeral_pod_subscription_name,
     build_namespace_subscription_manifest,
     build_namespace_subscription_name,
-    build_permanent_auxiliary_subscription_name,
     build_subscription_labels,
     build_subscription_manifest,
     normalize_k8s_dns_label,
@@ -52,10 +51,9 @@ def test_subscription_names_are_valid_unique_and_collision_safe():
     names = [
         build_bkapp_subscription_name("bkapp-foo_bar-stag"),
         build_bkapp_subscription_name("bkapp-foo-bar-stag"),
-        build_permanent_auxiliary_subscription_name(wl),
-        *(build_deletable_auxiliary_subscription_name(wl, t) for t in DeletableAuxiliaryType),
-        build_deletable_auxiliary_subscription_name(wl, DeletableAuxiliaryType.MOUNT_CONFIGMAP, "cm-a"),
-        build_deletable_auxiliary_subscription_name(wl, DeletableAuxiliaryType.MOUNT_CONFIGMAP, "cm-b"),
+        *(build_auxiliary_subscription_name(wl, t) for t in AuxiliaryResourceType),
+        build_auxiliary_subscription_name(wl, AuxiliaryResourceType.MOUNT_CONFIGMAP, "cm-a"),
+        build_auxiliary_subscription_name(wl, AuxiliaryResourceType.MOUNT_CONFIGMAP, "cm-b"),
         build_ephemeral_pod_subscription_name(EphemeralPodKind.SLUGBUILDER, "slug-1"),
         build_ephemeral_pod_subscription_name(EphemeralPodKind.PRE_RELEASE_HOOK, "hook-1"),
         build_namespace_subscription_name("bkapp-demo-stag"),
@@ -73,16 +71,16 @@ def test_subscription_names_are_valid_unique_and_collision_safe():
 def test_env_selector_matches_ownership_labels():
     labels = build_subscription_labels(
         SCOPE,
-        SubscriptionCategory.DELETABLE_AUXILIARY,
-        resource_type=DeletableAuxiliaryType.DOMAIN_GROUP_MAPPING.value,
+        SubscriptionCategory.AUXILIARY,
+        resource_type=AuxiliaryResourceType.DOMAIN_GROUP_MAPPING.value,
     )
     assert labels["app.kubernetes.io/managed-by"] == "bk-paas3"
     assert labels["bkapp.paas.bk.tencent.com/code"] == "demo_app"
     assert labels["bkapp.paas.bk.tencent.com/wl-app-name"] == SCOPE.wl_app_name
     selector = build_env_subscription_selector_labels(
         SCOPE.wl_app_name,
-        category=SubscriptionCategory.DELETABLE_AUXILIARY,
-        resource_type=DeletableAuxiliaryType.DOMAIN_GROUP_MAPPING.value,
+        category=SubscriptionCategory.AUXILIARY,
+        resource_type=AuxiliaryResourceType.DOMAIN_GROUP_MAPPING.value,
     )
     assert selector.items() <= labels.items()
 
@@ -109,7 +107,7 @@ def test_subscription_manifest_invariants():
             name="sub-aux",
             namespace="ns-1",
             scope=SCOPE,
-            category=SubscriptionCategory.DELETABLE_AUXILIARY,
+            category=SubscriptionCategory.AUXILIARY,
             feeds=[feed],
             scheduling_strategy=FederationSchedulingStrategy.DIVIDING,
         )
@@ -146,11 +144,12 @@ def test_subscription_manifest_invariants():
 
     # 未指定目标集群时 clusterAffinity 为空 dict（匹配联邦内全部成员）
     all_clusters_sub = build_subscription_manifest(
-        name=build_permanent_auxiliary_subscription_name(SCOPE.wl_app_name),
+        name=build_auxiliary_subscription_name(SCOPE.wl_app_name, AuxiliaryResourceType.IMAGE_CREDENTIALS),
         namespace="ns-1",
         scope=SCOPE,
-        category=SubscriptionCategory.PERMANENT_AUXILIARY,
+        category=SubscriptionCategory.AUXILIARY,
         feeds=[SubscriptionFeed(api_version="v1", kind="Secret", name="img-cred", namespace="ns-1")],
+        resource_type=AuxiliaryResourceType.IMAGE_CREDENTIALS.value,
     )
     assert all_clusters_sub["spec"]["subscribers"] == [{"clusterAffinity": {}}]
 

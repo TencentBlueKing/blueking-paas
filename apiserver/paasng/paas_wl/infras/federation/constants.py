@@ -43,38 +43,38 @@ FEDERATION_SUB_RESOURCE_TYPE_LABEL_KEY = "bkapp.paas.bk.tencent.com/subscription
 
 
 class SubscriptionCategory(StrStructuredEnum):
-    """按调度策略与删除生命周期拆分的 Subscription 类别：
+    """按代码约束区分的 4 类 Subscription：
 
-    - BKAPP: 仅 BkApp 允许配置 Dividing 策略，且部署状态汇聚只追踪该 Sub 下的 Description
-    - PERMANENT_AUXILIARY: 随环境同生共死、不会单独删除的附属资源（当前仅镜像凭证 Secret），合并为 1 个 Sub
-    - DELETABLE_AUXILIARY: 可在部署内/外单独删除的资源；Clusternet 不允许空 feeds，按类拆 Sub 才能通过删 Sub 级联清理子集群资源且不波及同环境其他资源
-    - EPHEMERAL_POD: 构建/Hook 一次性 Pod 临时 Sub，强制单目标集群，执行结束即删
-    - NAMESPACE: 命名空间下发 Sub，不打 wl-app-name 标签，防止环境清理按标签批量删 Sub 时误删命名空间
+    - BKAPP: 主资源，唯一允许 Dividing 策略，部署等待器仅追踪该 Sub 下的 Description
+    - AUXILIARY: 附属资源，必须 Replication；按资源类型独立 Sub（不共用 feeds，避免部署与部署外域名/证书操作并发冲突，且删 Sub 即可级联清理子集群资源，不受空 feeds 限制）
+    - EPHEMERAL_POD: 构建/Hook 一次性 Pod 临时 Sub，强制单目标集群，执行完即删
+    - NAMESPACE: 命名空间下发 Sub，不打 wl-app-name 标签，防止环境清理按标签删 Sub 时误删命名空间
     """
 
     BKAPP = "bkapp"
-    PERMANENT_AUXILIARY = "permanent-auxiliary"
-    DELETABLE_AUXILIARY = "deletable-auxiliary"
+    AUXILIARY = "auxiliary"
     EPHEMERAL_POD = "ephemeral-pod"
     NAMESPACE = "namespace"
 
 
-class DeletableAuxiliaryType(StrStructuredEnum):
-    """需独立支持删除与级联清理的 7 类附属资源（各自按需独占 Subscription）"""
+class AuxiliaryResourceType(StrStructuredEnum):
+    """应用环境的附属资源类型（每类按需独占 Subscription，增删互不干扰）"""
 
-    # DomainGroupMapping CRD：无暴露服务或独立域名全部移除时单独清理
+    # 镜像拉取凭证 Secret（随应用环境长期存在）
+    IMAGE_CREDENTIALS = "image-cred"
+    # DomainGroupMapping CRD（无暴露服务或独立域名全部移除时清理）
     DOMAIN_GROUP_MAPPING = "domain-group-mapping"
-    # 服务发现 ConfigMap：未启用服务发现或清空配置时清理
+    # 服务发现 ConfigMap（未启用服务发现或清空配置时清理）
     SVC_DISC = "svc-disc"
-    # 用户文件挂载卷 ConfigMap：按挂载卷粒度增删回收
+    # 用户文件挂载卷 ConfigMap（按挂载卷粒度增删回收）
     MOUNT_CONFIGMAP = "mount-cm"
-    # 增强服务 TLS 证书 Secret：解绑增强服务或关闭 TLS 时清理
+    # 增强服务 TLS 证书 Secret（解绑增强服务或关闭 TLS 时清理）
     ADDONS_TLS = "addons-tls"
-    # 独立域名 HTTPS 证书 Secret：部署外增删域名/证书时实时同步与清理
+    # 独立域名 HTTPS 证书 Secret（部署外增删域名/证书时实时同步与清理）
     DOMAIN_TLS = "domain-tls"
-    # BkLogConfig CRD：自定义日志采集规则关闭或删除时清理
+    # BkLogConfig CRD（自定义日志采集规则关闭或删除时清理）
     BK_LOG_CONFIG = "bklog"
-    # ServiceMonitor CRD：应用指标采集关闭时清理
+    # ServiceMonitor CRD（应用指标采集关闭时清理）
     SERVICE_MONITOR = "svc-monitor"
 
 

@@ -33,8 +33,8 @@ from paas_wl.infras.federation.constants import (
     FEDERATION_MANAGED_BY_VALUE,
     FEDERATION_SUB_CATEGORY_LABEL_KEY,
     FEDERATION_SUB_RESOURCE_TYPE_LABEL_KEY,
+    AuxiliaryResourceType,
     ClusternetApiVersion,
-    DeletableAuxiliaryType,
     EphemeralPodKind,
     FederationSchedulingStrategy,
     SubscriptionCategory,
@@ -100,16 +100,12 @@ def build_bkapp_subscription_name(wl_app_name: str) -> str:
     return normalize_k8s_dns_label(f"sub-bkapp-{_require_non_empty(wl_app_name, 'wl_app_name')}")
 
 
-def build_permanent_auxiliary_subscription_name(wl_app_name: str) -> str:
-    return normalize_k8s_dns_label(f"sub-aux-{_require_non_empty(wl_app_name, 'wl_app_name')}")
-
-
-def build_deletable_auxiliary_subscription_name(
+def build_auxiliary_subscription_name(
     wl_app_name: str,
-    resource_type: DeletableAuxiliaryType,
+    resource_type: AuxiliaryResourceType,
     resource_name: str = "",
 ) -> str:
-    slug = DeletableAuxiliaryType(resource_type).value
+    slug = AuxiliaryResourceType(resource_type).value
     suffix = f"-{resource_name.strip()}" if resource_name.strip() else ""
     return normalize_k8s_dns_label(f"sub-{slug}-{_require_non_empty(wl_app_name, 'wl_app_name')}{suffix}")
 

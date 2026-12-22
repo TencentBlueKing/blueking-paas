@@ -43,7 +43,6 @@ from paas_wl.infras.federation.constants import (
 K8S_NAME_MAX_LENGTH = 63
 _HASH_LEN = 8
 _DNS_INVALID_RE = re.compile(r"[^a-z0-9-]+")
-_LABEL_INVALID_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 
 
 @define
@@ -74,26 +73,20 @@ class SubscriptionOwnerScope:
     wl_app_name: str
 
 
-def _truncate_with_hash(cleaned: str, raw: str, strip_chars: str) -> str:
-    if len(cleaned) <= K8S_NAME_MAX_LENGTH:
-        return cleaned
-    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:_HASH_LEN]  # noqa: S324
-    prefix = cleaned[: K8S_NAME_MAX_LENGTH - _HASH_LEN - 1].rstrip(strip_chars)
-    return f"{prefix}-{digest}"
-
-
 def normalize_k8s_dns_label(raw: str) -> str:
-    """将标识规范化为合法且确定性的 DNS-1123 名称（<= 63 字符，_ 转 0us0 防碰撞）"""
+    """规范化为合法且确定性的 DNS-1123 名称（<= 63 字符，_ 转 0us0 防碰撞）
+
+    未复用 paas_wl.utils.basic.digest_if_length_exceeded：该函数超长时会丢失可读前缀，不利于排障。
+    """
     cleaned = _DNS_INVALID_RE.sub("-", raw.strip().lower().replace("_", "0us0"))
     cleaned = re.sub(r"-{2,}", "-", cleaned).strip("-")
     if not cleaned:
         raise ValueError("resource identifier must not be empty")
-    return _truncate_with_hash(cleaned, raw, "-")
-
-
-def normalize_k8s_label_value(raw: str) -> str:
-    cleaned = _LABEL_INVALID_RE.sub("-", raw.strip()).strip("-_.")
-    return _truncate_with_hash(cleaned, raw, "-_.") if cleaned else ""
+    if len(cleaned) <= K8S_NAME_MAX_LENGTH:
+        return cleaned
+    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:_HASH_LEN]  # noqa: S324
+    prefix = cleaned[: K8S_NAME_MAX_LENGTH - _HASH_LEN - 1].rstrip("-")
+    return f"{prefix}-{digest}"
 
 
 def _require_non_empty(value: str, field_name: str) -> str:
@@ -147,14 +140,14 @@ def build_subscription_labels(
 ) -> dict[str, str]:
     labels = {
         FEDERATION_MANAGED_BY_LABEL_KEY: FEDERATION_MANAGED_BY_VALUE,
-        BKAPP_CODE_ANNO_KEY: normalize_k8s_label_value(scope.app_code),
-        MODULE_NAME_ANNO_KEY: normalize_k8s_label_value(scope.module_name),
-        ENVIRONMENT_ANNO_KEY: normalize_k8s_label_value(scope.environment),
-        WLAPP_NAME_ANNO_KEY: normalize_k8s_label_value(scope.wl_app_name),
+        BKAPP_CODE_ANNO_KEY: scope.app_code,
+        MODULE_NAME_ANNO_KEY: scope.module_name,
+        ENVIRONMENT_ANNO_KEY: scope.environment,
+        WLAPP_NAME_ANNO_KEY: scope.wl_app_name,
         FEDERATION_SUB_CATEGORY_LABEL_KEY: SubscriptionCategory(category).value,
     }
     if resource_type:
-        labels[FEDERATION_SUB_RESOURCE_TYPE_LABEL_KEY] = normalize_k8s_label_value(resource_type)
+        labels[FEDERATION_SUB_RESOURCE_TYPE_LABEL_KEY] = resource_type
     return labels
 
 
@@ -167,12 +160,12 @@ def build_env_subscription_selector_labels(
     """构造按 env（wl_app）批量查询/清理平台自管 Subscription 的 label dict"""
     labels = {
         FEDERATION_MANAGED_BY_LABEL_KEY: FEDERATION_MANAGED_BY_VALUE,
-        WLAPP_NAME_ANNO_KEY: normalize_k8s_label_value(wl_app_name),
+        WLAPP_NAME_ANNO_KEY: wl_app_name,
     }
     if category is not None:
         labels[FEDERATION_SUB_CATEGORY_LABEL_KEY] = SubscriptionCategory(category).value
     if resource_type:
-        labels[FEDERATION_SUB_RESOURCE_TYPE_LABEL_KEY] = normalize_k8s_label_value(resource_type)
+        labels[FEDERATION_SUB_RESOURCE_TYPE_LABEL_KEY] = resource_type
     return labels
 
 

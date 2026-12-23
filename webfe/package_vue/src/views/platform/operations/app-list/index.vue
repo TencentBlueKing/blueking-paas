@@ -57,7 +57,7 @@
           v-bind="column"
           :label="column.label"
           :prop="column.prop"
-          :key="column.user"
+          :key="column.prop"
           :show-overflow-tooltip="column.prop !== 'code'"
         >
           <template slot-scope="{ row }">
@@ -217,7 +217,7 @@ export default {
     };
   },
   computed: {
-    ...mapState(['localLanguage']),
+    ...mapState(['localLanguage', 'platformFeature']),
     tenantSelectList() {
       const tenantList = this.tenants.map(item => ({
         name: item.id,
@@ -265,7 +265,9 @@ export default {
           'filter-multiple': false,
           'column-key': 'type',
         },
-      ];
+      // 单租户模式下租户模式与租户 ID 无实际意义，隐藏以减少用户理解成本
+      ].filter(col => this.platformFeature?.MULTI_TENANT_MODE
+        || !['app_tenant_mode', 'app_tenant_id'].includes(col.prop));
       if (this.isSoftDeletePage) {
         return [
           ...commonColumns,

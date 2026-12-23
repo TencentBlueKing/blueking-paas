@@ -14,11 +14,7 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-"""发布流程对版本和打包的依赖。
-
-可发布版本就是会话里仍保留的、完整结束的检查点。每个会话默认只留最近 10 条，
-中断产生的检查点可以恢复工作区，但不能发布。
-"""
+"""按项目选择可发布的检查点，用真实标签打包源码。"""
 
 from datetime import timedelta
 from typing import TYPE_CHECKING
@@ -96,6 +92,8 @@ async def aget_version_summaries(project: Project, version_ids: set[str]) -> dic
     checkpoints = ConversationCheckpoint.objects.filter(
         conversation__project=project, completed=True, tag__in=version_ids
     )
+
+    # 线上版本和任务可能已经移出可选范围，仍按原标签展示其变更说明。
     async for checkpoint in checkpoints:
         summaries[checkpoint.tag] = VersionSummary(checkpoint.summary, display_summary_status(checkpoint))
 
@@ -103,24 +101,17 @@ async def aget_version_summaries(project: Project, version_ids: set[str]) -> dic
 
 
 async def aversion_exists(project: Project, version_id: str) -> bool:
-    """判断指定标签是否属于本项目仍保留的可发布检查点。"""
+    """判断指定标签是否在当前项目的可选列表中。"""
 
-    # 中断的检查点只用于恢复工作区，不能发布。
-    return await ConversationCheckpoint.objects.filter(
-        conversation__project=project, completed=True, tag=version_id
-    ).aexists()
+    versions = await ConversationCheckpoint.objects.alist_publishable(project.pk)
+    return any(checkpoint.tag == version_id for checkpoint in versions)
 
 
 async def alatest_version(project: Project) -> str | None:
     """返回最后登记的可发布检查点标签，没有可发布版本时返回 None。"""
 
-    # 检查点在提交和标签都到达远端后才登记，登记顺序就是可发布版本的顺序。
-    return await (
-        ConversationCheckpoint.objects.filter(conversation__project=project, completed=True)
-        .order_by("-created_at", "-pk")
-        .values_list("tag", flat=True)
-        .afirst()
-    )
+    versions = await ConversationCheckpoint.objects.alist_publishable(project.pk)
+    return versions[0].tag if versions else None
 
 
 async def apackage_version(project: Project, version_id: str) -> PackagedSource:

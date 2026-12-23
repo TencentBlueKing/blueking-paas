@@ -43,13 +43,16 @@ class Command(BaseCommand):
 
     def handle(self, dry_run: bool, *args, **kwargs):
         migrated = 0
+        to_migrate = 0
         skipped_empty_tag = 0
         skipped_existing_tag = 0
+        skipped_missing_app = 0
 
         products = Product.objects.select_related("application", "tag__parent").iterator()
         for product in products:
             application = product.application
             if application is None:
+                skipped_missing_app += 1
                 self.stdout.write(f"skip product:{product.pk} reason:application is missing")
                 continue
             if product.tag_id is None:
@@ -64,6 +67,7 @@ class Command(BaseCommand):
                 continue
 
             if dry_run:
+                to_migrate += 1
                 self.stdout.write(f"[dry-run] app:{application.code} tag:{product.tag} 将迁移至 ApplicationExtraInfo")
                 continue
 
@@ -87,6 +91,6 @@ class Command(BaseCommand):
                 self.stdout.write(f"skip app:{application.code} reason:ApplicationExtraInfo already has tag")
 
         self.stdout.write(
-            f"summary: migrated={migrated}, skipped_empty_tag={skipped_empty_tag}, "
-            f"skipped_existing_tag={skipped_existing_tag}"
+            f"summary: migrated={migrated}, to_migrate={to_migrate}, skipped_empty_tag={skipped_empty_tag}, "
+            f"skipped_existing_tag={skipped_existing_tag}, skipped_missing_app={skipped_missing_app}"
         )

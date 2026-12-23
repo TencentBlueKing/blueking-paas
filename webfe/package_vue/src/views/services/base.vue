@@ -36,10 +36,15 @@ export default {
     };
   },
   computed: {
-    ...mapState(['userFeature']),
+    ...mapState(['userFeature', 'platformFeature']),
   },
   watch: {
     'userFeature.SMART_APP_BUILDER': {
+      handler() {
+        this.initNavData();
+      },
+    },
+    'platformFeature.BK_LESSCODE_APP': {
       handler() {
         this.initNavData();
       },
@@ -55,9 +60,11 @@ export default {
   methods: {
     initNavData() {
       const navData = JSON.parse(JSON.stringify(toolsNavigationData));
-      const filteredNavData = navData.filter(
-        item => item.name !== 'smartBuildTool' || this.userFeature?.SMART_APP_BUILDER !== false,
-      );
+      const navVisibility = {
+        smartBuildTool: this.userFeature?.SMART_APP_BUILDER !== false,
+        serviceLesscode: this.platformFeature?.BK_LESSCODE_APP !== false,
+      };
+      const filteredNavData = navData.filter(item => navVisibility[item.name] !== false);
       const result = processNavData(filteredNavData);
       this.navCategories = result.navCategories;
       this.navItems = result.navItems;

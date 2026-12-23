@@ -20,7 +20,7 @@ from unittest import mock
 import pytest
 from django_dynamic_fixture import G
 
-from paasng.accessories.publish.market.models import Product
+from paasng.accessories.publish.market.models import ApplicationExtraInfo, Product, Tag
 from paasng.accessories.publish.market.protections import AppPublishPreparer
 from paasng.platform.engine.constants import JobStatus
 from tests.paasng.platform.engine.setup_utils import create_fake_deployment
@@ -31,6 +31,38 @@ pytestmark = pytest.mark.django_db
 def test_create_default_product(bk_app):
     product = Product.objects.create_default_product(bk_app)
     assert product == bk_app.get_product()
+
+
+def test_create_default_product_does_not_overwrite_existing_tag(bk_app):
+    parent = Tag.objects.create(name="parent")
+    selected_tag = Tag.objects.create(name="selected", parent=parent)
+    default_tag = Tag.objects.create(name="default", parent=parent)
+    ApplicationExtraInfo.objects.create(application=bk_app, tag=selected_tag, tenant_id=bk_app.tenant_id)
+
+    Product.objects.create_default_product(bk_app)
+
+    extra_info = ApplicationExtraInfo.objects.get(application=bk_app)
+    assert extra_info.tag_id == selected_tag.id
+    assert extra_info.tag_id != default_tag.id
+
+
+def test_create_default_product_not_overwrite_tag_set_after_empty_check(bk_app):
+    selected_tag = Tag.objects.create(name="selected")
+    default_tag = Tag.objects.create(name="default")
+    ApplicationExtraInfo.objects.create(application=bk_app, tag=None, tenant_id=bk_app.tenant_id)
+
+    original_get_or_create = ApplicationExtraInfo.objects.get_or_create
+
+    def interleaved_get_or_create(*args, **kwargs):
+        ApplicationExtraInfo.objects.filter(application=bk_app).update(tag_id=selected_tag.id)
+        return original_get_or_create(*args, **kwargs)
+
+    with mock.patch.object(ApplicationExtraInfo.objects, "get_or_create", side_effect=interleaved_get_or_create):
+        Product.objects.create_default_product(bk_app)
+
+    extra_info = ApplicationExtraInfo.objects.get(application=bk_app)
+    assert extra_info.tag_id == selected_tag.id
+    assert extra_info.tag_id != default_tag.id
 
 
 @pytest.fixture(autouse=True)

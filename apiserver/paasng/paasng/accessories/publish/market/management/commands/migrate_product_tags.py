@@ -28,19 +28,69 @@ logger = logging.getLogger("commands")
 class Command(BaseCommand):
     """
     将 Product 的 tag 字段迁移到 ApplicationExtraInfo，应用 tag 信息将由 ApplicationExtraInfo 模型提供
+
+    仅当 Product.tag 不为空, 且 ApplicationExtraInfo 不存在或 tag 为空时才写入.
     """
 
     def add_arguments(self, parser):
         parser.add_argument(
-            "--dry-run", dest="dry_run", default=True, type=str2bool, help="避免意外触发, 若想执行需添加该参数"
+            "--dry-run",
+            dest="dry_run",
+            default=True,
+            type=str2bool,
+            help="默认不写库; 若想实际执行需传入 --dry-run false",
         )
 
     def handle(self, dry_run: bool, *args, **kwargs):
-        for product in Product.objects.all():
-            if not dry_run:
-                ApplicationExtraInfo.objects.update_or_create(
-                    application=product.application,
-                    tenant_id=product.application.tenant_id,
-                    defaults={"tag": product.tag},
-                )
-            print(f"app:{product.application.code} tag:{product.tag} 迁移至 ApplicationExtraInfo")  # noqa: T201
+        migrated = 0
+        to_migrate = 0
+        skipped_empty_tag = 0
+        skipped_existing_tag = 0
+        skipped_missing_app = 0
+
+        products = Product.objects.select_related("application", "tag__parent").iterator()
+        for product in products:
+            application = product.application
+            if application is None:
+                skipped_missing_app += 1
+                self.stdout.write(f"skip product:{product.pk} reason:application is missing")
+                continue
+            if product.tag_id is None:
+                skipped_empty_tag += 1
+                self.stdout.write(f"skip app:{application.code} reason:product tag is empty")
+                continue
+
+            extra_info = ApplicationExtraInfo.objects.filter(application=application).only("id", "tag_id").first()
+            if extra_info is not None and extra_info.tag_id is not None:
+                skipped_existing_tag += 1
+                self.stdout.write(f"skip app:{application.code} reason:ApplicationExtraInfo already has tag")
+                continue
+
+            if dry_run:
+                to_migrate += 1
+                self.stdout.write(f"[dry-run] app:{application.code} tag:{product.tag} 将迁移至 ApplicationExtraInfo")
+                continue
+
+            extra_info, created = ApplicationExtraInfo.objects.get_or_create(
+                application=application,
+                defaults={"tag_id": product.tag_id, "tenant_id": application.tenant_id},
+            )
+            if created:
+                migrated += 1
+                self.stdout.write(f"app:{application.code} tag:{product.tag} 迁移至 ApplicationExtraInfo")
+                continue
+
+            updated = ApplicationExtraInfo.objects.filter(application=application, tag_id__isnull=True).update(
+                tag_id=product.tag_id
+            )
+            if updated:
+                migrated += 1
+                self.stdout.write(f"app:{application.code} tag:{product.tag} 迁移至 ApplicationExtraInfo")
+            else:
+                skipped_existing_tag += 1
+                self.stdout.write(f"skip app:{application.code} reason:ApplicationExtraInfo already has tag")
+
+        self.stdout.write(
+            f"summary: migrated={migrated}, to_migrate={to_migrate}, skipped_empty_tag={skipped_empty_tag}, "
+            f"skipped_existing_tag={skipped_existing_tag}, skipped_missing_app={skipped_missing_app}"
+        )

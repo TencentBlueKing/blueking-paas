@@ -3308,4 +3308,24 @@ export default {
   '应用标识与模板 ID 组合后的资源名不能超过 61 个字符': 'The resource name combined from the application code and template ID must not exceed 61 characters',
   '应用 ID 过长，无法创建自定义模板': 'The application ID is too long to create custom templates',
   '保存后会异步下发到应用可用的 e2b 集群，下发完成前无法用它创建沙箱。已有的预热实例保持旧配置，直到被消耗完。': 'After saving, the template is distributed asynchronously to the e2b clusters available to this application. Sandboxes cannot be created with it until distribution completes. Existing prewarmed instances keep the previous configuration until they are used up.',
+  域名验证: 'Verify domain',
+  '蓝鲸 SaaS 接入太湖时验证该域名的归属权':
+    'Verify domain ownership when connecting a BlueKing SaaS to Taihu',
+  清理校验文件: 'Clean up verification files',
+  '域名尚未生效，请稍后刷新页面': 'The domain is not active yet. Refresh the page in a moment.',
+  上传文件: 'Upload file',
+  '支持扩展名：.txt、无后缀、.html，文件不超过 128B':
+    'Supported extensions: .txt, no extension, .html. Files cannot exceed 128B.',
+  上传失败: 'Upload failed',
+  已上传文件: 'Uploaded files',
+  域名不可用: 'Domain unavailable',
+  '请上传太湖平台提供的认证 TXT 文件，完成域名归属权验证后即可接入太湖服务。':
+    'Upload the authentication TXT file provided by the Taihu platform. After domain ownership is verified, you can access Taihu services.',
+  操作指引: 'Operation guide',
+  '文件名只能包含字母、数字和 -._~，扩展名仅支持 .txt、.html 或无后缀，访问路径最长 128 个字符。':
+    'Use only letters, numbers, and -._~ in the file name. The extension must be .txt, .html, or omitted, and the path can be up to 128 characters.',
+  文件不能为空: 'The file cannot be empty',
+  '文件不能超过 128B': 'The file cannot exceed 128B',
+  '确定删除校验文件？': 'Delete this verification file?',
+  '删除后，依赖该文件的第三方域名校验可能失败。': 'Third-party domain verification that uses this file may fail after deletion.',
 };

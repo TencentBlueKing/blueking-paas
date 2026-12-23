@@ -16,6 +16,7 @@
 # to the current version of the project delivered to anyone in the future.
 
 from io import StringIO
+from unittest import mock
 
 import pytest
 from django.core.management import call_command
@@ -93,3 +94,23 @@ class TestMigrateProductTags:
         call_command("migrate_product_tags", "--dry-run", "false", stdout=StringIO())
 
         assert ApplicationExtraInfo.objects.get(application=product.application).tag_id == old_tag.id
+
+    def test_not_overwrite_tag_set_after_empty_check(self, make_product, old_tag, new_tag):
+        """空值检查之后另一写入方设置分类, 迁移不应覆盖"""
+        product = make_product(old_tag)
+        ApplicationExtraInfo.objects.create(
+            application=product.application, tag=None, tenant_id=product.application.tenant_id
+        )
+
+        original_get_or_create = ApplicationExtraInfo.objects.get_or_create
+
+        def interleaved_get_or_create(*args, **kwargs):
+            ApplicationExtraInfo.objects.filter(application=product.application).update(tag_id=new_tag.id)
+            return original_get_or_create(*args, **kwargs)
+
+        stdout = StringIO()
+        with mock.patch.object(ApplicationExtraInfo.objects, "get_or_create", side_effect=interleaved_get_or_create):
+            call_command("migrate_product_tags", "--dry-run", "false", stdout=stdout)
+
+        assert ApplicationExtraInfo.objects.get(application=product.application).tag_id == new_tag.id
+        assert "skipped_existing_tag=1" in stdout.getvalue()

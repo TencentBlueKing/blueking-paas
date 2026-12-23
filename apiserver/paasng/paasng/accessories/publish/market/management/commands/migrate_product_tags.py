@@ -67,12 +67,24 @@ class Command(BaseCommand):
                 self.stdout.write(f"[dry-run] app:{application.code} tag:{product.tag} 将迁移至 ApplicationExtraInfo")
                 continue
 
-            ApplicationExtraInfo.objects.update_or_create(
+            extra_info, created = ApplicationExtraInfo.objects.get_or_create(
                 application=application,
                 defaults={"tag_id": product.tag_id, "tenant_id": application.tenant_id},
             )
-            migrated += 1
-            self.stdout.write(f"app:{application.code} tag:{product.tag} 迁移至 ApplicationExtraInfo")
+            if created:
+                migrated += 1
+                self.stdout.write(f"app:{application.code} tag:{product.tag} 迁移至 ApplicationExtraInfo")
+                continue
+
+            updated = ApplicationExtraInfo.objects.filter(application=application, tag_id__isnull=True).update(
+                tag_id=product.tag_id
+            )
+            if updated:
+                migrated += 1
+                self.stdout.write(f"app:{application.code} tag:{product.tag} 迁移至 ApplicationExtraInfo")
+            else:
+                skipped_existing_tag += 1
+                self.stdout.write(f"skip app:{application.code} reason:ApplicationExtraInfo already has tag")
 
         self.stdout.write(
             f"summary: migrated={migrated}, skipped_empty_tag={skipped_empty_tag}, "

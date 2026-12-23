@@ -110,8 +110,9 @@ class ProductManager(WithOwnerManager):
                 defaults={"tag": default_tag, "tenant_id": application.tenant_id},
             )
             if not extra_created and extra_info.tag_id is None:
-                extra_info.tag = default_tag
-                extra_info.save(update_fields=["tag"])
+                ApplicationExtraInfo.objects.filter(application=application, tag_id__isnull=True).update(
+                    tag_id=default_tag.pk
+                )
             DisplayOptions.objects.create(product=product, tenant_id=application.tenant_id)
         return product
 

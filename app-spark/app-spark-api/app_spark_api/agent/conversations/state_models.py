@@ -180,7 +180,7 @@ class SummaryStatus(StrEnum):
     UNAVAILABLE = "unavailable"
 
 
-# 发布选择跨会话计数，不随单个会话的冷恢复保留配置变化。
+# 发布列表按项目截取最近检查点，条数不跟单个会话的 AGENT_CHECKPOINTS_KEPT 走。
 PROJECT_CHECKPOINT_LIMIT = 10
 
 
@@ -188,7 +188,7 @@ class ConversationCheckpointQuerySet(models.QuerySet["ConversationCheckpoint"]):
     """检查点的查询集。"""
 
     async def alist_publishable(self, project_id: str) -> list[ConversationCheckpoint]:
-        """返回项目最近十个检查点中可发布的版本，最新的在前。"""
+        """返回项目最近可发布的检查点，最新的在前。"""
 
         # 登记时间相同时按主键定序，避免列表和默认发布选到不同版本。
         recent = (

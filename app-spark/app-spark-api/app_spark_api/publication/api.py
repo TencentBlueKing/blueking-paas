@@ -72,7 +72,7 @@ _SUBMIT_ERRORS = {
     "",
     response={**ERROR_RESPONSES, HTTPStatus.OK: list[ProjectVersionResponse]},
     url_name="project-versions-list",
-    summary="列出项目最近十个检查点中的可发布版本",
+    summary="列出项目最近可发布的版本",
 )
 async def list_versions(request: HttpRequest, project_id: str = PROJECT_ID):
     """跨会话按保存时间倒序返回版本，摘要未就绪不影响发布。"""

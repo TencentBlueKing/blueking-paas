@@ -35,6 +35,16 @@
             ></bk-option>
           </bk-select>
         </div>
+        <bk-button
+          v-if="showAllModulesButton"
+          theme="primary"
+          class="ml10 p0"
+          text
+          size="small"
+          @click="handleShowAllModules"
+        >
+          {{ $t('查看全部 {n} 个模块', { n: curAppModuleList.length }) }}
+        </bk-button>
       </div>
       <bk-button
         v-if="platformFeature.DEV_SANDBOX"
@@ -66,6 +76,7 @@
 
 <script>
 import appBaseMixin from '@/mixins/app-base-mixin.js';
+import moduleFilterMixin from '../module-filter-mixin';
 import deployModuleList from './deploy-module-list.vue';
 import SandboxSideslider from './sandbox-sideslider.vue';
 export default {
@@ -73,7 +84,7 @@ export default {
     deployModuleList,
     SandboxSideslider,
   },
-  mixins: [appBaseMixin],
+  mixins: [appBaseMixin, moduleFilterMixin],
   props: {
     environment: {
       type: String,
@@ -116,9 +127,6 @@ export default {
     },
     platformFeature() {
       return this.$store.state.platformFeature;
-    },
-    currentFilterModule() {
-      return this.$route.params?.filterModule || this.$t('全部模块');
     },
   },
 
@@ -176,6 +184,7 @@ export default {
     margin-bottom: 16px;
     .left {
       display: flex;
+      align-items: center;
     }
     .paasng-shouqi,
     .paasng-zhankai {

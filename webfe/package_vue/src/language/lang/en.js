@@ -2332,6 +2332,7 @@ export default {
   '镜像凭证-title': 'Image Credential',
   收起实例详情: 'Collapse instance details',
   全部模块: 'All Modules',
+  '查看全部 {n} 个模块': 'View all {n} modules',
   运行实例数: 'Number of Running Instances',
   期望实例数: 'Expected Number of Instances',
   异常实例数: 'Number of Exception Instances',

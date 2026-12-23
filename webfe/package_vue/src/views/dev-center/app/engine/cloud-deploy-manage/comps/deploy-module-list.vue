@@ -128,7 +128,7 @@
               <div class="right-btn">
                 <span v-if="!!deploymentInfo.state.deployment.pending">
                   <bk-button
-                    v-if="deploymentInfo.state.deployment.pending.has_requested_in"
+                    v-if="deploymentInfo.state.deployment.pending.has_requested_int"
                     :theme="'primary'"
                     class="mr10"
                     size="small"
@@ -335,6 +335,7 @@ export default {
       currentAllExpandedItems: [],
       curModuleSequence: [],
       isDeployEnvVarChange: false,
+      hasHandledDeploymentQuery: false,
     };
   },
 
@@ -454,6 +455,18 @@ export default {
       this.isShowSideslider = true;
     },
 
+    openDeploymentFromQuery(deploymentInfoList) {
+      if (this.hasHandledDeploymentQuery) return;
+      this.hasHandledDeploymentQuery = true;
+      const moduleName = this.$route.query.module;
+      if (!moduleName) return;
+      const deploymentInfo = deploymentInfoList.find(item => item.module_name === moduleName);
+      const pending = deploymentInfo?.state.deployment.pending;
+      if (pending && !pending.has_requested_int) {
+        this.handleShowDeploy(deploymentInfo);
+      }
+    },
+
     // 下架
     handleOfflineApp(payload) {
       this.curDeploymentInfoItem = payload || {};
@@ -547,6 +560,7 @@ export default {
           this.intervalTimer && clearInterval(this.intervalTimer);
           this.intervalTimer = null;
         }
+        this.openDeploymentFromQuery(res.data);
       } catch (e) {
         this.deploymentInfoData = null;
         this.isFirstDeploy = true;

@@ -46,7 +46,7 @@ class Command(BaseCommand):
         skipped_empty_tag = 0
         skipped_existing_tag = 0
 
-        products = Product.objects.select_related("application", "tag").iterator()
+        products = Product.objects.select_related("application", "tag__parent").iterator()
         for product in products:
             application = product.application
             if application is None:

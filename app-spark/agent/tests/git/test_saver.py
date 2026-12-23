@@ -18,10 +18,20 @@ from pathlib import Path
 from unittest.mock import AsyncMock, call
 
 import pytest
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
+from pydantic_ai_harness.ask_user import TOOL_NAME as ASK_USER_TOOL_NAME
 
+from app_spark_agent.cap.ask_user.bypass import BYPASSED_BY_USER_MESSAGE
 from app_spark_agent.control_plane import ControlPlaneClient
 from app_spark_agent.fake_model import last_user_prompt
 from app_spark_agent.git.errors import GitCommandError, GitError, GitPolicyError, GitTimeoutError
@@ -36,6 +46,7 @@ from app_spark_agent.git.saver import (
     WorkspaceSaver,
 )
 from app_spark_agent.git.workspace import GitWorkspace
+from app_spark_agent.server.checkpoint_summary import extract_turn_text
 from app_spark_agent.server.checkpoints import CheckpointPublisher, generate_summary
 from app_spark_agent.state import ContextStore
 from tests.git.conftest import clone_to, make_workspace, plain_git
@@ -537,6 +548,48 @@ class TestCheckpointReporting:
             # 校验失败重试时应带上上一版输出和具体原因，让模型直接修正。
             assert len(seen_messages[1]) == 3
             assert expected_hint in last_user_prompt(seen_messages[1])
+
+    async def test_ask_user_resume_combines_original_prompt_and_answers(self, tmp_path: Path) -> None:
+        context = ContextStore(tmp_path / "context.json")
+        ask_call = ToolCallPart(tool_name=ASK_USER_TOOL_NAME, args={"questions": []}, tool_call_id="call-ask-1")
+        messages: list[ModelMessage] = [
+            ModelRequest(parts=[UserPromptPart("Hello, World 做成动态效果")], run_id="ask-run"),
+            ModelResponse(parts=[ask_call], run_id="ask-run"),
+            ModelRequest(
+                parts=[
+                    ToolReturnPart(
+                        tool_name=ASK_USER_TOOL_NAME,
+                        tool_call_id="call-ask-1",
+                        content={"动画效果": ["渐变流光"], "背景联动": ["背景不动"]},
+                    )
+                ],
+                run_id="resume-run",
+            ),
+        ]
+        await context.commit(messages, conversation_id="conv")
+
+        text, reason = extract_turn_text(context.context, Checkpoint("resume-run", "conv", "a" * 40, "v1", 1, True))
+        assert reason is None
+        assert text == "Hello, World 做成动态效果\n\n动画效果: 渐变流光\n背景联动: 背景不动"
+
+        # 用户直接发新消息跳过追问时，只取新消息，不混入旧问题。
+        bypass_messages: list[ModelMessage] = [
+            *messages[:2],
+            ModelRequest(
+                parts=[
+                    ToolReturnPart(
+                        tool_name=ASK_USER_TOOL_NAME,
+                        tool_call_id="call-ask-1",
+                        content=BYPASSED_BY_USER_MESSAGE,
+                    ),
+                    UserPromptPart("算了，改成静态蓝字"),
+                ],
+                run_id="bypass-run",
+            ),
+        ]
+        await context.commit(bypass_messages, conversation_id="conv")
+        text, reason = extract_turn_text(context.context, Checkpoint("bypass-run", "conv", "b" * 40, "v2", 2, True))
+        assert (text, reason) == ("算了，改成静态蓝字", None)
 
     @pytest.mark.parametrize(
         "output",

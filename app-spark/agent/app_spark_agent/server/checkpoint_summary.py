@@ -4,13 +4,16 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from pydantic_ai import Agent
-from pydantic_ai.messages import UserPromptPart
+from pydantic_ai.messages import ToolCallPart, ToolReturnPart, UserPromptPart
+from pydantic_ai_harness.ask_user import TOOL_NAME as ASK_USER_TOOL_NAME
 
+from app_spark_agent.cap.ask_user.bypass import BYPASSED_BY_USER_MESSAGE
 from app_spark_agent.masking import mask_text
 
 if TYPE_CHECKING:
@@ -37,7 +40,7 @@ _SUMMARY_PATTERN = re.compile(
 )
 
 _INSTRUCTIONS = f"""
-把 user_message 中的本轮需求提炼成版本摘要，方便用户找回这次对话。只输出摘要。
+把 user_message 中的本轮需求（含用户对追问选项的确认结果）提炼成版本摘要，方便用户找回这次对话。只输出摘要。
 
 按用户描述需求时的主要语言写 subject 和正文：中文为主用中文，英文为主用英文。
 中英混用时，忽略代码、技术术语、文件路径和 URL，按表达需求的语句判断。无法判断语言时默认用中文。
@@ -64,7 +67,7 @@ class SummaryFailureReason(StrEnum):
 
     # 推送重试期间会话已推进到更新的上下文，或切换了会话，不能拿后面的输入概括这次提交。
     CONTEXT_MISMATCH = "context_mismatch"
-    # 本轮没有可用的用户文本（例如纯附件或追问恢复只有工具返回）。
+    # 本轮没有可用的用户文本（例如纯附件或未带提问链的空恢复）。
     MISSING_TURN_TEXT = "missing_turn_text"
     MISSING_MODEL = "missing_model"
     # 模型按指令显式返回 NONE，说明这轮输入提炼不出具体需求。
@@ -90,18 +93,48 @@ class SummaryResult:
     output_length: int = 0
 
 
-def extract_turn_text(context: ConversationContext, checkpoint: Checkpoint) -> tuple[str, SummaryFailureReason | None]:
-    """只取提交对应的对话文本，跳过附件、工具结果和模型推理。"""
+def _index_ask_user_call_runs(messages: Sequence[ModelMessage]) -> dict[str, str]:
+    """把 ask_user_question 的 tool_call_id 映射到发起追问时的 run_id。"""
 
-    # 推送重试期间会话可能已经前进，不能拿下一轮的要求解释这次提交。
-    if context.context_version != checkpoint.context_version or context.conversation_id != checkpoint.conversation_id:
-        return "", SummaryFailureReason.CONTEXT_MISMATCH
-
-    # 追问恢复时可能只有工具返回，没有新提示词，不能沿用上一轮的用户消息。
-    for message in reversed(context.messages):
-        if message.run_id != checkpoint.run_id:
+    call_runs: dict[str, str] = {}
+    for message in messages:
+        if not message.run_id:
             continue
 
+        for part in message.parts:
+            if isinstance(part, ToolCallPart) and part.tool_name == ASK_USER_TOOL_NAME:
+                call_runs[part.tool_call_id] = message.run_id
+
+    return call_runs
+
+
+def _format_ask_user_answers(content: object) -> list[str]:
+    """把 ask_user_question 返回的问答字典格式化为语言无关的纯文本行。"""
+
+    if not isinstance(content, Mapping):
+        return []
+
+    lines: list[str] = []
+    for raw_header, raw_values in content.items():
+        header = mask_text(str(raw_header)).strip()
+        if isinstance(raw_values, str):
+            values = [mask_text(raw_values).strip()]
+        elif isinstance(raw_values, Sequence):
+            values = [mask_text(str(item)).strip() for item in raw_values]
+        else:
+            values = [mask_text(str(raw_values)).strip()]
+
+        joined = ", ".join(value for value in values if value)
+        if header and joined:
+            lines.append(f"{header}: {joined}")
+
+    return lines
+
+
+def _extract_prompt_from_run(messages: Sequence[ModelMessage]) -> str:
+    """从同一轮消息里提取最后一条非空用户文本。"""
+
+    for message in reversed(messages):
         for part in reversed(message.parts):
             if isinstance(part, UserPromptPart):
                 content = part.content
@@ -110,13 +143,64 @@ def extract_turn_text(context: ConversationContext, checkpoint: Checkpoint) -> t
                     if isinstance(content, str)
                     else " ".join(item for item in content if isinstance(item, str))
                 )
-                cleaned = mask_text(text).strip()
-                if cleaned:
-                    return cleaned, None
+                return mask_text(text).strip()
 
-                return "", SummaryFailureReason.MISSING_TURN_TEXT
+    return ""
 
-    return "", SummaryFailureReason.MISSING_TURN_TEXT
+
+def extract_turn_text(context: ConversationContext, checkpoint: Checkpoint) -> tuple[str, SummaryFailureReason | None]:
+    """提取提交对应的用户输入，追问恢复时沿 ask_user_question 调用链补齐原始需求与问答结果。"""
+
+    # 推送重试期间会话可能已经前进，不能拿下一轮的要求解释这次提交。
+    if context.context_version != checkpoint.context_version or context.conversation_id != checkpoint.conversation_id:
+        return "", SummaryFailureReason.CONTEXT_MISMATCH
+
+    call_runs = _index_ask_user_call_runs(context.messages)
+    prompt_text = ""
+    qa_rounds: list[list[str]] = []
+    visited_runs: set[str] = set()
+    current_run_id: str | None = checkpoint.run_id
+
+    # 仅沿当前提交的 ask_user_question 返回精准回溯，不跨普通历史轮次借用旧输入。
+    while current_run_id and current_run_id not in visited_runs:
+        visited_runs.add(current_run_id)
+        run_messages = [message for message in context.messages if message.run_id == current_run_id]
+
+        prompt_text = _extract_prompt_from_run(run_messages)
+        if prompt_text:
+            break
+
+        round_lines: list[str] = []
+        parent_run_id: str | None = None
+        for message in run_messages:
+            for part in message.parts:
+                if (
+                    isinstance(part, ToolReturnPart)
+                    and part.tool_name == ASK_USER_TOOL_NAME
+                    and part.content != BYPASSED_BY_USER_MESSAGE
+                ):
+                    round_lines.extend(_format_ask_user_answers(part.content))
+                    if parent_run_id is None:
+                        parent_run_id = call_runs.get(part.tool_call_id)
+
+        if round_lines:
+            qa_rounds.append(round_lines)
+
+        current_run_id = parent_run_id
+
+    sections: list[str] = []
+    if prompt_text:
+        sections.append(prompt_text)
+
+    # 回溯顺序是新到旧，拼装前翻回按提问先后排列。
+    qa_lines = [line for round_lines in reversed(qa_rounds) for line in round_lines]
+    if qa_lines:
+        sections.append("\n".join(qa_lines))
+
+    if not sections:
+        return "", SummaryFailureReason.MISSING_TURN_TEXT
+
+    return "\n\n".join(sections), None
 
 
 def _validate_summary(summary: str) -> tuple[str | None, SummaryFailureReason | None]:

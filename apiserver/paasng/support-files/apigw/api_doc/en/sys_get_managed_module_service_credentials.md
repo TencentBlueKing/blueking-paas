@@ -37,9 +37,19 @@ curl -X GET -H 'x-bkapi-authorization: {"bk_app_code": "your-app-code", "bk_app_
     "MYSQL_NAME": "db-demo",
     "MYSQL_USER": "user-demo",
     "MYSQL_PASSWORD": "***"
+  },
+  "config": {
+    "admin_url": "https://mysql-svc.example.com/authenticate?token=***"
   }
 }
 ```
+
+### Response Parameter Description
+
+| Field | Type | Description |
+| ------- | ------ | ------------- |
+| credentials | dict | Credentials. Keys match the environment variables injected into the application, all values are strings. Contains sensitive data such as plain-text passwords and must not be written to logs |
+| config | dict | Add-on service instance configuration, varying by service (e.g. a dynamically signed `admin_url` with a short-lived token for some services). Must not be cached or written to logs |
 
 ### Error Description
 

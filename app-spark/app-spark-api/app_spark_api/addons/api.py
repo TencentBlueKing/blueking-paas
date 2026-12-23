@@ -45,7 +45,7 @@ PROJECT_ID = Path(..., description="项目 ID")
     summary="查看项目 MySQL 增强服务的开通与连接信息",
 )
 async def get_mysql_addon(request: HttpRequest, project_id: str = PROJECT_ID):
-    """返回项目是否启用了 MySQL，以及预览、正式环境的 host / port / name / username / password。
+    """返回项目是否启用了 MySQL，以及预览、正式环境的 host / port / name / username / password / admin_url。
 
     只读查询，不会申请实例。未启用、申请中、已释放、未发布、未分配正式实例时，对应环境的 status
     会标明原因，连接字段为空。

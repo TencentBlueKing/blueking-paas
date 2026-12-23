@@ -27,8 +27,8 @@ apiserver 只记录实例的归属方（owner），实例在归属方内部分�
 
 import logging
 import uuid
-from dataclasses import dataclass
-from typing import Dict, Optional
+from dataclasses import dataclass, field
+from typing import Any, Dict, Optional
 
 import arrow
 from django.conf import settings
@@ -74,7 +74,8 @@ class StandaloneServiceInstanceInfo:
     injected into the application."""
 
     instance_id: str
-    credentials: Dict[str, str]
+    credentials: Dict[str, str] = field(repr=False)
+    config: Dict[str, Any] = field(default_factory=dict, repr=False)
 
 
 @dataclass
@@ -314,8 +315,11 @@ class StandaloneServiceInstanceManager:
             field_prefix=service.name,
             create_time=arrow.get(created).datetime if created else timezone.now(),
         )
+        config = instance.config if isinstance(instance.config, dict) else {}
         return StandaloneServiceInstanceInfo(
-            instance_id=instance_id, credentials={key: str(value) for key, value in instance.credentials.items()}
+            instance_id=instance_id,
+            credentials={key: str(value) for key, value in instance.credentials.items()},
+            config=config,
         )
 
     def _get_client(self, service_id: str) -> RemoteServiceClient:

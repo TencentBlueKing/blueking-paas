@@ -33,6 +33,9 @@ curl -X GET -H 'x-bkapi-authorization: {"bk_app_code": "bk-app-spark", "bk_app_s
         "MYSQL_NAME": "app_spark-spark-demo",
         "MYSQL_USER": "app_spark-spark-demo",
         "MYSQL_PASSWORD": "***"
+    },
+    "config": {
+        "admin_url": "https://mysql-svc.example.com/authenticate?token=***"
     }
 }
 ```
@@ -43,6 +46,7 @@ curl -X GET -H 'x-bkapi-authorization: {"bk_app_code": "bk-app-spark", "bk_app_s
 | ------- | ------ | ------------- |
 | instance_id | string | ID of the add-on service instance |
 | credentials | dict | Credentials. The keys are identical to the env variables injected into applications by this add-on in production, all values are strings. Sensitive values such as passwords are returned in plain text, the caller must not display them to users or write them into logs |
+| config | dict | Add-on service instance configuration, varying by service (e.g. a dynamically signed `admin_url` with a short-lived token for some services). Must not be cached or written to logs |
 
 The response contains sensitive data such as passwords, the caller should not write it to logs.
 

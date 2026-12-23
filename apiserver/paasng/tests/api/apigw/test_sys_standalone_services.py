@@ -161,7 +161,16 @@ class TestRetrieve:
         resp = sys_app_spark_api_client.get(detail_url(instance_id))
 
         assert resp.status_code == status.HTTP_200_OK, resp.json()
-        assert resp.json() == {"instance_id": instance_id, "credentials": CREDENTIALS}
+        assert resp.json() == {"instance_id": instance_id, "credentials": CREDENTIALS, "config": {}}
+
+    def test_retrieve_with_config(self, sys_app_spark_api_client, stub_remote_client, instance_id):
+        config = {"admin_url": "https://mysql-svc.example.com/authenticate?token=abc"}
+        stub_remote_client.instances[instance_id]["config"] = config
+
+        resp = sys_app_spark_api_client.get(detail_url(instance_id))
+
+        assert resp.status_code == status.HTTP_200_OK, resp.json()
+        assert resp.json() == {"instance_id": instance_id, "credentials": CREDENTIALS, "config": config}
 
     def test_not_found(self, sys_app_spark_api_client):
         resp = sys_app_spark_api_client.get(detail_url(str(uuid.uuid4())))

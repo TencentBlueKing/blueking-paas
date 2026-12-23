@@ -33,6 +33,9 @@ curl -X GET -H 'x-bkapi-authorization: {"bk_app_code": "bk-app-spark", "bk_app_s
         "MYSQL_NAME": "app_spark-spark-demo",
         "MYSQL_USER": "app_spark-spark-demo",
         "MYSQL_PASSWORD": "***"
+    },
+    "config": {
+        "admin_url": "https://mysql-svc.example.com/authenticate?token=***"
     }
 }
 ```
@@ -43,6 +46,7 @@ curl -X GET -H 'x-bkapi-authorization: {"bk_app_code": "bk-app-spark", "bk_app_s
 | ------ | ------ | ------ |
 | instance_id | string | 增强服务实例 ID |
 | credentials | dict | 连接信息，键名与该增强服务在正式环境注入应用的环境变量名一致，值均为字符串。包含明文密码等敏感信息，调用方不要展示给用户或写入日志 |
+| config | dict | 增强服务实例配置信息，内容取决于具体增强服务（例如部分增强服务动态签发带时效性凭证的 `admin_url`），调用方不应缓存或写入日志 |
 
 响应中包含密码等敏感信息，调用方不应将其写入日志。
 

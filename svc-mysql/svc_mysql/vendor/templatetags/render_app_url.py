@@ -23,4 +23,6 @@ register = template.Library()
 
 @register.filter(name="to_v3_url")
 def render_app_url(app_info):
+    if not app_info:
+        return ""
     return settings.DEVELOPER_CENTER_APP_URL_TEMPLATE.format(app_code=app_info["app_code"], module=app_info["module"])

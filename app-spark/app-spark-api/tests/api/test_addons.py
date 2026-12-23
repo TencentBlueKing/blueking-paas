@@ -46,6 +46,7 @@ EMPTY_CONNECTION = {
     "name": None,
     "username": None,
     "password": None,
+    "admin_url": None,
 }
 
 
@@ -112,6 +113,7 @@ async def test_an_active_preview_returns_connection_fields(
         name=credentials["MYSQL_NAME"],
         username=credentials["MYSQL_USER"],
         password=credentials["MYSQL_PASSWORD"],
+        admin_url=fake_standalone_services.admin_url(instance_id),
     )
     assert body["prod"] == _connection(status="not_published")
 
@@ -123,6 +125,7 @@ async def test_a_published_project_returns_production_credentials(
     await BkPaaSAppBinding.objects.acreate(
         project=owned_project, app_code=PROJECT_ID, module_name="default", tenant_id=owned_project.tenant_id
     )
+    prod_admin_url = "https://mysql-svc.example.com/authenticate?token=prod-jwt"
     fake_standalone_services.set_prod_credentials(
         PROJECT_ID,
         "default",
@@ -134,6 +137,7 @@ async def test_a_published_project_returns_production_credentials(
             "MYSQL_USER": "prod-user",
             "MYSQL_PASSWORD": "prod-secret",
         },
+        config={"admin_url": prod_admin_url},
     )
 
     response = await aapi_client.get(URL)
@@ -147,6 +151,7 @@ async def test_a_published_project_returns_production_credentials(
         name="prod-db",
         username="prod-user",
         password="prod-secret",
+        admin_url=prod_admin_url,
     )
 
 

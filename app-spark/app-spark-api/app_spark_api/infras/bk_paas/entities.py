@@ -237,10 +237,24 @@ class StandaloneServiceInstance:
 
     :param instance_id: 增强服务实例 ID，查询、释放都用它。
     :param credentials: 连接用的环境变量，键名与正式环境注入应用的一致，如 MYSQL_HOST。含密码，不进 repr。
+    :param config: 增强服务实例配置信息（如部分服务动态签发的 admin_url 等，可能含时效性凭证，不进 repr）。
     """
 
     instance_id: str
     credentials: dict[str, str] = attrs.field(repr=False)
+    config: dict[str, Any] = attrs.field(factory=dict, repr=False)
+
+
+@attrs.frozen
+class ServiceCredentials:
+    """Credentials and configuration of a bound add-on service in one environment.
+
+    :param credentials: 连接用的环境变量，键名与注入应用的一致，如 MYSQL_HOST。含密码，不进 repr。
+    :param config: 增强服务实例配置信息（如部分服务动态签发的 admin_url 等，可能含时效性凭证，不进 repr）。
+    """
+
+    credentials: dict[str, str] = attrs.field(repr=False)
+    config: dict[str, Any] = attrs.field(factory=dict, repr=False)
 
 
 def structure_payload[T](payload: Any, cls: type[T]) -> T:

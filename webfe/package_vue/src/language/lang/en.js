@@ -3184,8 +3184,8 @@ export default {
   申请成为管理员: 'Apply to become an administrator',
   '请输入 3-20 字符的小写字母、数字、连字符(-)和下划线(_)，以小写字母开头': 'Please enter 3-20 lowercase letters, numbers, hyphens (-), and underscores (_), starting with a lowercase letter',
   // Agent Sandbox
-  '兼容 E2B，为 Agent 提供隔离的代码与浏览器运行环境。':
-    'Compatible with E2B, providing isolated code and browser environments for Agents.',
+  '原生支持 E2B，为 Agent 提供隔离的代码与浏览器运行环境。':
+    'Native E2B support, providing isolated code and browser runtime environments for Agents.',
   用于创建和管理沙箱实例的唯一凭证: 'The sole credential for creating and managing sandbox instances',
   接入示例: 'Integration examples',
   代码沙箱: 'Code sandbox',
@@ -3229,7 +3229,9 @@ export default {
     'This cannot be undone. Requests using this API Key will be rejected immediately.',
   'Agent 沙箱': 'Agent Sandbox',
   沙箱实例: 'Sandbox instances',
-  'AIDEV 沙箱': 'AIDEV sandboxes',
+  'E2B 沙箱': 'E2B Sandboxes',
+  'AIDEV 沙箱': 'AIDEV Sandboxes',
+  '当前应用关联的 AIDEV 智能体使用的沙箱。': 'Sandboxes used by the AIDEV agent linked to this app.',
   '搜索沙箱名称、沙箱 ID、镜像': 'Search by sandbox name, ID or image',
   '沙箱名称 / ID': 'Sandbox name / ID',
   沙箱名称: 'Sandbox name',
@@ -3246,9 +3248,10 @@ export default {
   '{n} 分钟': '{n} min',
   '{n} 秒': '{n} s',
   '闲置 {duration} 回收': 'Idle for {duration}',
-  '最后一次活跃后超过 {duration} 无调用将自动回收':
-    'Reclaimed automatically after {duration} without an API call.',
-  自创建起达到过期时间后将自动回收: 'Reclaimed automatically when the TTL set at creation expires.',
+  '最后一次活跃后超过 {duration} 无调用将自动回收；有新操作时，过期时间会自动顺延':
+    'Reclaimed automatically after {duration} without an API call. New operations extend the expiration time.',
+  '自创建起达到过期时间后将自动回收；过期时间固定不变':
+    'Reclaimed automatically when the TTL set at creation expires. The expiration time stays fixed.',
   最后活跃: 'Last active',
   目标区域: 'Target region',
   资源与生命周期: 'Resources and lifecycle',

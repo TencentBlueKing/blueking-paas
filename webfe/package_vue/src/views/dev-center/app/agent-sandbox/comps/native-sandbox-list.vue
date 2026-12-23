@@ -18,9 +18,15 @@
 <template>
   <div class="native-sandboxes">
     <div class="native-toolbar">
+      <div class="sandbox-tip">
+        <i class="bk-icon icon-info-circle" />
+        <span v-bk-overflow-tips class="sandbox-tip-text">
+          {{ $t('当前应用关联的 AIDEV 智能体使用的沙箱。') }}
+        </span>
+      </div>
       <bk-input
         v-model="keyword"
-        class="native-search"
+        class="sandbox-search"
         :placeholder="$t('搜索沙箱名称、沙箱 ID、镜像')"
         clearable
         right-icon="bk-icon icon-search"
@@ -66,13 +72,21 @@
         :filtered-value="filters[column.id] ? [filters[column.id]] : []"
         :filter-multiple="false"
         :sortable="column.sortable"
+        :class-name="column.id === 'snapshot' ? 'sandbox-image-column' : ''"
       >
         <template slot-scope="{ row }">
           <span v-if="column.id === 'status'">
             <span :class="['native-state-dot', row.status]" />{{ row.statusLabel }}
           </span>
           <span v-else-if="column.id === 'workload_type'">{{ row.runtimeLabel }}</span>
-          <span v-else-if="column.id === 'snapshot'" class="sandbox-image" v-bk-overflow-tips>{{ row.snapshot }}</span>
+          <span
+            v-else-if="column.id === 'snapshot'"
+            v-bk-tooltips="{ content: row.snapshot, disabled: !row.snapshot }"
+            class="sandbox-image"
+          ><span class="sandbox-image-head">{{ row.imageHead }}</span><span
+            v-if="row.imageTail"
+            class="sandbox-image-tail"
+          >{{ row.imageTail }}</span></span>
           <span v-else-if="column.id === 'resources'">{{ row.resources }}</span>
           <span
             v-else-if="column.id === 'policy'"
@@ -129,15 +143,27 @@
 <script>
 import NativeSandboxDetail from './native-sandbox-detail.vue';
 import { filterListByKeywordInFields } from '@/common/utils';
-import { formatAbsoluteTime, formatIdleDuration, formatRelativeTime, getSandboxTimestamp } from '../format';
+import {
+  formatAbsoluteTime,
+  formatIdleDuration,
+  formatRelativeTime,
+  getSandboxTimestamp,
+  splitSandboxImage,
+} from '../format';
 import { clampPage, DEFAULT_PAGE_LIMIT, isNil } from '../utils';
 
 const SETTINGS_KEY = 'paas-native-sandbox-table';
-const DEFAULT_COLUMNS = ['status', 'snapshot', 'resources', 'policy', 'last_active_at', 'expired_at'];
+const SETTINGS_VERSION = 2;
+const DEFAULT_COLUMNS = ['status', 'workload_type', 'snapshot', 'resources', 'policy', 'last_active_at', 'expired_at'];
 
 function getTableSettings() {
   try {
-    return JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {};
+    const settings = JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {};
+    // 运行时加入默认列后，旧列配置按新默认列重新展示。
+    if (settings.version !== SETTINGS_VERSION) {
+      return { size: settings.size };
+    }
+    return settings;
   } catch {
     return {};
   }
@@ -198,7 +224,7 @@ export default {
     columns() {
       return [
         { id: 'status', label: this.$t('状态'), width: 105, filters: filterOptions(this.statusLabels) },
-        { id: 'workload_type', label: this.$t('运行时'), width: 145, filters: filterOptions(this.runtimeLabels) },
+        { id: 'workload_type', label: this.$t('运行时'), width: 120, filters: filterOptions(this.runtimeLabels) },
         { id: 'snapshot', label: this.$t('镜像'), minWidth: 140 },
         { id: 'resources', label: this.$t('资源规格'), width: 120 },
         {
@@ -269,16 +295,19 @@ export default {
     formatSandbox(row) {
       const idle = !isNil(row.idle_timeout_seconds);
       const duration = idle ? formatIdleDuration(row.idle_timeout_seconds) : '';
+      const imageParts = splitSandboxImage(row.snapshot);
       return {
         ...row,
         statusLabel: this.statusLabels[row.status],
-        runtimeLabel: this.runtimeLabels[row.workload_type],
+        runtimeLabel: this.runtimeLabels[row.workload_type] || '--',
+        imageHead: imageParts.head,
+        imageTail: imageParts.tail,
         resources: this.$t('{cpu} 核 / {memory} GB', { cpu: Number(row.cpu), memory: Number(row.memory) }),
         policy: idle ? 'idle' : 'fixed',
         policyLabel: idle ? this.$t('闲置 {duration} 回收', { duration }) : this.$t('固定 TTL'),
         policyTooltip: idle
-          ? this.$t('最后一次活跃后超过 {duration} 无调用将自动回收', { duration })
-          : this.$t('自创建起达到过期时间后将自动回收'),
+          ? this.$t('最后一次活跃后超过 {duration} 无调用将自动回收；有新操作时，过期时间会自动顺延', { duration })
+          : this.$t('自创建起达到过期时间后将自动回收；过期时间固定不变'),
         consoleTooltip: {
           content: this.$t('仅运行中的沙箱支持打开 WebConsole'),
           disabled: row.status === 'running',
@@ -348,7 +377,11 @@ export default {
       if (this.sort.prop && !this.selectedColumnIds.includes(this.sort.prop)) {
         this.$refs.table.clearSort();
       }
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ columns: this.selectedColumnIds, size }));
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({
+        columns: this.selectedColumnIds,
+        size,
+        version: SETTINGS_VERSION,
+      }));
     },
     async openWebConsole(row) {
       if (row.status !== 'running' || this.opening) return;
@@ -382,12 +415,38 @@ export default {
 <style lang="scss" scoped>
 .native-toolbar {
   display: flex;
-  justify-content: flex-end;
-  margin: 16px 0;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 16px;
+  margin: 0 0 16px;
 }
-.native-search {
+.sandbox-tip {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  gap: 6px;
+  min-width: 0;
+  color: #63656e;
+  font-size: 12px;
+  line-height: 20px;
+  .bk-icon {
+    flex: 0 0 auto;
+    color: #979ba5;
+    font-size: 14px;
+  }
+  .sandbox-tip-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+.sandbox-search {
+  flex: 0 0 auto;
   width: 340px;
   max-width: 100%;
+  min-width: 0;
 }
 .native-table {
   /deep/ .bk-button-text {
@@ -395,6 +454,11 @@ export default {
   }
   /deep/ td .cell {
     word-break: normal;
+  }
+  /deep/ td.sandbox-image-column .cell {
+    display: block;
+    overflow: hidden;
+    -webkit-line-clamp: unset;
   }
   &.bk-table-small /deep/ td .cell {
     -webkit-line-clamp: 2;
@@ -449,13 +513,27 @@ export default {
   }
 }
 .sandbox-image {
-  display: -webkit-box;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   overflow: hidden;
   line-height: 18px;
-  word-break: break-all;
-  white-space: normal;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  white-space: nowrap;
+}
+.sandbox-image-head {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sandbox-image-tail {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .native-sandboxes /deep/ .native-state-dot {
   display: inline-block;

@@ -67,3 +67,21 @@ export function formatIdleDuration(seconds) {
 export function formatTimeout(value) {
   return isNil(value) ? EMPTY_TEXT : `${value} s`;
 }
+
+/**
+ * 镜像名拆成头尾，列表中间省略时仍能看到仓库名和 tag。
+ * 仅当最后一个冒号位于最后一个斜杠之后时，才视为 tag，避免把 registry 端口误判为 tag。
+ */
+export function splitSandboxImage(snapshot) {
+  if (!snapshot) return { head: '', tail: '' };
+  const lastSlash = snapshot.lastIndexOf('/');
+  const digestIndex = snapshot.lastIndexOf('@');
+  if (digestIndex > lastSlash) {
+    return { head: snapshot.slice(0, digestIndex), tail: snapshot.slice(digestIndex) };
+  }
+  const lastColon = snapshot.lastIndexOf(':');
+  if (lastColon > lastSlash) {
+    return { head: snapshot.slice(0, lastColon), tail: snapshot.slice(lastColon) };
+  }
+  return { head: snapshot, tail: '' };
+}

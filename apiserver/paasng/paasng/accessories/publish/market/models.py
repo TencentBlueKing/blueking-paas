@@ -88,13 +88,14 @@ class ProductManager(WithOwnerManager):
         return self.filter(application__id__in=application_ids)
 
     def create_default_product(self, application: Application) -> "Product":
+        default_tag = Tag.objects.get_default_tag()
         product, created = self.get_or_create(
             application=application,
-            code=application.code,
-            logo=None,
-            tag=Tag.objects.get_default_tag(),
-            type=constant.AppType.PAAS_APP.value,
             defaults={
+                "code": application.code,
+                "logo": None,
+                "tag": default_tag,
+                "type": constant.AppType.PAAS_APP.value,
                 "name_en": application.name,
                 "name_zh_cn": application.name,
                 "introduction_en": application.name,
@@ -103,12 +104,14 @@ class ProductManager(WithOwnerManager):
             },
         )
         if created:
-            # 创建标签
-            ApplicationExtraInfo.objects.update_or_create(
+            # 仅补充缺失的分类, 不覆盖已有分类
+            extra_info, extra_created = ApplicationExtraInfo.objects.get_or_create(
                 application=application,
-                tenant_id=application.tenant_id,
-                defaults={"tag": Tag.objects.get_default_tag()},
+                defaults={"tag": default_tag, "tenant_id": application.tenant_id},
             )
+            if not extra_created and extra_info.tag_id is None:
+                extra_info.tag = default_tag
+                extra_info.save(update_fields=["tag"])
             DisplayOptions.objects.create(product=product, tenant_id=application.tenant_id)
         return product
 

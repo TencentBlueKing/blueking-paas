@@ -22,10 +22,9 @@ from app_spark_agent.masking import mask_payload, mask_text
 
 LOGGER_NAME = "app_spark_agent"
 
-# stderr is what the API's start command redirects into /tmp/app-spark-agent.log. That file is
-# easy to miss and disappears with the sandbox. This copy sits next to the workspace, is owned
-# by the same user the process runs as, and is the path to open while the process is still up.
-# It is still absent when the process never started: nothing in this module runs until then.
+# The startup command tees stdout into /tmp/app-spark-agent.log while keeping the stream open to
+# envd. This copy sits beside the workspace so it is easy to find inside a live sandbox, and is
+# absent if the process exited before configure_logging() ran.
 AGENT_LOG_PATH = Path("/data/agent.log")
 _AGENT_LOG_HANDLER_NAME = "app_spark_agent.file"
 
@@ -143,22 +142,21 @@ def _agent_log_file_handler() -> logging.Handler | None:
 
 
 def configure_logging(level: int = logging.INFO) -> None:
-    """Send this process's logs to stderr, and to ``/data/agent.log`` when that directory is writable.
+    """Send this process's logs to stdout, and to /data/agent.log when that directory is writable."""
 
-    Idempotent: a repeated call replaces the handlers it installed rather than adding a second
-    copy of each, so an entry point that runs twice does not double every line.
-
-    :param level: Threshold for the root logger.
-    """
+    # Replace only handlers installed by this module so repeated calls stay idempotent.
     root = logging.getLogger()
     for existing in list(root.handlers):
         if getattr(existing, "_app_spark_agent_handler", False):
             root.removeHandler(existing)
             existing.close()
 
-    root.addHandler(_owned_handler(sys.stderr, name=LOGGER_NAME))
+    # Write to stdout to match app-spark-api and standard container log collection.
+    root.addHandler(_owned_handler(sys.stdout, name=LOGGER_NAME))
+
     if (file_handler := _agent_log_file_handler()) is not None:
         root.addHandler(file_handler)
+
     root.setLevel(level)
 
     for name in _UVICORN_LOGGERS:

@@ -117,7 +117,7 @@ async def afinish_summary(conversation_id: UUID, commit: str, summary: str | Non
     """只接收本会话指定提交的首份摘要结果，生成失败时记为无摘要。"""
 
     # 不按最新版本查找，也不重建已回收的检查点。条件更新让乱序和重复回写都不影响其他版本。
-    await ConversationCheckpoint.objects.filter(
+    updated = await ConversationCheckpoint.objects.filter(
         conversation_id=conversation_id,
         commit=commit,
         completed=True,
@@ -126,6 +126,10 @@ async def afinish_summary(conversation_id: UUID, commit: str, summary: str | Non
         summary=summary or "",
         summary_status=SummaryStatus.READY if summary else SummaryStatus.UNAVAILABLE,
     )
+
+    # 摘要生成失败回写为空时打一条 warning，方便直接从 API 日志看到。
+    if updated and not summary:
+        logger.warning("Checkpoint summary unavailable for conversation %s commit %s", conversation_id, commit)
 
 
 def latest(conversation_id: Any) -> ConversationCheckpoint | None:

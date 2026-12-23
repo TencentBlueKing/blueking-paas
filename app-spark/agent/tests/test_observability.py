@@ -1,6 +1,7 @@
 """Process logging: sandbox labels arrive on records, credentials do not."""
 
 import logging
+import sys
 from pathlib import Path
 
 import pytest
@@ -149,7 +150,7 @@ def test_a_foreign_record_gets_the_labels_it_lacks(labelled_sandbox: None) -> No
 
 
 def test_the_same_line_is_copied_to_the_agent_log_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """/tmp/app-spark-agent.log is the redirected stderr. This is the other file to open."""
+    """Console logs go to stdout and are also copied to /data/agent.log."""
     root = logging.getLogger()
     original_handlers = list(root.handlers)
     original_level = root.level
@@ -157,6 +158,13 @@ def test_the_same_line_is_copied_to_the_agent_log_file(tmp_path: Path, monkeypat
     monkeypatch.setattr(observability, "AGENT_LOG_PATH", log_path)
     try:
         configure_logging()
+        console_handlers = [
+            handler
+            for handler in root.handlers
+            if handler.name == LOGGER_NAME and isinstance(handler, logging.StreamHandler)
+        ]
+        assert len(console_handlers) == 1
+        assert console_handlers[0].stream is sys.stdout
         logging.getLogger("app_spark_agent.git").info("committed abc to the workspace repository")
     finally:
         for handler in root.handlers:

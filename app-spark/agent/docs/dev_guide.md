@@ -91,9 +91,10 @@ docker run --rm -p 8090:8090 \
 - **`user` 账户**：app-spark-api 以它的身份启动 Agent，整个 `/data` 归它，包括 workspace、state 和应用日志。
 - **envd 不继承镜像 ENV**：envd 启动的进程拿到的是 envd 自己的默认 `PATH`，所以 app-spark-api 用绝对路径
   `/app/.venv/bin/python -m app_spark_agent` 启动 Agent。镜像里的 `APP_SPARK_AGENT_*` 也只对本地 `docker run` 生效，
-  沙箱里 Agent 听接入层注入的 `runtime_port`，用户应用听 `preview_port`。
+  沙箱里 Agent 听接入层注入的 `runtime_port`，用户应用听 `preview_port`。同理，镜像时区除了 `ENV TZ` 外，
+  还直接写入 `/etc/localtime` 与 `/etc/timezone`，避免 envd 不透传 `TZ` 时退回 UTC。
 - **进沙箱排查**：镜像带了 `ps`、vim、curl。正常时只有 envd 一个进程，Agent 由 app-spark-api 启动后才出现。
-  Agent 自己的日志在 `/data/agent.log`，启动命令重定向的 stdout/stderr 在 `/tmp/app-spark-agent.log`；
+  Agent 自己的日志默认打到 stdout 并同时写入 `/data/agent.log`，启动命令通过 `tee` 把 stdout/stderr 留给 envd 并同步写入 `/tmp/app-spark-agent.log`；
   前者不存在说明进程没走到 `main()`，这时看后者。启动失败时 app-spark-api 回带的也是后者的末尾。
 
 ## 测试

@@ -10,11 +10,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from unittest.mock import AsyncMock, call, patch
+from unittest.mock import AsyncMock, call
 
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
@@ -439,28 +440,103 @@ class TestCheckpointReporting:
         # 写 notes 不能移动分支。
         assert plain_git("rev-parse", "HEAD", cwd=bare_remote).strip() == second
 
-    @pytest.mark.parametrize("prompt_run", ["old", "current"])
-    async def test_missing_prompt_or_timeout_reports_no_summary_only_for_completed_turns(
-        self, workspace: GitWorkspace, tmp_path: Path, prompt_run: str
+    @pytest.mark.parametrize(
+        ("prompt_run", "context_commits", "model_behavior", "expected_reason", "expected_attempts"),
+        [
+            pytest.param("old", 1, "timeout", "missing_turn_text", 0, id="missing-prompt"),
+            pytest.param("current", 2, "timeout", "context_mismatch", 0, id="context-mismatch"),
+            pytest.param("current", 1, "none", "model_returned_none", 1, id="model-none"),
+            pytest.param("current", 1, "too_long", "too_long", 3, id="too-long-exhausted"),
+            pytest.param("current", 1, "timeout", "timeout", 3, id="timeout-exhausted"),
+        ],
+    )
+    async def test_summary_failures_report_none_and_log_reason(
+        self,
+        workspace: GitWorkspace,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        *,
+        prompt_run: str,
+        context_commits: int,
+        model_behavior: str,
+        expected_reason: str,
+        expected_attempts: int,
     ) -> None:
         control = AsyncMock(spec=ControlPlaneClient)
         context = ContextStore(tmp_path / "context.json")
-        message = ModelRequest(parts=[UserPromptPart("加宽按钮")], run_id=prompt_run)
-        await context.commit([message], conversation_id="conv")
-        model = TestModel()
-        publisher = CheckpointPublisher(control, workspace, context, model)
+        secret_prompt = "加宽登录页提交按钮不要动其他区域"
+        await context.commit(
+            [ModelRequest(parts=[UserPromptPart(secret_prompt)], run_id=prompt_run)],
+            conversation_id="conv",
+        )
+        if context_commits == 2:
+            await context.commit(
+                [ModelRequest(parts=[UserPromptPart("改颜色")], run_id="next")], conversation_id="conv"
+            )
+
+        calls = 0
+
+        def respond(_: list[ModelMessage], __: AgentInfo) -> ModelResponse:
+            nonlocal calls
+            calls += 1
+            if model_behavior == "timeout":
+                raise TimeoutError
+
+            text = "NONE" if model_behavior == "none" else "feat(button): " + "长" * 120
+            return ModelResponse(parts=[TextPart(content=text)])
+
+        publisher = CheckpointPublisher(control, workspace, context, FunctionModel(respond))
         checkpoint = Checkpoint("current", "conv", "a" * 40, "v1", 1, True)
 
-        # 只有历史提示词时不能调用模型；本轮有输入但模型超时时也要结束生成，不能影响保存。
-        with patch.object(model, "request", side_effect=TimeoutError) as request:
+        # 中断轮次不生成摘要；完整轮次按失败类型控制重试次数，最终回写 None 并打原因日志，不记录用户原文。
+        with caplog.at_level(logging.WARNING, logger="app_spark_agent.server.checkpoints"):
             await publisher.report(Checkpoint("stop", "conv", "b" * 40, "v2", 2, False))
             await publisher.report(checkpoint)
             await wait_until(lambda: control.put_checkpoint_summary.await_count > 0)
             await publisher.aclose()
-            assert request.await_count == (1 if prompt_run == "current" else 0)
 
+        assert calls == expected_attempts
         control.put_checkpoint_summary.assert_awaited_once_with(checkpoint.commit, None)
         assert control.put_checkpoint.await_count == 2
+        assert any(
+            checkpoint.commit in record.getMessage()
+            and f"reason={expected_reason}" in record.getMessage()
+            and f"attempts={expected_attempts}" in record.getMessage()
+            and secret_prompt not in record.getMessage()
+            for record in caplog.records
+        )
+
+    @pytest.mark.parametrize(
+        ("failures", "expected_hint"),
+        [
+            pytest.param(["请加宽按钮"], "格式", id="invalid-format"),
+            pytest.param(["feat(button): " + "长" * 120], "120", id="too-long"),
+            pytest.param([RuntimeError("gateway 502"), RuntimeError("gateway 502")], None, id="transient-error"),
+        ],
+    )
+    async def test_summary_retries_and_recovers(
+        self, failures: list[str | Exception], expected_hint: str | None
+    ) -> None:
+        seen_messages: list[list[ModelMessage]] = []
+
+        def respond(messages: list[ModelMessage], _: AgentInfo) -> ModelResponse:
+            seen_messages.append(messages)
+            step = len(seen_messages) - 1
+            if step < len(failures):
+                item = failures[step]
+                if isinstance(item, Exception):
+                    raise item
+
+                return ModelResponse(parts=[TextPart(content=item)])
+
+            return ModelResponse(parts=[TextPart(content="style(button): 加宽提交按钮")])
+
+        assert await generate_summary(FunctionModel(respond), "请加宽提交按钮") == "style(button): 加宽提交按钮"
+        assert len(seen_messages) == len(failures) + 1
+        if expected_hint is not None:
+            # 校验失败重试时应带上上一版输出和具体原因，让模型直接修正。
+            assert len(seen_messages[1]) == 3
+            assert expected_hint in last_user_prompt(seen_messages[1])
 
     @pytest.mark.parametrize(
         "output",

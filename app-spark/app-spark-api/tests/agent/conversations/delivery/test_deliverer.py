@@ -43,6 +43,7 @@ from app_spark_api.agent.runtime.exceptions import (
     AgentBusyError,
     AgentProvisionError,
     AgentRunStartTimeout,
+    AgentRunSubmissionUncertainError,
     AgentUnavailableError,
     AgentWorkspaceBusyError,
     AgentWorkspaceSavePendingError,
@@ -391,19 +392,13 @@ class TestUserMessageDeliverer:
         "exc",
         [
             AgentRunStartTimeout("timed out waiting for headers"),
-            AgentUnavailableError("read error"),
-            AgentUnavailableError("remote closed"),
+            AgentRunSubmissionUncertainError("pre-header read error"),
         ],
     )
     async def test_uncertain_transport_failure_keeps_pending_without_error_or_delete(
         self, make_pending_message, monkeypatch, exc
     ):
-        """Lost response headers / read drop leaves pending_delivery=True so get_state reconciles or expires."""
-        if str(exc) == "read error":
-            exc.__cause__ = httpx2.ReadError("connection reset")
-        elif str(exc) == "remote closed":
-            exc.__cause__ = httpx2.RemoteProtocolError("server disconnected")
-
+        """Lost response headers / pre-header drop leaves pending_delivery=True so get_state reconciles or expires."""
         message = await make_pending_message()
 
         async def fail_submit(**_kwargs):
@@ -421,17 +416,26 @@ class TestUserMessageDeliverer:
         assert message.delivery_error == ""
 
     @pytest.mark.parametrize(
-        ("exc", "expected_detail"),
+        ("exc", "cause", "expected_detail"),
         [
-            (AgentBusyError("already running"), str(error_codes.AGENT_BUSY.message)),
-            (AgentUnavailableError("connect refused"), str(error_codes.AGENT_UNAVAILABLE.message)),
+            (AgentBusyError("already running"), None, str(error_codes.AGENT_BUSY.message)),
+            (
+                AgentUnavailableError("connect refused"),
+                httpx2.ConnectError("connection refused"),
+                str(error_codes.AGENT_UNAVAILABLE.message),
+            ),
+            (
+                AgentUnavailableError("mid-refusal read error"),
+                httpx2.ReadError("reset while reading 409 body"),
+                str(error_codes.AGENT_UNAVAILABLE.message),
+            ),
         ],
     )
     async def test_explicit_submit_refusal_records_delivery_error_and_keeps_message(
-        self, make_pending_message, monkeypatch, exc, expected_detail
+        self, make_pending_message, monkeypatch, exc, cause, expected_detail
     ):
-        if isinstance(exc, AgentUnavailableError):
-            exc.__cause__ = httpx2.ConnectError("connection refused")
+        if cause is not None:
+            exc.__cause__ = cause
         message = await make_pending_message()
 
         async def fail_submit(**_kwargs):

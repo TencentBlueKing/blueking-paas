@@ -230,12 +230,7 @@ const handleRecheck = async () => {
 
 const handleResend = (content: string) => {
   if (!content || composerDisabled.value) return;
-  if (composerRef.value) {
-    composerRef.value.fillAndSend(content);
-    return;
-  }
-  pinnedToBottom.value = true;
-  void projectStore.sendMessage(content, [], modelCatalogStore.requestModelId);
+  composerRef.value?.fillDraft(content);
 };
 
 const handleAnswerQuestions = (responses: AskUserResponseInput[]) => {

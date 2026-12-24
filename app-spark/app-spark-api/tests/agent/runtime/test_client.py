@@ -49,6 +49,7 @@ from app_spark_api.agent.runtime.exceptions import (
     AgentBusyError,
     AgentPreviewPortTakenError,
     AgentRunStartTimeout,
+    AgentRunSubmissionUncertainError,
     AgentUnavailableError,
 )
 
@@ -632,11 +633,74 @@ async def test_start_run_wraps_http_error_on_refusal_read_instead_of_response_no
     client = runtime_answering({})
     monkeypatch.setattr(client, "_new_http_client", lambda _timeout: RecordingClient())
 
-    with pytest.raises(AgentUnavailableError, match="start a run"):
+    with pytest.raises(AgentUnavailableError, match="start a run") as exc_info:
         await client.start_run(content="hi", context_version=0, run_id="run-1")
 
+    assert not isinstance(exc_info.value, AgentRunSubmissionUncertainError)
     assert closed_response is True
     assert closed_client is True
+
+
+@pytest.mark.parametrize(
+    "transport_error",
+    [
+        httpx2.ReadError("connection reset before headers"),
+        httpx2.RemoteProtocolError("server disconnected before headers"),
+    ],
+)
+async def test_start_run_marks_pre_header_read_or_protocol_errors_as_uncertain(
+    transport_error: httpx2.HTTPError,
+) -> None:
+    def drop(_request: httpx2.Request) -> httpx2.Response:
+        raise transport_error
+
+    client = AgentRuntimeClient(HANDLE, transport=httpx2.MockTransport(drop))
+
+    with pytest.raises(AgentRunSubmissionUncertainError) as exc_info:
+        await client.start_run(content="hi", context_version=0, run_id="run-uncertain")
+
+    assert exc_info.value.__cause__ is transport_error
+
+
+@pytest.mark.parametrize(
+    "read_error",
+    [
+        httpx2.ReadError("reset mid refusal body"),
+        httpx2.RemoteProtocolError("closed mid refusal body"),
+    ],
+)
+async def test_start_run_treats_mid_refusal_read_error_as_definite_refusal_not_uncertain(
+    monkeypatch: pytest.MonkeyPatch,
+    read_error: httpx2.HTTPError,
+) -> None:
+    """Once a non-200 status line arrived, a body read error must not be misclassified as uncertain."""
+
+    class MidRefusalDropResponse:
+        status_code = 409
+
+        async def aread(self) -> bytes:
+            raise read_error
+
+        async def aclose(self) -> None:
+            return None
+
+    class RecordingClient:
+        def build_request(self, method: str, url: str, **kwargs: object) -> object:
+            return (method, url, kwargs)
+
+        async def send(self, request: object, *, stream: bool = False) -> MidRefusalDropResponse:
+            return MidRefusalDropResponse()
+
+        async def aclose(self) -> None:
+            return None
+
+    client = runtime_answering({})
+    monkeypatch.setattr(client, "_new_http_client", lambda _timeout: RecordingClient())
+
+    with pytest.raises(AgentUnavailableError, match="start a run") as exc_info:
+        await client.start_run(content="hi", context_version=0, run_id="run-refused")
+
+    assert not isinstance(exc_info.value, AgentRunSubmissionUncertainError)
 
 
 async def test_attach_run_still_closes_client_when_refusal_response_close_fails(

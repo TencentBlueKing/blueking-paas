@@ -29,7 +29,6 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import attrs
-import httpx2
 from asgiref.sync import sync_to_async
 
 from app_spark_api.agent.conversations.attachments import (
@@ -38,7 +37,10 @@ from app_spark_api.agent.conversations.attachments import (
     build_attachment_uri,
     is_image,
 )
-from app_spark_api.agent.conversations.delivery.state import is_awaiting_initial_workspace_delivery
+from app_spark_api.agent.conversations.delivery.state import (
+    is_awaiting_initial_workspace_delivery,
+    is_delivery_pending,
+)
 from app_spark_api.agent.conversations.exceptions import ConversationClosedError, ModelImageInputUnsupportedError
 from app_spark_api.agent.conversations.lifecycle.utils import (
     CLOSED_MESSAGE,
@@ -50,7 +52,7 @@ from app_spark_api.agent.conversations.services import open_client
 from app_spark_api.agent.model_catalog.services import list_models, resolve_run_model_id
 from app_spark_api.agent.runtime import AgentWorkspaceSavePendingError, PreviewStartOutcome
 from app_spark_api.agent.runtime.entities import AttachmentInput
-from app_spark_api.agent.runtime.exceptions import AgentRunStartTimeout, AgentUnavailableError
+from app_spark_api.agent.runtime.exceptions import AgentBusyError, AgentRunSubmissionUncertainError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -72,18 +74,15 @@ logger = logging.getLogger(__name__)
 def is_uncertain_submit_error(exc: BaseException) -> bool:
     """Return whether a submit error leaves it unknown whether the Runtime accepted ``POST /runs``.
 
-    A header timeout or a mid-response transport reset can occur *after* the Runtime received the
-    request and started the run. Callers must neither delete the persisted user message nor mark
-    background delivery as definitely failed when this predicate returns ``True``.
+    Only transport failures raised before response headers arrive produce
+    :class:`~app_spark_api.agent.runtime.exceptions.AgentRunSubmissionUncertainError`. Once a
+    non-200 refusal status line has been received, even a mid-body read error is a definite
+    refusal and returns ``False``.
 
     :param exc: Exception raised while submitting a run to the Runtime.
     :return: ``True`` if the Runtime may already be executing the submitted ``run_id``.
     """
-    if isinstance(exc, AgentRunStartTimeout):
-        return True
-    return isinstance(exc, AgentUnavailableError) and isinstance(
-        exc.__cause__, (httpx2.ReadError, httpx2.RemoteProtocolError)
-    )
+    return isinstance(exc, AgentRunSubmissionUncertainError)
 
 
 @attrs.frozen
@@ -252,6 +251,10 @@ async def start_run(
     # 会照常把 Runtime 重新拉起来，被回收的 workspace 也会被重新占上。
     if not conversation.is_live:
         raise ConversationClosedError(CLOSED_MESSAGE.format(id=conversation.id))
+
+    # 后台消息还在启动 Runtime 准备发送时拒绝并发发起新轮次，防止第二条消息抢占同一工作区或打乱顺序。
+    if await is_delivery_pending(conversation):
+        raise AgentBusyError(f"Conversation {conversation.id} is still delivering a background message")
 
     # 附件归属、模型可用性和模型能力都在拉起沙箱、写入用户消息之前查：这一轮本来就不会发生，
     # 不该为它付启动成本，也不该在历史里留一条没有回答的输入。绑定时还会在锁下复查一次归属。

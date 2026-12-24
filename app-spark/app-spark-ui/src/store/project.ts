@@ -2034,18 +2034,24 @@ export const useProjectStore = defineStore('project', () => {
   const recheckConversation = async (): Promise<RuntimeStateResponse | null> => {
     const targetProjectId = projectId.value;
     const targetNumber = conversationNumber.value;
-    if (!targetProjectId || targetNumber == null || entering.value) return null;
+    if (!targetProjectId || targetNumber == null || busy.value) return null;
+    enterToken += 1;
     const token = enterToken;
-    const state = await getConversation(targetProjectId, targetNumber);
-    if (
-      token !== enterToken
-      || projectId.value !== targetProjectId
-      || conversationNumber.value !== targetNumber
-    ) {
-      return null;
+    entering.value = true;
+    try {
+      const state = await getConversation(targetProjectId, targetNumber);
+      if (
+        token !== enterToken
+        || projectId.value !== targetProjectId
+        || conversationNumber.value !== targetNumber
+      ) {
+        return null;
+      }
+      await bindConversation(state);
+      return state;
+    } finally {
+      if (token === enterToken) entering.value = false;
     }
-    await bindConversation(state);
-    return state;
   };
 
   return {

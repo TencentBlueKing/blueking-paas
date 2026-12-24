@@ -384,13 +384,21 @@ async def revoke_state_access(conversation: Conversation) -> None:
 
     Incrementing in the database rather than from a value read into Python, so two concurrent
     revocations cannot both write the same epoch and leave one of the two token generations
-    still valid.
+    still valid. If the conversation row has already been deleted (for instance, by a concurrent
+    project deletion in another worker), this becomes a no-op so :func:`terminate_runtime` still
+    reclaims the Runtime.
 
-    :param conversation: Conversation to cut off. Refreshed in place, so the caller can mint a
-        replacement token from it straight afterwards.
+    :param conversation: Conversation to cut off. Refreshed in place when still present, so the
+        caller can mint a replacement token from it straight afterwards.
     """
-    await Conversation.objects.filter(pk=conversation.pk).aupdate(state_epoch=F("state_epoch") + 1)
-    await conversation.arefresh_from_db(fields=["state_epoch"])
+    changed = await Conversation.objects.filter(pk=conversation.pk).aupdate(state_epoch=F("state_epoch") + 1)
+    if not changed:
+        return
+    try:
+        await conversation.arefresh_from_db(fields=["state_epoch"])
+    except Conversation.DoesNotExist:
+        # 并发删项目在 UPDATE 与刷新之间删掉了会话行：旧 token 已随行失效，不阻断后续回收 Runtime。
+        return
 
 
 async def get_state(conversation: Conversation) -> ConversationState:

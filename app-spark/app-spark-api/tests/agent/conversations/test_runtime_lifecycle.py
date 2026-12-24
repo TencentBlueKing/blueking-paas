@@ -344,3 +344,29 @@ async def test_closing_streaming_response_closes_inner_stream_on_mid_stream_disc
     assert run.closed is True
     assert run.close_count >= 1
     assert provider.extended == [str(conversation.id)]
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_terminate_runtime_still_stops_provider_when_conversation_row_was_deleted(provider, conversation):
+    """并发删项目已经删除 Conversation 行时，revoke_state_access 不得抛 DoesNotExist 阻断回收 Runtime。"""
+    conversation_id = str(conversation.id)
+    await Conversation.objects.filter(pk=conversation.pk).adelete()
+
+    await services.terminate_runtime(conversation)
+
+    assert provider.terminated == [conversation_id]
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_reject_if_closed_meanwhile_terminates_runtime_when_conversation_was_deleted(provider, conversation):
+    """后台建沙箱期间项目被删除时，必须按 ConversationClosedError 退出并回收刚建好的 Runtime。"""
+    from app_spark_api.agent.conversations.exceptions import ConversationClosedError
+    from app_spark_api.agent.conversations.lifecycle.utils import reject_if_closed_meanwhile
+
+    conversation_id = str(conversation.id)
+    await Conversation.objects.filter(pk=conversation.pk).adelete()
+
+    with pytest.raises(ConversationClosedError):
+        await reject_if_closed_meanwhile(conversation)
+
+    assert provider.terminated == [conversation_id]

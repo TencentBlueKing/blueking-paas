@@ -97,11 +97,14 @@ async def complete_even_if_cancelled(
     if not coros:
         raise TypeError("complete_even_if_cancelled() requires at least one coroutine")
     if grace_seconds is not None and grace_seconds <= 0:
+        for coro in coros:
+            coro.close()
         raise ValueError("grace_seconds must be positive or None")
 
-    # 已在外层未结束的 shield 任务内时直接透传，遵循外层统一的宽限超时与强制取消边界。
+    # 仅在同一受保护任务内的同步嵌套调用链中透传；通过 create_task / TaskGroup 派生的子任务虽然会继承
+    # ContextVar，但拥有独立的取消边界，仍需独立 shield 保护。
     outer_shield = _ACTIVE_SHIELD_TASK.get()
-    if outer_shield is not None and not outer_shield.done():
+    if outer_shield is not None and outer_shield is asyncio.current_task():
         return await coros[0] if len(coros) == 1 else await _run_sequentially(coros)
 
     op_name = name or (getattr(coros[0], "__qualname__", None) or repr(coros[0]))

@@ -27,7 +27,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from http import HTTPStatus
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 from uuid import uuid4
 
 import httpx2
@@ -40,6 +40,7 @@ from app_spark_api.agent.runtime.exceptions import (
     AgentBusyError,
     AgentPreviewPortTakenError,
     AgentRunStartTimeout,
+    AgentRunSubmissionUncertainError,
     AgentUnavailableError,
     AgentWorkspaceSavePendingError,
 )
@@ -320,7 +321,9 @@ class AgentRuntimeClient:
         :param ask_user_responses: Structured answers resuming paused `ask_user_question` call(s).
             When non-empty, ``messages`` is sent empty as required by the Agent Runtime.
         :return: The accepted run.
-        :raises AgentRunStartTimeout: If acceptance is uncertain and the stream could not be recovered.
+        :raises AgentRunStartTimeout: If acceptance timed out and the stream could not be recovered.
+        :raises AgentRunSubmissionUncertainError: If the connection dropped before response headers
+            arrived, leaving acceptance unknown.
         :raises AgentBusyError: If a run is already occupying the Runtime.
         :raises AgentAskUserConflictError: If no matching pending questions remain on the Runtime.
         :raises AgentAskUserValidationError: If the submitted answers fail Runtime validation.
@@ -365,6 +368,12 @@ class AgentRuntimeClient:
         except (TimeoutError, httpx2.ReadTimeout) as exc:
             await client.aclose()
             return await self._recover_timed_out_run(run_id, exc)
+        except (httpx2.ReadError, httpx2.RemoteProtocolError) as exc:
+            await client.aclose()
+            # 响应头尚未到达即断连：Runtime 可能已收到 POST 并启动了本轮，上层不能当作明确拒绝处理。
+            raise AgentRunSubmissionUncertainError(
+                f"Could not confirm whether the Agent Runtime accepted run {run_id}: {exc}"
+            ) from exc
         except httpx2.HTTPError as exc:
             await client.aclose()
             raise AgentUnavailableError(f"Could not start a run on the Agent Runtime: {exc}") from exc
@@ -374,18 +383,7 @@ class AgentRuntimeClient:
 
         if response.status_code != HTTPStatus.OK:
             detail = await self._read_and_close_refusal(client, response, action="start a run")
-            code = _refusal_code(response)
-            if response.status_code == HTTPStatus.CONFLICT:
-                # The Runtime refuses a turn for unrelated reasons and reports them as 409;
-                # only the code tells them apart, and the caller needs to know which it was.
-                if code == WORKSPACE_SAVE_PENDING_CODE:
-                    raise AgentWorkspaceSavePendingError(detail)
-                if code == ASK_USER_CONFLICT_CODE:
-                    raise AgentAskUserConflictError(detail)
-                raise AgentBusyError(detail)
-            if response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY and code == ASK_USER_RESPONSE_INVALID_CODE:
-                raise AgentAskUserValidationError(detail)
-            raise AgentUnavailableError(f"The Agent Runtime refused the run with {response.status_code}: {detail}")
+            _raise_start_run_refusal(response.status_code, _refusal_code(response), detail)
 
         return AgentRun(run_id, client, response)
 
@@ -561,6 +559,21 @@ async def _close_stream(client: httpx2.AsyncClient, response: httpx2.Response) -
         await response.aclose()
     finally:
         await client.aclose()
+
+
+def _raise_start_run_refusal(status_code: int, code: str, detail: str) -> NoReturn:
+    """Translate a non-200 ``POST /runs`` response into its domain exception."""
+    if status_code == HTTPStatus.CONFLICT:
+        # The Runtime refuses a turn for unrelated reasons and reports them as 409;
+        # only the code tells them apart, and the caller needs to know which it was.
+        if code == WORKSPACE_SAVE_PENDING_CODE:
+            raise AgentWorkspaceSavePendingError(detail)
+        if code == ASK_USER_CONFLICT_CODE:
+            raise AgentAskUserConflictError(detail)
+        raise AgentBusyError(detail)
+    if status_code == HTTPStatus.UNPROCESSABLE_ENTITY and code == ASK_USER_RESPONSE_INVALID_CODE:
+        raise AgentAskUserValidationError(detail)
+    raise AgentUnavailableError(f"The Agent Runtime refused the run with {status_code}: {detail}")
 
 
 def _build_user_content(content: str, attachments: Sequence[AttachmentInput]) -> str | list[dict[str, Any]]:

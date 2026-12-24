@@ -214,11 +214,13 @@ class TestCompleteEvenIfCancelled:
             return None
 
         coro = noop()
-        try:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
             with pytest.raises(ValueError, match="positive or None"):
                 await complete_even_if_cancelled(coro, grace_seconds=0)
-        finally:
-            coro.close()
+
+        assert inspect.getcoroutinestate(coro) == inspect.CORO_CLOSED
+        assert not any(issubclass(w.category, RuntimeWarning) for w in caught)
 
 
 class TestUninterruptible:
@@ -369,3 +371,31 @@ class TestUninterruptible:
             await asyncio.wait_for(outer, timeout=1.0)
 
         await asyncio.wait_for(inner_cancelled.wait(), timeout=1.0)
+
+    async def test_child_task_spawned_inside_uninterruptible_still_gets_its_own_shield(self):
+        """A spawned child task inherits ContextVar but has an independent cancellation boundary."""
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        finished = False
+
+        async def child_critical_step() -> None:
+            nonlocal finished
+            entered.set()
+            await release.wait()
+            finished = True
+
+        async def child_worker() -> None:
+            await complete_even_if_cancelled(child_critical_step())
+
+        @uninterruptible
+        async def parent_view() -> None:
+            child = asyncio.create_task(child_worker())
+            await entered.wait()
+            child.cancel()
+            await asyncio.sleep(0)
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await child
+
+        await parent_view()
+        assert finished is True

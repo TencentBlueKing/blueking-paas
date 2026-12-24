@@ -1635,3 +1635,45 @@ test('delivery_hint=sending 期间拉取历史失败时仍继续追赶轮询，�
   assert.equal(store.uiEventSeq, 1);
   assert.equal(store.messages[0].blocks[0].text, '做个待办清单');
 });
+
+test('recheckConversation 在请求期间置 entering/busy，阻止双击与并发发消息覆盖实时流', async () => {
+  let resolveRecheck!: (state: RuntimeStateResponse) => void;
+  let stateReads = 0;
+  handlers.getConversation = async () => {
+    stateReads += 1;
+    if (stateReads === 1) {
+      return conversationState({ delivery_hint: 'unconfirmed' });
+    }
+    return new Promise<RuntimeStateResponse>((resolve) => {
+      resolveRecheck = resolve;
+    });
+  };
+  handlers.listHistory = async () => ({
+    records: [{
+      user_message: { id: 42, run_id: RUN, after_seq: 0, created_at: '2026-01-01T00:00:00Z', content: '原输入', attachments: [], delivery_error: '' },
+      ui_event: null,
+    }],
+    next_cursor: null,
+    last_seq: 0,
+  });
+
+  await store.enterProject(PROJECT, NUMBER);
+  assert.equal(store.busy, false);
+
+  const first = store.recheckConversation();
+  assert.equal(store.entering, true);
+  assert.equal(store.busy, true);
+
+  // 复查进行中再次点击重查或尝试发消息均应被忽略，不会发起并发请求。
+  const duplicate = await store.recheckConversation();
+  assert.equal(duplicate, null);
+  await store.sendMessage('并发新消息');
+  assert.equal(callsOf('startConversationRun').length, 0);
+  assert.equal(stateReads, 2);
+
+  resolveRecheck(conversationState({ delivery_hint: 'unconfirmed' }));
+  const result = await first;
+  assert.equal(result?.delivery_hint, 'unconfirmed');
+  assert.equal(store.entering, false);
+  assert.equal(store.busy, false);
+});

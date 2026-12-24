@@ -30,7 +30,6 @@ from ninja import File, Path, Query, Router, Status, UploadedFile
 from ninja.pagination import paginate
 
 from app_spark_api.agent.conversations import attachments, history, preview, services
-from app_spark_api.agent.conversations.delivery.state import is_delivery_pending
 from app_spark_api.agent.conversations.entities import (
     AttachmentResponse,
     ConversationHistoryResponse,
@@ -165,9 +164,6 @@ async def start_run(
     # 透传的是原始字节，而不是 ninja 的 ``SSE[Schema]``：本服务不需要认识 AG-UI 的事件结构，
     # 每个 token delta 都做一次 pydantic 校验加 JSON 重新序列化也纯属浪费。
     conversation = await _get_conversation(request, project_id, number)
-    # 后台消息还在启动 Runtime 准备发送时拒绝并发发起新轮次，防止第二条消息抢占同一工作区或打乱顺序。
-    if conversation.is_live and await is_delivery_pending(conversation):
-        raise error_codes.AGENT_BUSY
 
     # 所有 ORM 操作都必须在返回 StreamingHttpResponse 之前做完：生成器要跑到 run 结束为止，
     # 中途碰 ORM 会把一条数据库连接钉在一次可能长达数分钟的 run 上。

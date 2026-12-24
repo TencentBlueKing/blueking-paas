@@ -24,6 +24,10 @@ post_appenv_deploy = Signal()
 # providing_args: [deployment: Deployment]
 pre_appenv_deploy = Signal()
 
+# Triggered when an offline process is about to start
+# providing_args: [env: ModuleEnvironment]
+pre_appenv_offline = Signal()
+
 # TODO 这个信号应该没有用到？（sent but not receiver）
 # providing_args: [deployment: Deployment, step: DeployStep]
 pre_appenv_build = Signal()

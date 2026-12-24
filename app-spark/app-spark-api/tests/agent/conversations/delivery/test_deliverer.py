@@ -20,12 +20,15 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import threading
 from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx2
 import pytest
+from asgiref.sync import SyncToAsync, sync_to_async
+from django.db import connections
 from django.utils import timezone
 
 from app_spark_api.agent.conversations.delivery import deliverer as delivery
@@ -259,6 +262,35 @@ class TestUserMessageDeliverer:
 
         assert observed_markers == ["clean"]
         assert message.id not in scheduler._tasks
+
+    async def test_scheduler_runs_delivery_on_dedicated_thread_and_closes_db_connection(
+        self, make_pending_message, monkeypatch
+    ):
+        message = await make_pending_message(run_id="run-db-close")
+        single_thread_id = SyncToAsync.single_thread_executor.submit(threading.get_ident).result()
+        observed: list[tuple[int, object, bool]] = []
+
+        async def fake_open(cls, conv, *, credential=None):
+            def inspect_db_state() -> tuple[int, object, bool]:
+                conn = connections["default"]
+                return threading.get_ident(), conn, conn.connection is not None
+
+            observed.append(await sync_to_async(inspect_db_state)())
+            return make_fake_submitter(conv)
+
+        monkeypatch.setattr(RuntimeTurnSubmitter, "open", classmethod(fake_open))
+        scheduler = MessageDeliveryScheduler()
+
+        scheduler.schedule(message.id)
+        await scheduler.drain()
+
+        assert len(observed) == 1
+        worker_thread_id, task_conn, was_open_during_run = observed[0]
+        assert worker_thread_id != single_thread_id
+        assert was_open_during_run is True
+        assert getattr(task_conn, "connection") is None
+        await message.arefresh_from_db()
+        assert message.pending_delivery is False
 
     async def test_scheduler_start_marks_failed_when_scheduling_raises(self, make_pending_message, monkeypatch):
         message = await make_pending_message()

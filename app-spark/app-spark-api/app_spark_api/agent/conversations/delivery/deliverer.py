@@ -32,7 +32,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import logging
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
@@ -49,6 +48,7 @@ from app_spark_api.agent.conversations.lifecycle.start import (
 from app_spark_api.agent.conversations.models import ConversationUserMessage
 from app_spark_api.agent.runtime.client import DEFAULT_TIMEOUT_SECONDS, RUN_START_TIMEOUT_SECONDS
 from app_spark_api.error_mappings import safe_error_message
+from app_spark_api.utils.concurrency import create_isolated_task
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -317,13 +317,9 @@ class MessageDeliveryScheduler:
             model_id=model_id,
             credential=credential,
         )
-        # 用全新 contextvars.Context() 与发起本次请求的 asgiref ThreadSensitiveContext 彻底隔离：
-        # 继承请求上下文会让后台协程绑在即将退出的 CurrentThreadExecutor 上，请求一返回，后续 ORM
-        # 调用（sync_to_async）就会报 "CurrentThreadExecutor already quit or is broken"。
-        task = asyncio.create_task(
+        task = create_isolated_task(
             deliverer.run(),
             name=f"deliver-user-message-{message_id}",
-            context=contextvars.Context(),
         )
         self._tasks[message_id] = task
         task.add_done_callback(lambda finished: self._on_task_done(message_id, finished))

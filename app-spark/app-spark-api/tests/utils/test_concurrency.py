@@ -173,6 +173,86 @@ class TestCompleteEvenIfCancelled:
         assert inner_cancelled is True
         assert any("test.hang" in rec.message and "did not finish within" in rec.message for rec in caplog.records)
 
+    async def test_waits_for_brief_cooperative_cleanup_after_grace_cancellation(
+        self, caplog: pytest.LogCaptureFixture
+    ):
+        entered = asyncio.Event()
+        cleanup_finished = False
+
+        async def brief_cleanup() -> None:
+            nonlocal cleanup_finished
+            entered.set()
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                await asyncio.sleep(0.01)
+                cleanup_finished = True
+                raise
+
+        outer = asyncio.create_task(
+            complete_even_if_cancelled(brief_cleanup(), grace_seconds=0.05, name="test.brief_cleanup")
+        )
+        await entered.wait()
+        outer.cancel()
+
+        with caplog.at_level("ERROR", logger=concurrency.__name__), pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(outer, timeout=1.0)
+
+        assert cleanup_finished is True
+        assert not any("detaching it" in rec.message for rec in caplog.records)
+        assert not concurrency._DETACHED_TASKS
+
+    async def test_detaches_inner_task_when_it_swallows_cancellation_and_blocks_in_cleanup(
+        self, caplog: pytest.LogCaptureFixture
+    ):
+        entered = asyncio.Event()
+        swallowed = asyncio.Event()
+        release_cleanup = asyncio.Event()
+        cleanup_exited = asyncio.Event()
+
+        async def stubborn_cleanup() -> None:
+            entered.set()
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                # 模拟内部协程吞掉取消后仍长时间阻塞清理，外层必须按上限放弃等待而非无限挂起。
+                swallowed.set()
+                await release_cleanup.wait()
+                cleanup_exited.set()
+                raise RuntimeError("late cleanup exploded") from None
+
+        outer = asyncio.create_task(
+            complete_even_if_cancelled(stubborn_cleanup(), grace_seconds=0.05, name="test.stubborn")
+        )
+        await entered.wait()
+        outer.cancel()
+
+        with caplog.at_level("ERROR", logger=concurrency.__name__):
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(outer, timeout=1.0)
+
+            assert swallowed.is_set()
+            assert len(concurrency._DETACHED_TASKS) == 1
+            assert any(
+                "test.stubborn" in rec.message and "did not finish within" in rec.message for rec in caplog.records
+            )
+            assert any(
+                "test.stubborn" in rec.message and "did not exit within" in rec.message for rec in caplog.records
+            )
+
+            # 释放已脱离的清理任务，验证完成回调仍能取回并记录其后续异常，同时释放强引用。
+            release_cleanup.set()
+            await asyncio.wait_for(cleanup_exited.wait(), timeout=1.0)
+            # 让事件循环多跑几轮，确保内部任务结束并触发 add_done_callback。
+            for _ in range(3):
+                await asyncio.sleep(0)
+
+        assert not concurrency._DETACHED_TASKS
+        assert any(
+            "test.stubborn" in rec.message and "failed after caller cancellation" in rec.message
+            for rec in caplog.records
+        )
+
     async def test_cancels_inner_task_on_second_cancellation(self):
         entered = asyncio.Event()
         inner_cancelled = asyncio.Event()

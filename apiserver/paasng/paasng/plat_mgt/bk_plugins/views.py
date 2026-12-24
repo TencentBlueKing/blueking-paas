@@ -68,6 +68,7 @@ class BkPluginTagViewSet(viewsets.GenericViewSet):
     @swagger_auto_schema(
         tags=["plat_mgt.bk_plugins"],
         operation_description="创建插件分类",
+        request_body=BkPluginTagInputSLZ,
         responses={status.HTTP_201_CREATED: ""},
     )
     def create(self, request):
@@ -93,6 +94,7 @@ class BkPluginTagViewSet(viewsets.GenericViewSet):
     @swagger_auto_schema(
         tags=["plat_mgt.bk_plugins"],
         operation_description="更新插件分类",
+        request_body=BkPluginTagInputSLZ,
         responses={status.HTTP_204_NO_CONTENT: ""},
     )
     def update(self, request, pk):
@@ -167,6 +169,7 @@ class BkPluginDistributorViewSet(viewsets.GenericViewSet):
     @swagger_auto_schema(
         tags=["plat_mgt.bk_plugins"],
         operation_description="创建插件使用方",
+        request_body=BkPluginDistributorInputSLZ,
         responses={status.HTTP_201_CREATED: ""},
     )
     def create(self, request):
@@ -193,6 +196,7 @@ class BkPluginDistributorViewSet(viewsets.GenericViewSet):
     @swagger_auto_schema(
         tags=["plat_mgt.bk_plugins"],
         operation_description="更新插件使用方",
+        request_body=BkPluginDistributorInputSLZ,
         responses={status.HTTP_204_NO_CONTENT: ""},
     )
     def update(self, request, pk):

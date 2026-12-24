@@ -79,7 +79,7 @@ class BkPluginTagViewSet(viewsets.GenericViewSet):
         tag = BkPluginTag.objects.create(
             name=data["name"],
             code_name=data["code_name"],
-            priority=data.get("priority", 0),
+            priority=data["priority"],
         )
 
         add_plat_mgt_audit_record(
@@ -107,9 +107,7 @@ class BkPluginTagViewSet(viewsets.GenericViewSet):
 
         tag.name = data["name"]
         tag.code_name = data["code_name"]
-        # 未传优先级时保持原值
-        if "priority" in data:
-            tag.priority = data["priority"]
+        tag.priority = data["priority"]
         tag.save()
 
         add_plat_mgt_audit_record(
@@ -181,7 +179,7 @@ class BkPluginDistributorViewSet(viewsets.GenericViewSet):
             name=data["name"],
             code_name=data["code_name"],
             bk_app_code=data["bk_app_code"],
-            introduction=data.get("introduction"),
+            introduction=data["introduction"],
         )
 
         add_plat_mgt_audit_record(
@@ -210,9 +208,7 @@ class BkPluginDistributorViewSet(viewsets.GenericViewSet):
         distributor.name = data["name"]
         distributor.code_name = data["code_name"]
         distributor.bk_app_code = data["bk_app_code"]
-        # 未传简介时保持原值
-        if "introduction" in data:
-            distributor.introduction = data["introduction"]
+        distributor.introduction = data["introduction"]
         distributor.save()
 
         add_plat_mgt_audit_record(

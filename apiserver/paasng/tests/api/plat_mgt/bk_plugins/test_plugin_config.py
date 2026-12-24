@@ -46,18 +46,19 @@ class TestBkPluginTagViewSet:
         assert resp.status_code == status.HTTP_200_OK
         assert resp.data["code_name"] == sample_tag.code_name
 
-    def test_create_with_default_priority(self, plat_mgt_api_client):
-        resp = plat_mgt_api_client.post(self.list_url, data={"name": "新分类", "code_name": "NEW_TAG"})
+    def test_create(self, plat_mgt_api_client):
+        resp = plat_mgt_api_client.post(self.list_url, data={"name": "新分类", "code_name": "NEW_TAG", "priority": 5})
         assert resp.status_code == status.HTTP_201_CREATED
 
         tag = BkPluginTag.objects.get(code_name="NEW_TAG")
-        assert (tag.name, tag.priority) == ("新分类", 0)
+        assert (tag.name, tag.priority) == ("新分类", 5)
 
     @pytest.mark.parametrize(
         ("data", "expected_field"),
         [
             ({"name": "测试分类", "code_name": "OTHER_TAG"}, "name"),
             ({"name": "另分类", "code_name": "TEST_TAG"}, "code_name"),
+            ({"name": "新分类", "code_name": "NEW_TAG"}, "priority"),
             ({}, "name"),
         ],
     )
@@ -76,10 +77,11 @@ class TestBkPluginTagViewSet:
         sample_tag.refresh_from_db()
         assert (sample_tag.name, sample_tag.code_name, sample_tag.priority) == ("更新分类", "UPDATED_TAG", 3)
 
-    def test_update_optional_fields(self, plat_mgt_api_client, sample_tag):
-        """更新时使用自身英文名称不算冲突, 且未传优先级时保持原值"""
+    def test_update_self_code_name_is_allowed(self, plat_mgt_api_client, sample_tag):
+        """更新时使用自身英文名称不算冲突"""
         resp = plat_mgt_api_client.put(
-            self.detail_url(sample_tag.id), data={"name": "更新分类", "code_name": sample_tag.code_name}
+            self.detail_url(sample_tag.id),
+            data={"name": "更新分类", "code_name": sample_tag.code_name, "priority": 10},
         )
         assert resp.status_code == status.HTTP_204_NO_CONTENT
 
@@ -166,14 +168,14 @@ class TestBkPluginDistributorViewSet:
             sample_distributor.introduction,
         ) == ("更新使用方", "UPDATED_DIST", "updated_app", "更新简介")
 
-    def test_update_optional_fields(self, plat_mgt_api_client, sample_distributor):
-        """更新时使用自身英文标识不算冲突, 且未传简介时保持原值"""
+    def test_update_resets_omitted_optional_fields(self, plat_mgt_api_client, sample_distributor):
+        """更新时使用自身英文标识不算冲突"""
         data = {"name": "更新使用方", "code_name": sample_distributor.code_name, "bk_app_code": "test_app"}
         resp = plat_mgt_api_client.put(self.detail_url(sample_distributor.id), data=data)
         assert resp.status_code == status.HTTP_204_NO_CONTENT
 
         sample_distributor.refresh_from_db()
-        assert (sample_distributor.name, sample_distributor.introduction) == ("更新使用方", "简介")
+        assert (sample_distributor.name, sample_distributor.introduction) == ("更新使用方", None)
 
     def test_destroy(self, plat_mgt_api_client, sample_distributor):
         pk = sample_distributor.id

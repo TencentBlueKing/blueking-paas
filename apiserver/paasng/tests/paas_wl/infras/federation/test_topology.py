@@ -72,14 +72,16 @@ def test_parse_managed_cluster_edge_cases():
             return {
                 "metadata": {"name": "bcs-k8s-10002", "namespace": "bcs-k8s-10002"},
                 "status": {
+                    "apiserverURL": "https://bcs-api.example.com/clusters/entry/",
                     "heartbeatFrequencySeconds": True,
-                    "lastObservedTime": "not-a-timestamp",
+                    "lastObservedTime": "2026-02-30T07:07:49Z",
                     "conditions": [{"type": "Ready", "status": "False"}],
                 },
             }
 
     mc = parse_managed_cluster(FakeResourceInstance())
     assert mc.bcs_cluster_id == "BCS-K8S-10002"
+    assert not mc.matches_bcs_cluster_id("entry")
     assert mc.is_ready is False
     assert mc.heartbeat_frequency_seconds == 0
     assert mc.last_observed_time is None

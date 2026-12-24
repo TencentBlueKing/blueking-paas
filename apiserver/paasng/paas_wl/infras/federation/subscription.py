@@ -152,13 +152,16 @@ def build_subscription_labels(
     *,
     resource_type: str = "",
 ) -> dict[str, str]:
+    cat = SubscriptionCategory(category)
+    if cat == SubscriptionCategory.NAMESPACE:
+        raise ValueError("Use build_namespace_subscription_labels for Namespace Subscription")
     labels = {
         FEDERATION_MANAGED_BY_LABEL_KEY: FEDERATION_MANAGED_BY_VALUE,
         BKAPP_CODE_ANNO_KEY: scope.app_code,
         MODULE_NAME_ANNO_KEY: scope.module_name,
         ENVIRONMENT_ANNO_KEY: scope.environment,
         WLAPP_NAME_ANNO_KEY: scope.wl_app_name,
-        FEDERATION_SUB_CATEGORY_LABEL_KEY: SubscriptionCategory(category).value,
+        FEDERATION_SUB_CATEGORY_LABEL_KEY: cat.value,
     }
     if resource_type:
         labels[FEDERATION_SUB_RESOURCE_TYPE_LABEL_KEY] = resource_type
@@ -181,6 +184,13 @@ def build_env_subscription_selector_labels(
     if resource_type:
         labels[FEDERATION_SUB_RESOURCE_TYPE_LABEL_KEY] = resource_type
     return labels
+
+
+def _normalize_target_cluster_names(target_cluster_names: Sequence[str]) -> list[str]:
+    targets = [c.strip() for c in target_cluster_names]
+    if any(not c for c in targets):
+        raise ValueError("target_cluster_names must not contain empty values")
+    return list(dict.fromkeys(targets))
 
 
 def _build_subscriber(targets: Sequence[str]) -> Subscriber:
@@ -217,7 +227,7 @@ def build_subscription(
     if cat != SubscriptionCategory.BKAPP and strategy != FederationSchedulingStrategy.REPLICATION:
         raise ValueError(f"Only BkApp Subscription may use {strategy.value}; {cat.value} must use Replication")
 
-    targets = [c.strip() for c in target_cluster_names if c.strip()]
+    targets = _normalize_target_cluster_names(target_cluster_names)
     if cat == SubscriptionCategory.EPHEMERAL_POD and len(targets) != 1:
         raise ValueError("Ephemeral pod Subscription must target exactly 1 member cluster")
 
@@ -244,7 +254,7 @@ def build_namespace_subscription(
 ) -> Subscription:
     """构造下发 v1/Namespace 到成员集群的 Clusternet Subscription"""
     target_ns = _require_non_empty(namespace, "namespace")
-    targets = [c.strip() for c in target_cluster_names if c.strip()]
+    targets = _normalize_target_cluster_names(target_cluster_names)
     sub_name = name.strip() or build_namespace_subscription_name(target_ns)
     return Subscription(
         metadata=SubscriptionMetadata(

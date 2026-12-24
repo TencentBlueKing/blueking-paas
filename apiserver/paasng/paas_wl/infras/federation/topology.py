@@ -27,7 +27,6 @@
 from abc import ABC, abstractmethod
 from datetime import datetime
 from typing import Any
-from urllib.parse import urlparse
 
 from attrs import Factory, define
 
@@ -69,10 +68,7 @@ class ManagedClusterStatus:
         target = bcs_cluster_id.strip().lower()
         if not target:
             return False
-        if self.bcs_cluster_id.lower() == target or self.name.lower() == target:
-            return True
-        path_segments = [seg.lower() for seg in urlparse(self.apiserver_url).path.split("/") if seg]
-        return target in path_segments
+        return self.bcs_cluster_id.lower() == target or self.name.lower() == target
 
 
 @define

@@ -135,7 +135,10 @@ def parse_rfc3339_utc(raw: Any) -> datetime.datetime | None:
     """解析 K8s status 中的 RFC3339 时间戳为 UTC datetime，非法输入返回 None"""
     if not isinstance(raw, str) or not raw.strip():
         return None
-    dt = parse_datetime(raw.strip())
+    try:
+        dt = parse_datetime(raw.strip())
+    except ValueError:
+        return None
     if dt is None:
         return None
     return dt.astimezone(datetime.timezone.utc) if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)
@@ -146,7 +149,7 @@ def extract_bcs_cluster_id(apiserver_url: str, cluster_name: str = "") -> str:
     if apiserver_url:
         segments = [seg for seg in urlparse(apiserver_url).path.split("/") if seg]
         for idx, seg in enumerate(segments):
-            if seg.lower() == "clusters" and idx + 1 < len(segments):
+            if seg.lower() == "clusters" and idx + 1 < len(segments) and _BCS_CLUSTER_ID_RE.match(segments[idx + 1]):
                 return segments[idx + 1].upper()
     if _BCS_CLUSTER_ID_RE.match(cluster_name):
         return cluster_name.upper()

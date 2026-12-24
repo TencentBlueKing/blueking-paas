@@ -54,6 +54,8 @@ def test_subscription_names_are_valid_unique_and_collision_safe():
         *(build_auxiliary_subscription_name(wl, t) for t in AuxiliaryResourceType),
         build_auxiliary_subscription_name(wl, AuxiliaryResourceType.MOUNT_CONFIGMAP, "cm-a"),
         build_auxiliary_subscription_name(wl, AuxiliaryResourceType.MOUNT_CONFIGMAP, "cm-b"),
+        build_auxiliary_subscription_name("bkapp-demo-stag", AuxiliaryResourceType.DOMAIN_TLS, "eng-normal-a-b"),
+        build_auxiliary_subscription_name("bkapp-demo-stag", AuxiliaryResourceType.DOMAIN_TLS, "eng-normal-a--b"),
         build_ephemeral_pod_subscription_name(EphemeralPodKind.SLUGBUILDER, "slug-1"),
         build_ephemeral_pod_subscription_name(EphemeralPodKind.PRE_RELEASE_HOOK, "hook-1"),
         build_namespace_subscription_name("bkapp-demo-stag"),
@@ -61,7 +63,7 @@ def test_subscription_names_are_valid_unique_and_collision_safe():
     assert len(set(names)) == len(names)
     assert all(DNS_1123_RE.match(name) for name in names)
     assert all(len(name) <= K8S_NAME_MAX_LENGTH for name in names)
-    assert normalize_k8s_dns_label(f"sub-bkapp-{wl}") == normalize_k8s_dns_label(f"sub-bkapp-{wl}")
+    assert normalize_k8s_dns_label(f"  SUB-BKAPP-{wl}  ") == normalize_k8s_dns_label(f"sub-bkapp-{wl}")
 
     with pytest.raises(ValueError, match="must not be empty"):
         build_bkapp_subscription_name("   ")
@@ -82,6 +84,9 @@ def test_env_selector_matches_ownership_labels():
         resource_type=AuxiliaryResourceType.DOMAIN_GROUP_MAPPING.value,
     )
     assert selector.items() <= labels.items()
+
+    with pytest.raises(ValueError, match="build_namespace_subscription_labels"):
+        build_subscription_labels(SCOPE, SubscriptionCategory.NAMESPACE)
 
 
 def test_subscription_model_and_invariants():
@@ -142,6 +147,26 @@ def test_subscription_model_and_invariants():
             category=SubscriptionCategory.BKAPP,
             feeds=[],
         )
+
+    # 空白目标集群禁止退化为全联邦，重复目标自动去重
+    with pytest.raises(ValueError, match="empty values"):
+        build_subscription(
+            name="sub-blank-target",
+            namespace="ns-1",
+            scope=SCOPE,
+            category=SubscriptionCategory.BKAPP,
+            feeds=[feed],
+            target_cluster_names=[" "],
+        )
+    with pytest.raises(ValueError, match="empty values"):
+        build_namespace_subscription(namespace="bkapp-demo-stag", target_cluster_names=[" "])
+    dedup_sub = build_namespace_subscription(
+        namespace="bkapp-demo-stag",
+        target_cluster_names=["bcs-k8s-10001", " bcs-k8s-10001 "],
+    )
+    assert dedup_sub.to_deployable()["spec"]["subscribers"][0]["clusterAffinity"]["matchExpressions"][0]["values"] == [
+        "bcs-k8s-10001"
+    ]
 
     # 未指定目标集群时 clusterAffinity 为空 dict（匹配联邦内全部成员）
     all_clusters_sub = build_subscription(

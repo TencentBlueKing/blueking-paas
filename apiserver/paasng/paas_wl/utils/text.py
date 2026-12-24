@@ -36,13 +36,12 @@ def normalize_k8s_dns_label(raw: str) -> str:
 
     未复用 paas_wl.utils.basic.digest_if_length_exceeded：该函数超长时会丢失可读前缀，不利于排障。
     """
-    cleaned = _K8S_DNS_INVALID_RE.sub("-", raw.strip().lower().replace("_", "0us0"))
-    cleaned = re.sub(r"-{2,}", "-", cleaned).strip("-")
+    cleaned = _K8S_DNS_INVALID_RE.sub("-", raw.strip().lower().replace("_", "0us0")).strip("-")
     if not cleaned:
         raise ValueError("resource identifier must not be empty")
     if len(cleaned) <= K8S_NAME_MAX_LENGTH:
         return cleaned
-    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:_K8S_DNS_HASH_LEN]  # noqa: S324
+    digest = hashlib.sha1(cleaned.encode("utf-8")).hexdigest()[:_K8S_DNS_HASH_LEN]  # noqa: S324
     prefix = cleaned[: K8S_NAME_MAX_LENGTH - _K8S_DNS_HASH_LEN - 1].rstrip("-")
     return f"{prefix}-{digest}"
 

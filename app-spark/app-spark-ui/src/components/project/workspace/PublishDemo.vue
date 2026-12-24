@@ -326,12 +326,17 @@ import AppIcon from '@/components/AppIcon.vue';
 import { useAppNameValidate } from '@/composables/use-app-name-validate';
 import { usePopoverVisible } from '@/composables/use-popover-visible';
 import { usePublication } from '@/composables/use-publication';
+import type { PublicationResponse } from '@/http/types';
 import { useProjectStore } from '@/store/project';
 import PublicationAppNameField from './PublicationAppNameField.vue';
 import FailureBar from './PublicationFailureBar.vue';
 import PublicationInlineConfirm from './PublicationInlineConfirm.vue';
 import ManagedLinks from './PublicationManagedLinks.vue';
 import OnlineDetails from './PublicationOnlineDetails.vue';
+
+const emit = defineEmits<{
+  (e: 'change', value: PublicationResponse | null): void;
+}>();
 
 const PUBLISH_HELP = '发布会把当前工作区最新版本部署到蓝鲸开发者中心并生成公开访问地址，有新版本时可以继续更新或下架。';
 
@@ -341,6 +346,7 @@ const {
   visible,
   onAfterShow,
   onAfterHidden,
+  open,
   close,
 } = usePopoverVisible();
 
@@ -606,6 +612,16 @@ watch(
     if (isVisible && unseen) resultWasDisplayed = true;
   },
 );
+
+watch(publication, (value) => {
+  emit('change', value);
+}, { immediate: true });
+
+defineExpose({
+  open: () => {
+    if (!visible.value) open();
+  },
+});
 
 onScopeDispose(() => window.clearTimeout(copyResetTimer));
 </script>

@@ -1,11 +1,32 @@
 <template>
   <div class="workspace-toolbar">
     <div class="workspace-toolbar__seg" role="tablist" aria-label="视图">
-      <button type="button" role="tab" aria-selected="true">预览</button>
+      <button
+        type="button"
+        role="tab"
+        :class="{ 'is-on': activeTab === 'preview' }"
+        :aria-selected="activeTab === 'preview'"
+        @click="$emit('update:activeTab', 'preview')"
+      >
+        预览
+      </button>
+      <button
+        type="button"
+        role="tab"
+        :class="{ 'is-on': activeTab === 'database' }"
+        :aria-selected="activeTab === 'database'"
+        @click="$emit('update:activeTab', 'database')"
+      >
+        <AppIcon name="database" />
+        <span>数据库</span>
+      </button>
     </div>
 
     <div class="workspace-toolbar__actions">
-      <PublishDemo />
+      <PublishDemo
+        ref="publishRef"
+        @change="$emit('publication-change', $event)"
+      />
       <bk-popover
         trigger="click"
         placement="bottom-end"
@@ -49,14 +70,35 @@
 </template>
 
 <script setup lang="ts">
+import { ref } from 'vue';
 import { storeToRefs } from 'pinia';
-import { useSourceArchive } from '@/composables/use-source-archive';
-import { useProjectStore } from '@/store/project';
 import AppIcon from '@/components/AppIcon.vue';
+import { useSourceArchive } from '@/composables/use-source-archive';
+import type { PublicationResponse } from '@/http/types';
+import { useProjectStore } from '@/store/project';
 import PublishDemo from './PublishDemo.vue';
+import type { WorkspaceView } from './types';
+
+withDefaults(defineProps<{
+  activeTab?: WorkspaceView;
+}>(), {
+  activeTab: 'preview',
+});
+
+defineEmits<{
+  (e: 'update:activeTab', value: WorkspaceView): void;
+  (e: 'publication-change', value: PublicationResponse | null): void;
+}>();
 
 const { projectId } = storeToRefs(useProjectStore());
 const { archiveUrl } = useSourceArchive(projectId);
+const publishRef = ref<InstanceType<typeof PublishDemo> | null>(null);
+
+defineExpose({
+  openPublishPanel: () => {
+    publishRef.value?.open();
+  },
+});
 </script>
 
 <style lang="postcss" scoped>
@@ -79,15 +121,39 @@ const { archiveUrl } = useSourceArchive(projectId);
 }
 
 .workspace-toolbar__seg button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   height: 28px;
   padding: 0 12px;
-  color: var(--ink);
+  color: var(--muted);
   font-size: 13px;
-  font-weight: 600;
-  background: #fff;
+  font-weight: 500;
+  background: transparent;
   border: 0;
   border-radius: 8px;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.workspace-toolbar__seg button :deep(.app-icon) {
+  font-size: 14px;
+}
+
+.workspace-toolbar__seg button:hover:not(.is-on) {
+  color: var(--ink);
+}
+
+.workspace-toolbar__seg button.is-on {
+  color: var(--ink);
+  font-weight: 600;
+  background: #fff;
   box-shadow: 0 1px 3px rgba(18, 28, 48, 0.08);
+}
+
+.workspace-toolbar__seg button:focus-visible {
+  outline: 2px solid var(--accent-focus);
+  outline-offset: 2px;
 }
 
 .workspace-toolbar__actions {

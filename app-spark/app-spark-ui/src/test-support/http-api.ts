@@ -28,6 +28,7 @@ export const closeConversation = route('closeConversation');
 export const createConversation = route('createConversation');
 export const getConversation = route('getConversation');
 export const getProjectIntRenaming = route('getProjectIntRenaming');
+export const getProjectMysqlAddon = route('getProjectMysqlAddon');
 export const getPublication = route('getPublication');
 export const interruptPublication = route('interruptPublication');
 export const listConversations = route('listConversations');

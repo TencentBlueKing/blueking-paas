@@ -11,6 +11,7 @@ import type {
   ListHistoryQuery,
   ListUiEventsQuery,
   ModelCatalogResponse,
+  MysqlAddonResponse,
   PagedConversationResponse,
   PagedProjectResponse,
   PageQuery,
@@ -53,6 +54,11 @@ export type {
   ModelCatalogItem,
   ModelCatalogResponse,
   ModelCatalogSource,
+  MysqlAddonResponse,
+  MysqlConnectionResponse,
+  MysqlConnectionStatus,
+  MysqlPreviewStatus,
+  MysqlProdStatus,
   PagedConversationResponse,
   PagedProjectResponse,
   PagedResponse,
@@ -204,6 +210,16 @@ export const clearPublicationUnseenResult = (projectId: string): Promise<void> =
  */
 export const getGitRepository = (projectId: string): Promise<GitRepositoryResponse> => (
   http.get(`${apiPrefix}/projects/${projectId}/git-repository/`, {}, { globalError: false })
+);
+
+/**
+ * 查询项目 MySQL 增强服务的开通状态与预览 / 正式环境连接信息。
+ *
+ * 只读接口，不会申请或释放实例。由数据库页签在打开时查询，并在 `preview.status === 'requesting'`
+ * 时轮询，因此关闭全局报错，错误交给页签自行展示重试入口。
+ */
+export const getProjectMysqlAddon = (projectId: string): Promise<MysqlAddonResponse> => (
+  http.get(`${apiPrefix}/projects/${projectId}/addons/mysql/`, {}, { globalError: false })
 );
 
 export const listConversations = (

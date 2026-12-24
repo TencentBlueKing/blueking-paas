@@ -21,6 +21,8 @@ from sentry_sdk.integrations.django import DjangoIntegration
 from sentry_sdk.integrations.redis import RedisIntegration
 from sentry_sdk.integrations.sqlalchemy import SqlalchemyIntegration
 
+from paasng.utils.celery import is_in_celery_prefork_worker
+
 
 def init_sentry_sdk():
     """Register celery error events to sentry"""
@@ -38,3 +40,17 @@ def init_sentry_sdk():
             # django.contrib.auth) you may enable sending PII data.
             send_default_pii=True,
         )
+
+        # worker_process_init 晚于 prefork 子进程首次构建 task.__trace__，需重建让 CeleryIntegration 生效。
+        if is_in_celery_prefork_worker():
+            _rebuild_celery_task_tracers()
+
+
+def _rebuild_celery_task_tracers() -> None:
+    """在 CeleryIntegration 接管 build_tracer 后，重建已缓存的任务执行器。"""
+    from celery.app.trace import build_tracer
+
+    from paasng.celery import app
+
+    for name, task in app.tasks.items():
+        task.__trace__ = build_tracer(name, task, app.loader, app=app)

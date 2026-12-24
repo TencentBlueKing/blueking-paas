@@ -171,7 +171,7 @@ class TestGetStateAndDeliveryHint:
         )
 
         async def clear_during_peek(_conversation_id: str) -> None:
-            await message.mark_delivery_accepted()
+            await message.clear_pending_delivery()
 
         fake_agent_runtime.set_cold()
         fake_agent_runtime.provider.on_peek = clear_during_peek

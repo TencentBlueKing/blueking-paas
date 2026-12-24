@@ -120,10 +120,12 @@ def make_fake_submitter(
 
 
 class TestConversationUserMessageDeliveryMethods:
-    async def test_mark_delivery_accepted_and_failed_are_conditional_and_sync_instance(self, make_pending_message):
+    async def test_clear_pending_delivery_and_mark_failed_are_conditional_and_sync_instance(
+        self, make_pending_message
+    ):
         message = await make_pending_message()
 
-        assert await message.mark_delivery_accepted() is True
+        assert await message.clear_pending_delivery() is True
         assert message.pending_delivery is False
         assert message.delivery_error == ""
         # Once terminal, subsequent transitions are no-ops.
@@ -307,21 +309,35 @@ class TestUserMessageDeliverer:
         assert message.pending_delivery is False
         assert message.delivery_error == delivery.DELIVERY_FAILED_MESSAGE
 
-    async def test_scheduler_start_marks_failed_if_cancelled_before_dispatch(self, make_pending_message, monkeypatch):
+    async def test_scheduler_drain_cancels_tasks_exceeding_timeout(
+        self, make_pending_message, monkeypatch, caplog: pytest.LogCaptureFixture
+    ):
         message = await make_pending_message()
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def slow_run(self):
+            started.set()
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        monkeypatch.setattr(UserMessageDeliverer, "run", slow_run)
         scheduler = MessageDeliveryScheduler()
+        scheduler.schedule(message.id)
+        await started.wait()
 
-        def cancel_before_dispatch(*args, **kwargs):
-            raise asyncio.CancelledError
+        with caplog.at_level("WARNING", logger=delivery.__name__):
+            await asyncio.wait_for(scheduler.drain(grace_seconds=0.05), timeout=1.0)
 
-        monkeypatch.setattr(scheduler, "schedule", cancel_before_dispatch)
+        assert cancelled.is_set()
+        assert message.id not in scheduler._tasks
+        assert any("did not finish within" in rec.message for rec in caplog.records)
 
-        with pytest.raises(asyncio.CancelledError):
-            await scheduler.start(message)
-
-        await message.arefresh_from_db()
-        assert message.pending_delivery is False
-        assert message.delivery_error == delivery.DELIVERY_FAILED_MESSAGE
+        with pytest.raises(ValueError, match="positive or None"):
+            await scheduler.drain(grace_seconds=0)
 
     @pytest.mark.parametrize(
         ("exc", "expected_detail"),

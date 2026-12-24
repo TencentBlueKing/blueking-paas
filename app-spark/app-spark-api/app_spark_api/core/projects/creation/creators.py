@@ -135,7 +135,7 @@ class ProjectCreator[T](ABC):
         with transaction.atomic():
             return self._insert(project_id)
 
-    def _create_project_record(self, *, project_id: str, name: str, initial_prompt: str) -> Project:
+    def _create_project_record(self, *, project_id: str, name: str, initial_prompt: str = "") -> Project:
         return Project.objects.create(
             id=project_id,
             name=name,
@@ -168,17 +168,14 @@ class ManualProjectCreator(ProjectCreator[Project]):
         ).create()
 
     :param name: 项目名称，不要求唯一。
-    :param initial_prompt: 从一句话创建时的那句话；手动创建时留空。
     """
 
     name: str
-    initial_prompt: str = ""
 
     def _insert(self, project_id: str) -> Project:
         return self._create_project_record(
             project_id=project_id,
             name=self.name,
-            initial_prompt=self.initial_prompt,
         )
 
     def _extract_project(self, result: Project) -> Project:

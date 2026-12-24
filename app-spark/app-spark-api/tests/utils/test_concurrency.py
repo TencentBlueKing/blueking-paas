@@ -21,8 +21,9 @@ import inspect
 import warnings
 
 import pytest
-from ninja import Schema
+from ninja import NinjaAPI, Schema
 from ninja.signature.utils import get_typed_signature
+from ninja.testing import TestAsyncClient
 
 from app_spark_api.utils import concurrency
 from app_spark_api.utils.concurrency import complete_even_if_cancelled, uninterruptible
@@ -382,11 +383,44 @@ class TestUninterruptible:
         async def endpoint(value: int, payload: _SampleNinjaPayload, *, flag: bool = False) -> int:
             return value if flag else payload.count
 
-        assert endpoint.__globals__ is globals()
+        @uninterruptible(grace_seconds=5.0)
+        async def parameterized_endpoint(value: int, payload: _SampleNinjaPayload) -> int:
+            return value + payload.count
+
+        for wrapped in (endpoint, parameterized_endpoint):
+            assert wrapped.__globals__ is globals()
+            typed_sig = get_typed_signature(wrapped)
+            assert typed_sig.parameters["payload"].annotation is _SampleNinjaPayload
+            assert issubclass(typed_sig.parameters["payload"].annotation, Schema)
         assert list(inspect.signature(endpoint).parameters) == ["value", "payload", "flag"]
-        typed_sig = get_typed_signature(endpoint)
-        assert typed_sig.parameters["payload"].annotation is _SampleNinjaPayload
-        assert issubclass(typed_sig.parameters["payload"].annotation, Schema)
+
+    async def test_django_ninja_registers_openapi_and_parses_schema_for_decorated_views(self):
+        """End-to-end regression test against NinjaAPI routing, OpenAPI generation, and body parsing."""
+        api = NinjaAPI()
+
+        @api.post("/bare/{item_id}/")
+        @uninterruptible
+        async def bare_view(request, item_id: int, payload: _SampleNinjaPayload, scale: int = 1):
+            return {"item_id": item_id, "total": payload.count * scale}
+
+        @api.post("/bounded/{item_id}/")
+        @uninterruptible(grace_seconds=5.0)
+        async def bounded_view(request, item_id: int, payload: _SampleNinjaPayload):
+            return {"item_id": item_id, "count": payload.count}
+
+        schema = api.get_openapi_schema(path_prefix="/")
+        assert "/bare/{item_id}/" in schema["paths"]
+        assert "/bounded/{item_id}/" in schema["paths"]
+        assert "_SampleNinjaPayload" in schema["components"]["schemas"]
+
+        client = TestAsyncClient(api)
+        bare_resp = await client.post("/bare/7/?scale=3", json={"count": 4})
+        assert bare_resp.status_code == 200
+        assert bare_resp.json() == {"item_id": 7, "total": 12}
+
+        bounded_resp = await client.post("/bounded/9/", json={"count": 5})
+        assert bounded_resp.status_code == 200
+        assert bounded_resp.json() == {"item_id": 9, "count": 5}
 
     def test_rejects_sync_function_and_invalid_grace_seconds(self):
         with pytest.raises(TypeError, match="only supports async functions"):

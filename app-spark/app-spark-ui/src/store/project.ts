@@ -867,8 +867,14 @@ export const useProjectStore = defineStore('project', () => {
     if (!still()) return null;
     applyState(state, { syncEventSeq: false });
 
-    // 等待发送期间发现 Runtime 已在跑，直接重新绑定以附着实时 SSE 流。
-    if (state.running && state.run_id && wasSending) {
+    // 等待后台发送期间，只要出现任一状态推进（Runtime 已开跑、已产生新事件，或 delivery_hint 离开 sending），
+    // 直接重新绑定会话以附着实时 SSE 流或重读 `/history/`（确保完整气泡、delivery_error 与最新水位立即展现）。
+    const shouldRebindAfterSending = wasSending && (
+      (state.running && Boolean(state.run_id))
+      || state.ui_event_seq > prevSeq
+      || !isDeliverySending(state.delivery_hint)
+    );
+    if (shouldRebindAfterSending) {
       return {
         settled: true,
         targetSeq: state.ui_event_seq,
@@ -877,26 +883,8 @@ export const useProjectStore = defineStore('project', () => {
     }
 
     if (state.ui_event_seq > prevSeq) {
-      if (wasSending) {
-        // 后台消息迅速完成并产生了事件：直接重读历史以获取完整气泡与最新水位。
-        return {
-          settled: true,
-          targetSeq: state.ui_event_seq,
-          rebind: state,
-        };
-      }
       await pullUiEvents(still);
       if (!still()) return null;
-    }
-
-    // `delivery_hint` 离开 `sending`（包括后台发送失败写入 delivery_error、迅速完成或超期变为 unconfirmed）：
-    // 重新绑定以重读 `/history/`，确保 `delivery_error` 或最新状态立即展现。
-    if (wasSending && !isDeliverySending(state.delivery_hint)) {
-      return {
-        settled: true,
-        targetSeq: state.ui_event_seq,
-        rebind: state,
-      };
     }
 
     return {

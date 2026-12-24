@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -89,9 +90,12 @@ async def start_message_delivery(
     await delivery_scheduler.start(message, model_id=model_id, credential=credential)
 
 
-async def drain_message_deliveries() -> None:
-    """Wait for every currently scheduled in-process delivery task on the default scheduler."""
-    await delivery_scheduler.drain()
+async def drain_message_deliveries(*, grace_seconds: float | None = None) -> None:
+    """Wait for every currently scheduled in-process delivery task on the default scheduler.
+
+    :param grace_seconds: Optional maximum seconds to wait before cancelling any remaining tasks.
+    """
+    await delivery_scheduler.drain(grace_seconds=grace_seconds)
 
 
 @attrs.frozen(kw_only=True)
@@ -147,7 +151,7 @@ class UserMessageDeliverer:
 
         # Runtime 已接受并由自身后台驱动本轮；清掉待发送标记后立即关闭本次 SSE 订阅。
         try:
-            await message.mark_delivery_accepted()
+            await message.clear_pending_delivery()
         finally:
             await self._close_detached_run(run, conversation_id=message.conversation_id)
         logger.info(
@@ -167,7 +171,7 @@ class UserMessageDeliverer:
         if message is None or not message.pending_delivery or not message.run_id:
             return None
         if not message.conversation.is_live or message.conversation.project.is_deleted:
-            await message.mark_delivery_accepted()
+            await message.clear_pending_delivery()
             return None
         if require_latest:
             latest_id = (
@@ -176,6 +180,7 @@ class UserMessageDeliverer:
                 .afirst()
             )
             if latest_id != message.id:
+                # 仅同一会话最新一条消息的 pending_delivery 有业务意义，此处跳过即可，无需再写旧行。
                 logger.info(
                     "User message %s of conversation %s was superseded before submit, skipping",
                     self.message_id,
@@ -196,7 +201,7 @@ class UserMessageDeliverer:
             async with asyncio.timeout(provision_remaining):
                 return await RuntimeTurnSubmitter.open(message.conversation, credential=self.credential)
         except ConversationClosedError:
-            await message.mark_delivery_accepted()
+            await message.clear_pending_delivery()
         except TimeoutError:
             logger.warning(
                 "Provisioning Runtime for user message %s of conversation %s timed out",
@@ -281,15 +286,9 @@ class MessageDeliveryScheduler:
         :param model_id: Validated model ID to forward to the Runtime, or ``None`` for the default.
         :param credential: Extracted user login value object; never pass an ``HttpRequest``.
         """
-        dispatched = False
+        # schedule() 是纯同步方法，不会挂起事件循环，因此无需捕获 asyncio.CancelledError。
         try:
             self.schedule(message.id, model_id=model_id, credential=credential)
-            dispatched = True
-        except asyncio.CancelledError:
-            if not dispatched:
-                logger.warning("Scheduling delivery for user message %s was cancelled before dispatch", message.id)
-                await message.record_delivery_failure(DELIVERY_FAILED_MESSAGE)
-            raise
         except Exception:
             logger.exception("Scheduling delivery for user message %s failed", message.id)
             await message.record_delivery_failure(DELIVERY_FAILED_MESSAGE)
@@ -325,10 +324,42 @@ class MessageDeliveryScheduler:
         task.add_done_callback(lambda finished: self._on_task_done(message_id, finished))
         return task
 
-    async def drain(self) -> None:
-        """Wait for every currently scheduled in-process message delivery task to finish."""
+    async def drain(self, *, grace_seconds: float | None = None) -> None:
+        """Wait for every currently scheduled in-process message delivery task to finish.
+
+        When ``grace_seconds`` is set and expires before all tasks complete, remaining tasks are
+        cancelled and given a short bounded cleanup window so process shutdown never hangs.
+
+        :param grace_seconds: Optional maximum seconds to wait for in-flight tasks, or ``None`` to
+            wait indefinitely.
+        """
+        if grace_seconds is None:
+            while self._tasks:
+                await asyncio.gather(*list(self._tasks.values()), return_exceptions=True)
+            return
+
+        if grace_seconds <= 0:
+            raise ValueError("grace_seconds must be positive or None")
+
+        deadline = time.monotonic() + grace_seconds
         while self._tasks:
-            await asyncio.gather(*list(self._tasks.values()), return_exceptions=True)
+            remaining_seconds = deadline - time.monotonic()
+            if remaining_seconds <= 0:
+                break
+            await asyncio.wait(list(self._tasks.values()), timeout=remaining_seconds)
+
+        pending = [task for task in self._tasks.values() if not task.done()]
+        if not pending:
+            return
+
+        logger.warning(
+            "%d in-process message delivery task(s) did not finish within %.1fs during drain; cancelling",
+            len(pending),
+            grace_seconds,
+        )
+        for task in pending:
+            task.cancel()
+        await asyncio.wait(pending, timeout=min(grace_seconds, 2.0))
 
     def _on_task_done(self, message_id: int, task: asyncio.Task[None]) -> None:
         if self._tasks.get(message_id) is task:

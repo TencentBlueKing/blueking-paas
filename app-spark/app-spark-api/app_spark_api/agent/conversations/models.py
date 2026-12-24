@@ -295,7 +295,9 @@ class ConversationUserMessage(OwnerTimestampedModel):
     run_id = models.CharField(verbose_name="接受该输入的 run", max_length=64, null=True, default=None)
     content = models.TextField(verbose_name="用户输入原文")
     after_seq = models.PositiveIntegerField(verbose_name="插入位置之前的 UI event 序号", default=0)
-    # 仅「从一句话创建项目」等服务端后台发送场景初始为 True；接受或明确失败后置为 False。
+    # 仅「从一句话创建项目」等服务端后台发送场景初始为 True；接受、放弃或明确失败后置为 False。
+    # 业务语义上仅同一会话最新一条消息的 pending_delivery 有效：被新消息取代或结果不确定的旧行
+    # 可能保留 True，读路径（delivery.hint / delivery.state）一律只检查最新一条消息。
     pending_delivery = models.BooleanField(verbose_name="是否等待服务端后台发送", default=False)
     delivery_error = models.TextField(verbose_name="后台发送失败原因", blank=True, default="")
     tenant_id = tenant_id_field_factory(db_index=False)
@@ -308,11 +310,12 @@ class ConversationUserMessage(OwnerTimestampedModel):
         ]
         indexes = [models.Index(fields=["conversation", "after_seq", "id"])]
 
-    async def mark_delivery_accepted(self) -> bool:
+    async def clear_pending_delivery(self) -> bool:
         """Clear ``pending_delivery`` on this message without touching its content or history order.
 
-        Uses a conditional update so a message that already reached a terminal delivery state is
-        never overwritten.
+        Used both when the Runtime accepts the turn and when delivery is abandoned (e.g. the
+        conversation was closed or the project was deleted). Uses a conditional update so a
+        message that already reached a terminal delivery state is never overwritten.
 
         :return: ``True`` if this call transitioned the row out of ``pending_delivery``.
         """

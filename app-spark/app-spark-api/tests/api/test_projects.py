@@ -46,6 +46,7 @@ from app_spark_api.core.tenant.user import get_tenant
 from app_spark_api.publication.models import PublicationTask
 from app_spark_api.publication.steps import MSG_PROJECT_DELETED
 from app_spark_api.repository.git.models import ProjectSourcePackage
+from tests.api.support import configure_local_provider
 from tests.helpers import create_user
 from tests.repository.storage.fake_bkrepo import SOURCE_PACKAGES_BUCKET
 
@@ -285,10 +286,9 @@ def stub_message_delivery(monkeypatch) -> list[int]:
 
 
 @pytest.fixture()
-def local_direct_model(settings) -> None:
+def local_direct_model(settings, tmp_path) -> None:
     """Configure a deterministic local direct fake model for prompt-creation tests."""
-    settings.AGENT_RUNTIME_PROVIDER = "local_process"
-    settings.AGENT_MODEL_SOURCE = "direct"
+    configure_local_provider(settings, tmp_path)
     settings.AGENT_DIRECT_MODEL_CONFIG = {"model": "fake:write-file"}
 
 

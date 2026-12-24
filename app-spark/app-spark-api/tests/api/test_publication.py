@@ -16,6 +16,7 @@
 
 """The owner reads the publication state, starts, interrupts or unpublishes and clears the result; nobody else can."""
 
+from datetime import UTC, datetime
 from http import HTTPStatus
 
 import httpx2
@@ -23,6 +24,8 @@ import pytest
 from django.db import IntegrityError
 from django.utils import timezone
 
+from app_spark_api.agent.conversations.models import Conversation
+from app_spark_api.agent.conversations.state_models import ConversationCheckpoint
 from app_spark_api.core.projects.models import Project
 from app_spark_api.core.tenant.user import get_tenant
 from app_spark_api.infras.bk_paas import (
@@ -41,24 +44,18 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 PROJECT_ID = "spark-demo"
 URL = f"/api/projects/{PROJECT_ID}/publication/"
+VERSIONS_URL = f"/api/projects/{PROJECT_ID}/versions/"
 
 
 @pytest.fixture(autouse=True)
 def packager(monkeypatch, settings) -> None:
-    """Know versions v1 and v2 (the latest) and pack them instantly, and give the developer center a console address."""
+    """只替换外部打包调用，版本选择走真实的项目检查点。"""
+
     settings.BKPAAS_URL = "https://bkpaas.example.com"
-
-    async def version_exists(project, version_id):
-        return version_id in ("v1", "v2")
-
-    async def latest_version(project):
-        return "v2"
 
     async def package_version(project, version_id):
         return PackagedSource(f"{version_id}-abc1234", f"https://bkrepo.example.com/{version_id}")
 
-    monkeypatch.setattr("app_spark_api.publication.packaging.aversion_exists", version_exists)
-    monkeypatch.setattr("app_spark_api.publication.packaging.alatest_version", latest_version)
     monkeypatch.setattr("app_spark_api.publication.packaging.apackage_version", package_version)
 
 
@@ -72,12 +69,30 @@ def bkpaas(monkeypatch) -> FakeBkPaaSClient:
     return fake
 
 
+async def make_checkpoint(conversation, tag, **fields):
+    return await ConversationCheckpoint.objects.acreate(
+        conversation=conversation,
+        tag=tag,
+        commit=tag,
+        run_id=tag,
+        context_version=1,
+        log_seq=0,
+        ui_event_seq=0,
+        **fields,
+    )
+
+
 @pytest.fixture()
 async def owned_project(bk_user) -> Project:
-    """A Project the logged-in user owns, in the tenant the API scopes to."""
-    return await Project.objects.acreate(
+    """项目所有者可发布 v1 和 v2，默认发布较新的 v2。"""
+
+    project = await Project.objects.acreate(
         id=PROJECT_ID, name="Spark Demo", creator=bk_user, owner=bk_user, tenant_id=get_tenant(bk_user).id
     )
+    first = await Conversation.objects.acreate(project=project, number=1, owner=bk_user, tenant_id=project.tenant_id)
+    await make_checkpoint(first, "v1")
+    await make_checkpoint(first, "v2")
+    return project
 
 
 async def post_publish(client, version_id: str = "v2", **extra):
@@ -100,7 +115,58 @@ async def test_an_unpublished_project_has_nothing_to_show(aapi_client, owned_pro
         "default_app_name": "SparkDemo",
         "bkpaas_links": None,
         "latest_version_id": "v2",
+        "version_summaries": {"v2": {"summary": "", "status": "unavailable"}},
     }
+
+
+async def test_project_versions_limit_before_filtering_and_publish_selected(aapi_client, owned_project, bk_user):
+    first = await Conversation.objects.aget(project=owned_project)
+    second = await Conversation.objects.acreate(
+        project=owned_project, number=2, owner=bk_user, tenant_id=owned_project.tenant_id
+    )
+    # 第一个会话的 v1、v2 仍在库中。把后登记的旧标签时间调到最早，验证按时间而非主键截取。
+    old = await make_checkpoint(second, "app-spark/checkpoint/old")
+    await ConversationCheckpoint.objects.filter(pk=old.pk).aupdate(created_at=datetime(2020, 1, 1, tzinfo=UTC))
+    for i in range(3, 9):
+        await make_checkpoint(first if i % 2 else second, f"v{i}")
+
+    # 带路径的旧标签也必须能从列表原样传给发布接口。
+    legacy = "app-spark/checkpoint/run-9"
+    await make_checkpoint(first, legacy)
+    latest = "v20261125-123456-007"
+    await make_checkpoint(second, latest, summary_status="ready", summary="调整按钮")
+    await make_checkpoint(first, "interrupted", completed=False)
+    await BkPaaSAppBinding.objects.acreate(project=owned_project, app_code="sparkdemo-a1b2", module_name="default")
+    await make_finished_task(owned_project, "successful", version_id=latest)
+
+    versions = (await aapi_client.get(VERSIONS_URL)).json()
+    assert [item["version_id"] for item in versions] == [latest, legacy, *(f"v{i}" for i in range(8, 1, -1))]
+    assert [item["version_id"] for item in versions if item["is_latest"]] == [latest]
+    assert [item["version_id"] for item in versions if item["is_online"]] == [latest]
+    assert (versions[0]["conversation_number"], versions[0]["summary"], versions[0]["summary_status"]) == (
+        2,
+        "调整按钮",
+        "ready",
+    )
+    assert versions[-1]["conversation_number"] == 1
+
+    # 超出范围和中断的版本不能通过显式传参发布，默认和显式选到线上版本也不能建任务。
+    for tag in ("v1", "interrupted"):
+        response = await post_publish(aapi_client, tag)
+        assert response.json()["code"] == "PUBLICATION_VERSION_NOT_FOUND"
+
+    for payload in ({}, {"version_id": latest}):
+        response = await aapi_client.post(f"{URL}publish/", data=payload, content_type="application/json")
+        assert response.status_code == HTTPStatus.CONFLICT
+        assert response.json() == {
+            "code": "PUBLICATION_VERSION_ALREADY_ONLINE",
+            "detail": "This version is already online.",
+        }
+
+    assert await PublicationTask.objects.acount() == 1
+    state = (await post_publish(aapi_client, versions[1]["version_id"])).json()
+    assert (state["task"]["version_id"], state["latest_version_id"]) == (legacy, latest)
+    assert state["version_summaries"][legacy] == {"summary": "", "status": "unavailable"}
 
 
 async def test_deploying_without_a_version_publishes_the_latest(aapi_client, owned_project):
@@ -110,18 +176,25 @@ async def test_deploying_without_a_version_publishes_the_latest(aapi_client, own
     assert response.json()["task"]["version_id"] == "v2"
 
 
-async def test_a_project_without_versions_cannot_be_published(aapi_client, owned_project, monkeypatch):
-    async def no_version(project):
-        return None
+async def test_a_project_without_versions_cannot_be_published(aapi_client, owned_project):
+    first = await Conversation.objects.aget(project=owned_project)
 
-    monkeypatch.setattr("app_spark_api.publication.packaging.alatest_version", no_version)
+    # 最近十个都中断时，不能继续往前找 v2。
+    for i in range(10):
+        await make_checkpoint(first, f"interrupted-{i}", completed=False)
 
+    assert (await aapi_client.get(VERSIONS_URL)).json() == []
     state = (await aapi_client.get(URL)).json()
     response = await aapi_client.post(f"{URL}publish/", data={}, content_type="application/json")
 
     # 状态里能看出没有版本，前端据此禁用发布按钮；硬发也会被拒。
     assert state["latest_version_id"] is None
-    assert (response.status_code, response.json()["code"]) == (HTTPStatus.BAD_REQUEST, "PUBLICATION_NO_VERSION")
+    assert state["version_summaries"] == {}
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert response.json() == {
+        "code": "PUBLICATION_NO_VERSION",
+        "detail": "This project has no version to publish yet.",
+    }
     assert not await PublicationTask.objects.filter(project=owned_project).aexists()
 
 
@@ -256,6 +329,7 @@ async def test_validating_a_name_of_someone_elses_project_is_not_found(aapi_clie
     response = await aapi_client.get(f"{URL}app-name-validate/", {"name": "Spark"})
 
     assert response.status_code == HTTPStatus.NOT_FOUND
+    assert (await aapi_client.get(VERSIONS_URL)).status_code == HTTPStatus.NOT_FOUND
     assert bkpaas.calls == []
 
 

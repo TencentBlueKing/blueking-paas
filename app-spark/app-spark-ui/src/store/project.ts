@@ -21,10 +21,12 @@ import {
   startConversationPreview,
   startConversationRun,
   stopConversationRun,
+  streamConversationRun,
 } from '@/http/api';
 import type {
   AskUserResponseInput,
   ConversationHistoryRecord,
+  ConversationHistoryResponse,
   ConversationResponse,
   PendingQuestion,
   ProjectIntRenamingResponse,
@@ -75,6 +77,8 @@ const STATUS_CODE_RUN_ERROR_PATTERN = /^status_code:\s*\d+\b/;
 const CATCH_UP_INTERVAL_MS = 2000;
 /** 追赶接口连续失败这么多次就停，并把输入框放开。成功一次就重新计数。 */
 const MAX_CATCH_UP_FAILURES = 3;
+/** 附着到进行中实时流连续半路断开这么多次后，改走轮询补历史，避免在异常代理下无限重连。 */
+const MAX_ATTACH_STREAM_FAILURES = 3;
 const INT_RENAMING_POLL_INTERVAL_MS = 2000;
 const INT_RENAMING_MAX_DURATION_MS = 30000;
 const READ_ONLY_WORKSPACE_TOOLS = new Set([
@@ -153,11 +157,14 @@ export const useProjectStore = defineStore('project', () => {
   const loadingEarlier = ref(false);
   /** 每次切换/重置会话递增，用来作废在途的 `loadEarlierHistory` 请求，避免旧请求污染新会话。 */
   let earlierLoadGeneration = 0;
+  /** 附着实时流已完整回放的 run ID；翻看更早历史页时若遇到该轮残留事件则跳过，防止重复显示。 */
+  let skippedHistoryRunId: string | null = null;
 
   const resetEarlierHistoryState = () => {
     earlierLoadGeneration += 1;
     historyCursor.value = null;
     loadingEarlier.value = false;
+    skippedHistoryRunId = null;
   };
   const busy = computed(() => status.value !== 'idle' || entering.value || settlingRunError.value);
   /**
@@ -199,9 +206,14 @@ export const useProjectStore = defineStore('project', () => {
   let previewStartInFlight: { projectId: string; number: number; done: Promise<void> } | null = null;
   // 正在读的那一轮 SSE。切项目、换会话都会把消息列表换掉，不中断的话后续事件会写进新列表。
   // 后端这一轮不靠这条连接：abort、刷新页面、网络中断都只让当前页面停止读取，这一轮在 Runtime 里
-  // 照常跑完；切回来靠轮询补已入库的内容。
+  // 照常跑完；切回来优先重新附着到实时流，不可附着时再回退到轮询补已入库的内容。
   let liveRunAbort: AbortController | null = null;
+  /** 正在通过 GET /runs/{id}/stream/ 附着回放的 run ID；期间 uiEventSeq 停在本轮之前，禁止按游标补增量。 */
+  let attachedRunId: string | null = null;
   let liveRunGeneration = 0;
+  // 附着到的实时流若反复半路断开，超过上限后改走轮询兜底，避免在异常代理下无限重连。
+  let consecutiveAttachFailures = 0;
+  const isLiveStreamActive = () => liveRunAbort != null || attachedRunId != null;
   // 切进一个正在回复的会话时，靠轮询把已经入库的新内容补上。离开或这一轮落定后必须停。
   let catchUpTimer: ReturnType<typeof setTimeout> | null = null;
   let catchUpGeneration = 0;
@@ -231,6 +243,7 @@ export const useProjectStore = defineStore('project', () => {
     liveRunGeneration += 1;
     liveRunAbort?.abort();
     liveRunAbort = null;
+    attachedRunId = null;
     awaitingRunStart.value = false;
   };
 
@@ -389,6 +402,7 @@ export const useProjectStore = defineStore('project', () => {
     stopCatchUp();
     visibilityRecovery = null;
     cancelLiveRun();
+    consecutiveAttachFailures = 0;
     intRenamingGeneration += 1;
     enterToken += 1;
     projectId.value = '';
@@ -485,6 +499,54 @@ export const useProjectStore = defineStore('project', () => {
   };
 
   /**
+   * 把拉回来的最新一页历史写入当前会话并校准游标、分页锚点与挂起提问卡片。
+   *
+   * 附着到进行中的实时流时传入 `skipUiEventsForRunId`：SSE 会从该轮首条事件起完整回放，跳过库里
+   * 已回写的那一截 `ui_event` 避免重复渲染，同时保留该轮的用户输入（`user_message`）与之前轮次。
+   * 服务端按 `exclude_run_id` 返回时 `data.last_seq` 已是该轮开始前的权威水位；若收到未过滤的响应，
+   * 则以该轮在页内最早一条事件的 `seq - 1` 兜底，避免被本轮期间插入的异构事件（如 `app.launched`）抬高水位。
+   */
+  const applyHistoryPage = (
+    data: ConversationHistoryResponse,
+    { skipUiEventsForRunId }: { skipUiEventsForRunId?: string } = {},
+  ): number => {
+    syncApplyCtx();
+    const records = data.records || [];
+    if (skipUiEventsForRunId) {
+      skippedHistoryRunId = skipUiEventsForRunId;
+      let minActiveSeq: number | null = null;
+      const priorRecords: ConversationHistoryRecord[] = [];
+      for (const record of records) {
+        if (record.ui_event?.run_id === skipUiEventsForRunId) {
+          const seq = getRecordSeq(record.ui_event);
+          if (seq != null && (minActiveSeq == null || seq < minActiveSeq)) {
+            minActiveSeq = seq;
+          }
+          continue;
+        }
+        priorRecords.push(record);
+      }
+      replayHistoryPage(applyCtx, priorRecords);
+      const seqBeforeRun = minActiveSeq != null
+        ? Math.max(0, minActiveSeq - 1)
+        : (Number.isFinite(data.last_seq) ? data.last_seq : 0);
+      uiEventSeq.value = seqBeforeRun;
+    } else {
+      skippedHistoryRunId = null;
+      replayHistoryPage(applyCtx, records);
+      // 水位取响应里的 `last_seq`，而不是本页最后一条事件的 seq：本页一定读到了频道末尾（它没有上
+      // 界），而「频道到哪了」是频道自己的事，一并给出来就省掉一次额外的状态查询。
+      advanceUiEventSeq(data.last_seq);
+    }
+    historyCursor.value = data.next_cursor;
+    if (pendingQuestions.value.length) {
+      hydratePendingAskUsers(messages.value, pendingQuestions.value);
+    }
+    fallbackToWelcome();
+    return uiEventSeq.value;
+  };
+
+  /**
    * 回放会话**最新**的一页展示历史。
    *
    * 走 history 而不是 ui-events：用户发过什么不在 AG-UI 事件流里——Runtime 只回写自己产生的事
@@ -505,17 +567,7 @@ export const useProjectStore = defineStore('project', () => {
     // 请求在路上时可能已经切到别的项目，或同一项目又打开了一次。这份历史属于上一段，不能写进去。
     if (projectId.value !== project || conversationNumber.value !== number) return false;
     if (still && !still()) return false;
-    syncApplyCtx();
-    replayHistoryPage(applyCtx, data.records || []);
-
-    // 水位取响应里的 `last_seq`，而不是本页最后一条事件的 seq：本页一定读到了频道末尾（它没有上
-    // 界），而「频道到哪了」是频道自己的事，一并给出来就省掉一次额外的状态查询。
-    advanceUiEventSeq(data.last_seq);
-    historyCursor.value = data.next_cursor;
-    if (pendingQuestions.value.length) {
-      hydratePendingAskUsers(messages.value, pendingQuestions.value);
-    }
-    fallbackToWelcome();
+    applyHistoryPage(data);
     return true;
   };
 
@@ -531,35 +583,56 @@ export const useProjectStore = defineStore('project', () => {
    * 本身，而 `applyCtx.messages` 指着的是原来那个，直播事件会写进一个已经没人渲染的数组里。
    */
   const loadEarlierHistory = async (onBeforePrepend?: () => void): Promise<boolean> => {
-    const cursor = historyCursor.value;
+    const initialCursor = historyCursor.value;
     const target = conversationNumber.value;
     const project = projectId.value;
-    if (!cursor || loadingEarlier.value || !project || target == null) return false;
+    if (!initialCursor || loadingEarlier.value || !project || target == null) return false;
 
     const generation = earlierLoadGeneration;
+    const skipRunId = skippedHistoryRunId;
     loadingEarlier.value = true;
     try {
-      const data = await listHistory(project, target, { cursor });
-      // 这一页在路上时可能已经切走了（打开归档、新建会话），那它属于上一段对话，不能接到眼前这
-      // 段的头上。代数与游标一并核对：`resetEarlierHistoryState` 会在切会话时递增代数并清空游标。
-      if (
-        earlierLoadGeneration !== generation
-        || projectId.value !== project
-        || conversationNumber.value !== target
-        || historyCursor.value !== cursor
-      ) {
-        return false;
+      let cursor: string | null = initialCursor;
+      const earlier: ChatMessage[] = [];
+      for (let hop = 0; hop < UI_EVENT_PAGE_LIMIT && cursor; hop++) {
+        const data = await listHistory(project, target, { cursor });
+        // 这一页在路上时可能已经切走了（打开归档、新建会话），那它属于上一段对话，不能接到眼前这
+        // 段的头上。代数与游标一并核对：`resetEarlierHistoryState` 会在切会话时递增代数并清空游标。
+        if (
+          earlierLoadGeneration !== generation
+          || projectId.value !== project
+          || conversationNumber.value !== target
+          || historyCursor.value !== initialCursor
+        ) {
+          return false;
+        }
+
+        const rawRecords = data.records || [];
+        const pageRecords = skipRunId
+          ? rawRecords.filter(record => !record.ui_event || record.ui_event.run_id !== skipRunId)
+          : rawRecords;
+        replayHistoryPage(createApplyContext(earlier), pageRecords);
+
+        const nextCursor = data.next_cursor;
+        const nextCursorChanged = nextCursor !== cursor;
+        cursor = nextCursor;
+        // 若这一页全部属于已由附着 SSE 完整回放的 run（例如兼容未按 exclude_run_id 切页的响应），
+        // 继续往前翻直到拿到更早内容或到达会话开头，避免出现「点了加载更多却什么也没多出来」。
+        if (earlier.length > 0 || !skipRunId || !cursor || !nextCursorChanged) {
+          break;
+        }
       }
 
-      const earlier: ChatMessage[] = [];
-      replayHistoryPage(createApplyContext(earlier), data.records || []);
       // 网络与回放完成后、真正改消息数组前的同一微任务里通知调用方记下当前视口锚点，
       // 避免请求耗时期间用户继续滚动导致锚点位置过期。
       onBeforePrepend?.();
       if (earlier.length) {
+        if (messages.value[0]?.id === 'welcome') {
+          messages.value.shift();
+        }
         messages.value.unshift(...earlier);
       }
-      historyCursor.value = data.next_cursor;
+      historyCursor.value = cursor;
       return earlier.length > 0;
     } catch (error) {
       // 在途期间已切走会话时，旧会话的失败不再抛出给当前视图。
@@ -582,11 +655,13 @@ export const useProjectStore = defineStore('project', () => {
     const targetProjectId = projectId.value;
     const targetNumber = conversationNumber.value;
     const generation = liveRunGeneration;
-    if (!targetProjectId || targetNumber == null) return;
+    // 实时/附着 SSE 进行期间 uiEventSeq 停在本轮之前，严禁按游标增量拉取以免重复渲染。
+    if (!targetProjectId || targetNumber == null || isLiveStreamActive()) return;
     let since = uiEventSeq.value;
 
     const stillThisConversation = () => (
       liveRunGeneration === generation
+      && !isLiveStreamActive()
       && projectId.value === targetProjectId
       && conversationNumber.value === targetNumber
       && (!stillCurrent || stillCurrent())
@@ -623,7 +698,7 @@ export const useProjectStore = defineStore('project', () => {
     }
   };
 
-  const syncConversationOnce = async () => {
+  const syncConversationOnce = async ({ pullEvents = true }: { pullEvents?: boolean } = {}) => {
     const targetProjectId = projectId.value;
     const targetNumber = conversationNumber.value;
     const generation = liveRunGeneration;
@@ -634,8 +709,11 @@ export const useProjectStore = defineStore('project', () => {
       || projectId.value !== targetProjectId
       || conversationNumber.value !== targetNumber
     ) return;
+    const liveStreaming = isLiveStreamActive();
     const prevSeq = uiEventSeq.value;
-    applyState(state);
+    // 实时/附着流进行期间不推进 uiEventSeq、也不按游标拉取增量事件，避免把本轮已落库事件重复渲染。
+    applyState(state, { syncEventSeq: !liveStreaming });
+    if (!pullEvents || liveStreaming) return;
     if (prevSeq === 0 && hasConversationContent(messages.value)) {
       uiEventSeq.value = state.ui_event_seq;
       return;
@@ -807,7 +885,7 @@ export const useProjectStore = defineStore('project', () => {
     { immediate = false, force = false }: { immediate?: boolean; force?: boolean } = {},
   ) => {
     stopCatchUp();
-    if (liveRunAbort) return;
+    if (isLiveStreamActive()) return;
     if (!projectId.value || conversationNumber.value == null) return;
     if (!force && !running.value && !replicationPending.value) return;
     if (!pageVisible.value) {
@@ -824,7 +902,7 @@ export const useProjectStore = defineStore('project', () => {
 
     const still = () => (
       generation === catchUpGeneration
-      && !liveRunAbort
+      && !isLiveStreamActive()
       && pageVisible.value
       && projectId.value === targetProjectId
       && conversationNumber.value === targetNumber
@@ -874,7 +952,7 @@ export const useProjectStore = defineStore('project', () => {
   const handlePageVisibility = (visible: boolean) => {
     if (!visible) {
       if (
-        !liveRunAbort
+        !isLiveStreamActive()
         && (
           catchUpActive
           || catchUpTimer != null
@@ -929,6 +1007,204 @@ export const useProjectStore = defineStore('project', () => {
     blocks: [{ type: 'text', text: '会话历史加载失败，这里显示的不是完整对话，刷新页面可重试。' }],
   });
 
+  interface ConsumeRunStreamOutcome {
+    /** RUN_FINISHED 一定完整。 */
+    sawRunFinished: boolean;
+    /** Runtime 自己发出的终态 RUN_ERROR；本服务在 Runtime 断流时补的同名事件仍按断流恢复。 */
+    sawTerminalRunError: boolean;
+  }
+
+  /**
+   * 消费一条 AG-UI SSE 流并将事件应用到当前会话，供新建一轮与附着进行中一轮共用。
+   *
+   * 终态标记直接写入调用方传入的 `outcome`：这样即便在收到 `RUN_FINISHED` 或终态 `RUN_ERROR` 后、
+   * 响应体正常结束前发生传输中断，外层收尾仍能保留已确认的终态，不会误走普通断流恢复或漏掉预览同步。
+   */
+  const consumeRunStreamEvents = async (
+    response: Response,
+    stillCurrent: () => boolean,
+    outcome: ConsumeRunStreamOutcome,
+    onFirstEvent?: () => void,
+  ): Promise<void> => {
+    let receivedFirstEvent = false;
+    const mutatingToolCalls = new Set<string>();
+    let workspaceMayHaveChanged = false;
+
+    for await (const event of readSseEvents(response)) {
+      // 读到的是上一轮的事件。列表已经换成别的项目或会话，不能再 syncApplyCtx 跟着写过去。
+      if (!stillCurrent()) break;
+      if (!receivedFirstEvent) {
+        receivedFirstEvent = true;
+        onFirstEvent?.();
+      }
+      if (event.type === 'RUN_STARTED') {
+        if (awaitingRunStart.value) awaitingRunStart.value = false;
+        if (typeof event.runId === 'string' && event.runId) {
+          runId.value = event.runId;
+          // 准备运行环境期间就按了停止。
+          flushPendingStop();
+        }
+      }
+      if (event.type === 'RUN_FINISHED') {
+        outcome.sawRunFinished = true;
+        runEndedWithError.value = false;
+        failedRunMayHaveChangedWorkspace.value = false;
+      }
+      if (event.type === 'TOOL_CALL_START' && toolMayMutateWorkspace(event.toolCallName)) {
+        mutatingToolCalls.add(String(event.toolCallId || ''));
+      }
+      if (
+        event.type === 'TOOL_CALL_RESULT'
+        && mutatingToolCalls.has(String(event.toolCallId || ''))
+      ) {
+        workspaceMayHaveChanged = true;
+      }
+      if (event.type === 'RUN_ERROR') {
+        const message = String(event.message || '');
+        const transportInterrupted = message.startsWith(RUNTIME_STREAM_ERROR_PREFIX);
+        const knownTerminalError = !transportInterrupted
+          && STATUS_CODE_RUN_ERROR_PATTERN.test(message);
+        if (knownTerminalError) {
+          outcome.sawTerminalRunError = true;
+          runEndedWithError.value = true;
+          failedRunMayHaveChangedWorkspace.value = workspaceMayHaveChanged;
+          settlingRunError.value = true;
+        }
+      }
+      syncApplyCtx();
+      applyResult(applyCtx, applyAgUiEvent(applyCtx, event, { ignoreUser: true }));
+    }
+  };
+
+  interface RunLiveStreamOptions {
+    mode: 'start' | 'attach';
+    controller: AbortController;
+    runGeneration: number;
+    runProjectId: string;
+    runNumber: number;
+    seqBeforeRun: number;
+    /** 附着模式直接传入已握手的 SSE Response；发起模式通过 `openStream` 打开。 */
+    response?: Response;
+    openStream?: (stillCurrent: () => boolean) => Promise<Response | null>;
+    /** 发起模式下预建的助手占位气泡，收尾时清理进度并按需补兜底文案。 */
+    liveAssistant?: ChatMessage;
+    onFirstEvent?: () => void;
+    /** 发起模式下打开流或非终态读流抛错时的额外处理；返回 `refused: true` 表示服务端明确拒绝。 */
+    onError?: (error: unknown) => Promise<{ refused: boolean }>;
+  }
+
+  /**
+   * 驱动一条实时 AG-UI SSE 流的完整生命周期（读取、提问兜底、断流恢复、终态同步与预览通知），
+   * 供 `POST /runs/` 与 `GET /runs/{run_id}/stream/` 共用，避免两条路径的收尾状态机漂移。
+   */
+  const runLiveStream = async ({
+    mode,
+    controller,
+    runGeneration,
+    runProjectId,
+    runNumber,
+    seqBeforeRun,
+    response: attachedResponse,
+    openStream,
+    liveAssistant,
+    onFirstEvent,
+    onError,
+  }: RunLiveStreamOptions): Promise<boolean> => {
+    // 代数在取消时立刻加一，比项目号、会话号变得更早：openConversation 还在等接口时，
+    // 消息列表仍是上一段，不能靠「当前会话号已经变了」来判断。
+    const stillCurrent = () => (
+      liveRunGeneration === runGeneration
+      && projectId.value === runProjectId
+      && conversationNumber.value === runNumber
+    );
+    const outcome: ConsumeRunStreamOutcome = {
+      sawRunFinished: false,
+      sawTerminalRunError: false,
+    };
+    // 服务端明确拒绝了这一轮（4xx/5xx 响应）：没有一轮在跑，眼前的报错就是结果，不用去对齐。
+    let refused = false;
+    let failed = false;
+
+    try {
+      const response = attachedResponse ?? (openStream ? await openStream(stillCurrent) : null);
+      if (!response || !stillCurrent()) return false;
+      await consumeRunStreamEvents(response, stillCurrent, outcome, onFirstEvent);
+      if (outcome.sawRunFinished && stillCurrent()) {
+        // 先按本轮事件流里挂起的提问兜底，紧接着 `syncConversationOnce` 会用服务端权威状态覆盖。
+        pendingQuestions.value = collectPendingAskUsers(currentTurnAssistant(messages.value));
+      }
+      return true;
+    } catch (error) {
+      // 切走时 abort 会落到这里。那条助手消息已经不在眼前的列表里，错误不能写到新对话上。
+      if (!stillCurrent()) return false;
+      // 已经收到本轮明确的终态事件后连接再异常关闭：保留终态，不把传输异常追加到已完成/已报错的气泡上。
+      if (outcome.sawRunFinished || outcome.sawTerminalRunError) {
+        if (outcome.sawRunFinished) {
+          pendingQuestions.value = collectPendingAskUsers(currentTurnAssistant(messages.value));
+        }
+        return outcome.sawRunFinished;
+      }
+      failed = true;
+      if (onError) {
+        ({ refused } = await onError(error));
+      }
+      return false;
+    } finally {
+      if (liveRunAbort === controller) {
+        liveRunAbort = null;
+        attachedRunId = null;
+      }
+      if (stillCurrent()) {
+        awaitingRunStart.value = false;
+        const currentAssistant = currentTurnAssistant(messages.value);
+        if (currentAssistant) currentAssistant.progress = '';
+        if (liveAssistant) {
+          liveAssistant.progress = '';
+          const stillInMessages = messages.value.some(item => item.id === liveAssistant.id);
+          const textBlock = liveAssistant.blocks.find(block => block.type === 'text');
+          // 已有可见内容（提问卡片、工具调用、思考或已停止）或消息已撤回时，不再补兜底文案。
+          if (stillInMessages && textBlock && !messageHasContent(liveAssistant)) {
+            textBlock.text = '本轮对话已结束。';
+          }
+        }
+        if (mode === 'attach') {
+          if (outcome.sawRunFinished || outcome.sawTerminalRunError) {
+            consecutiveAttachFailures = 0;
+          } else {
+            consecutiveAttachFailures += 1;
+          }
+        }
+        if (!outcome.sawRunFinished && !refused) {
+          try {
+            await settleAfterInterruptedRun(stillCurrent, seqBeforeRun, {
+              terminalRunError: outcome.sawTerminalRunError,
+            });
+          } catch {
+            // 只有按历史重画失败会到这里，bindConversation 已在对话区留了报错；它也已把状态改对。
+          }
+        } else {
+          status.value = 'idle';
+          if (
+            !failed
+            && projectId.value
+            && conversationNumber.value != null
+          ) {
+            try {
+              // 这一轮已经完整画出来了：游标直接拨到最新，并拉回服务端权威的 pending_questions。
+              await syncConversationOnce({ pullEvents: false });
+            } catch {
+              // 发送结果已展示，追赶失败不覆盖当前消息。
+            }
+          }
+        }
+      }
+      if (outcome.sawTerminalRunError && runEndedWithError.value) {
+        failedRunPreviewSyncSeq.value += 1;
+      }
+      settlingRunError.value = false;
+    }
+  };
+
   const bindConversation = async (state: RuntimeStateResponse) => {
     // 换一段要渲染的历史之前先停掉上一轮直播和补历史。两边都属于上一段会话。
     stopCatchUp();
@@ -941,11 +1217,108 @@ export const useProjectStore = defineStore('project', () => {
     resetEarlierHistoryState();
     messages.value = [];
     resetApplyCtx();
-    let historyLoaded = false;
+
+    const project = projectId.value;
+    const number = conversationNumber.value;
+    if (!project || number == null) return;
+
+    let historyData: ConversationHistoryResponse | null = null;
+    let attachedStream: {
+      response: Response;
+      controller: AbortController;
+      runGeneration: number;
+      activeRunId: string;
+    } | null = null;
+    let attachFallbackImmediate = false;
+
+    const releaseAttachedStream = () => {
+      if (!attachedStream) return;
+      attachedStream.controller.abort();
+      if (liveRunAbort === attachedStream.controller) {
+        liveRunAbort = null;
+        attachedRunId = null;
+      }
+      attachedStream = null;
+    };
+
     try {
       if (!stillBound()) return;
-      historyLoaded = await pullHistory(stillBound);
+
+      const activeRunId = state.running && state.run_id ? state.run_id : null;
+      if (
+        activeRunId
+        && pageVisible.value
+        && consecutiveAttachFailures < MAX_ATTACH_STREAM_FAILURES
+      ) {
+        const controller = new AbortController();
+        const runGeneration = liveRunGeneration;
+        liveRunAbort = controller;
+        attachedRunId = activeRunId;
+        try {
+          const response = await streamConversationRun(
+            project,
+            number,
+            activeRunId,
+            controller.signal,
+          );
+          if (!stillBound() || liveRunGeneration !== runGeneration) {
+            controller.abort();
+            if (liveRunAbort === controller) {
+              liveRunAbort = null;
+              attachedRunId = null;
+            }
+            return;
+          }
+          attachedStream = { response, controller, runGeneration, activeRunId };
+        } catch {
+          if (liveRunAbort === controller) {
+            liveRunAbort = null;
+            attachedRunId = null;
+          }
+          if (!stillBound() || liveRunGeneration !== runGeneration) return;
+          // 这一轮可能刚结束（409 RUN_NOT_RUNNING）或实时流暂不可达：回退到完整历史 + 立即追赶。
+          attachFallbackImmediate = true;
+        }
+      }
+
+      // 先完成附着握手再拉历史：附着成功时带 exclude_run_id，让后端在单次查询里直接排除本轮已落库事件、
+      // 把分页游标与 last_seq 水位对齐到本轮开始之前；附着失败则直接拉全量历史，两种路径都只查一次。
+      historyData = await listHistory(
+        project,
+        number,
+        attachedStream ? { exclude_run_id: attachedStream.activeRunId } : {},
+      );
+      if (
+        projectId.value !== project
+        || conversationNumber.value !== number
+        || !stillBound()
+        || (attachedStream && liveRunGeneration !== attachedStream.runGeneration)
+      ) {
+        releaseAttachedStream();
+        return;
+      }
+
+      if (attachedStream) {
+        const seqBeforeRun = applyHistoryPage(historyData, {
+          skipUiEventsForRunId: attachedStream.activeRunId,
+        });
+        status.value = 'thinking';
+        const { response, controller, runGeneration } = attachedStream;
+        void runLiveStream({
+          mode: 'attach',
+          controller,
+          runGeneration,
+          runProjectId: project,
+          runNumber: number,
+          seqBeforeRun,
+          response,
+        });
+        return;
+      }
+
+      applyHistoryPage(historyData);
     } catch (error) {
+      releaseAttachedStream();
       // 切走之后这段历史已经不属于眼前的项目，错误不能写到新对话上，也不再往外抛。
       if (!stillBound()) return;
       console.error('[project] 会话历史加载失败', error);
@@ -953,15 +1326,17 @@ export const useProjectStore = defineStore('project', () => {
       // 回放到一半断掉的话，byId / toolCalls 里攒着的是半条消息、半次工具调用。清掉，免得后面
       // 直播来的事件按 id 认回这些残骸，续写到一个根本没画完的块上。
       resetApplyCtx();
+      status.value = state.running ? 'thinking' : 'idle';
       // 继续往外抛：调用方那句 toast 才是「刚刚这一下失败了」的即时反馈，两者不重复。
       throw error;
-    } finally {
-      // 回放会带上历史里的中间态，这里用进来时问到的 running 盖回去。后面的轮询再按新的状态改。
-      // 这段绑定已经过期时不能写：会把后一个空闲项目的输入框留在「正在回复」。
-      if (stillBound()) status.value = state.running ? 'thinking' : 'idle';
     }
-    // 历史没拉回来，或这次绑定已经过期，都不要在眼前这段上接着补事件。
-    if (historyLoaded && stillBound()) scheduleCatchUp(true);
+
+    if (!stillBound()) return;
+    status.value = state.running ? 'thinking' : 'idle';
+    scheduleCatchUp(
+      true,
+      attachFallbackImmediate ? { immediate: true, force: true } : undefined,
+    );
   };
 
   /**
@@ -1125,6 +1500,7 @@ export const useProjectStore = defineStore('project', () => {
     if (!projectId.value) return;
     // 先停掉正在读的那一轮。bindConversation 里还会再停一次，这里要盖住等接口的这段时间。
     cancelLiveRun();
+    consecutiveAttachFailures = 0;
     enterToken += 1;
     const token = enterToken;
     const project = projectId.value;
@@ -1279,24 +1655,9 @@ export const useProjectStore = defineStore('project', () => {
     const runGeneration = liveRunGeneration;
     // 读 SSE 时游标不前进，所以它一直是「这一轮之前」的位置。
     const seqBeforeRun = uiEventSeq.value;
-    // RUN_FINISHED 一定完整；RUN_ERROR 还要区分 Runtime 的终态错误和本服务补出的断流错误。
-    let sawRunFinished = false;
-    // Runtime 自己发出的 RUN_ERROR 是终态；本服务在 Runtime 连接中断时补的同名事件仍需走断流恢复。
-    let sawTerminalRunError = false;
-    const mutatingToolCalls = new Set<string>();
-    let workspaceMayHaveChanged = false;
-    // 服务端明确拒绝了这一轮（4xx/5xx 响应）：没有一轮在跑，眼前的报错就是结果，不用去对齐。
-    let refused = false;
-    let failed = false;
+    consecutiveAttachFailures = 0;
     const controller = new AbortController();
     liveRunAbort = controller;
-    // 代数在取消时立刻加一，比项目号、会话号变得更早：openConversation 还在等接口时，
-    // 消息列表仍是上一段，不能靠「当前会话号已经变了」来判断。
-    const stillCurrent = () => (
-      liveRunGeneration === runGeneration
-      && projectId.value === runProjectId
-      && conversationNumber.value === runNumber
-    );
 
     syncApplyCtx();
     runEndedWithError.value = false;
@@ -1308,7 +1669,14 @@ export const useProjectStore = defineStore('project', () => {
     // 本轮开始输出或已经失败后就不再提示：迟到的状态查询不能把提示又盖回去。
     let preparingOver = false;
     const showPreparingRuntime = () => {
-      if (!preparingOver && stillCurrent()) liveAssistant.progress = PREPARING_RUNTIME_TEXT;
+      if (
+        !preparingOver
+        && liveRunGeneration === runGeneration
+        && projectId.value === runProjectId
+        && conversationNumber.value === runNumber
+      ) {
+        liveAssistant.progress = PREPARING_RUNTIME_TEXT;
+      }
     };
 
     // 已知没有可用运行环境：这一轮要先准备环境，可能要几十秒，先说清楚在等什么。
@@ -1324,127 +1692,48 @@ export const useProjectStore = defineStore('project', () => {
       .catch(() => undefined);
 
     try {
-      // 「拉起预览」还在拉这个会话的 Runtime 时先等它回来，失败也照常发。两边同时拉，跨 worker 时
-      // 后到的这一轮会被 AGENT_WORKSPACE_BUSY 拒掉。它回来时 Runtime 已经起来并恢复好，这一轮
-      // 本来也要做这些，几乎不多等。
-      const pendingPreview = previewStartInFlight;
-      if (pendingPreview?.projectId === runProjectId && pendingPreview.number === runNumber) {
-        await pendingPreview.done;
-        if (!stillCurrent()) return false;
-      }
-      const response = await startConversationRun(
+      return await runLiveStream({
+        mode: 'start',
+        controller,
+        runGeneration,
         runProjectId,
         runNumber,
-        payload,
-        controller.signal,
-      );
-      if (!stillCurrent()) return false;
-      for await (const event of readSseEvents(response)) {
-        // 读到的是上一轮的事件。列表已经换成别的项目或会话，不能再 syncApplyCtx 跟着写过去。
-        if (!stillCurrent()) break;
-        if (!preparingOver) {
+        seqBeforeRun,
+        liveAssistant,
+        openStream: async (stillCurrent) => {
+          // 「拉起预览」还在拉这个会话的 Runtime 时先等它回来，失败也照常发。两边同时拉，跨 worker 时
+          // 后到的这一轮会被 AGENT_WORKSPACE_BUSY 拒掉。它回来时 Runtime 已经起来并恢复好，这一轮
+          // 本来也要做这些，几乎不多等。
+          const pendingPreview = previewStartInFlight;
+          if (pendingPreview?.projectId === runProjectId && pendingPreview.number === runNumber) {
+            await pendingPreview.done;
+            if (!stillCurrent()) return null;
+          }
+          return startConversationRun(runProjectId, runNumber, payload, controller.signal);
+        },
+        onFirstEvent: () => {
           preparingOver = true;
           // 开始输出，运行环境已就绪。只清自己设的那句，事件带来的进度留给 applyResult。
           if (liveAssistant.progress === PREPARING_RUNTIME_TEXT) liveAssistant.progress = '';
-        }
-        if (event.type === 'RUN_STARTED' && awaitingRunStart.value) {
-          awaitingRunStart.value = false;
-          if (typeof event.runId === 'string' && event.runId) {
-            runId.value = event.runId;
-            // 准备运行环境期间就按了停止。
-            flushPendingStop();
-          }
-        }
-        if (event.type === 'RUN_FINISHED') {
-          sawRunFinished = true;
-          runEndedWithError.value = false;
-          failedRunMayHaveChangedWorkspace.value = false;
-        }
-        if (event.type === 'TOOL_CALL_START' && toolMayMutateWorkspace(event.toolCallName)) {
-          mutatingToolCalls.add(String(event.toolCallId || ''));
-        }
-        if (
-          event.type === 'TOOL_CALL_RESULT'
-          && mutatingToolCalls.has(String(event.toolCallId || ''))
-        ) {
-          workspaceMayHaveChanged = true;
-        }
-        if (event.type === 'RUN_ERROR') {
-          const message = String(event.message || '');
-          const transportInterrupted = message.startsWith(RUNTIME_STREAM_ERROR_PREFIX);
-          const knownTerminalError = !transportInterrupted
-            && STATUS_CODE_RUN_ERROR_PATTERN.test(message);
-          if (knownTerminalError) {
-            sawTerminalRunError = true;
-            runEndedWithError.value = true;
-            failedRunMayHaveChangedWorkspace.value = workspaceMayHaveChanged;
-            settlingRunError.value = true;
-          }
-        }
-        syncApplyCtx();
-        applyResult(applyCtx, applyAgUiEvent(applyCtx, event, { ignoreUser: true }));
-      }
-      if (sawRunFinished && stillCurrent()) {
-        // 先按本轮事件流里挂起的提问兜底，紧接着 `syncConversationOnce` 会用服务端权威状态覆盖。
-        pendingQuestions.value = collectPendingAskUsers(currentTurnAssistant(messages.value));
-      }
-      return true;
-    } catch (error) {
-      failed = true;
-      // 切走时 abort 会落到这里。那条助手消息已经不在眼前的列表里，错误不能写到新对话上。
-      if (!stillCurrent()) return false;
-      refused = error instanceof RequestError;
-      const handled = await onError(error, refused);
-      if (handled) return false;
-      const detail = error instanceof Error ? error.message : '发起对话失败';
-      liveAssistant.tone = 'error';
-      const textBlock = liveAssistant.blocks.find(block => block.type === 'text');
-      if (textBlock && !textBlock.text) {
-        textBlock.text = detail;
-      } else {
-        liveAssistant.blocks.push({ type: 'text', text: detail });
-      }
-      return false;
-    } finally {
-      preparingOver = true;
-      if (liveRunAbort === controller) liveRunAbort = null;
-      if (stillCurrent()) {
-        awaitingRunStart.value = false;
-        liveAssistant.progress = '';
-        const stillInMessages = messages.value.some(item => item.id === liveAssistant.id);
-        const textBlock = liveAssistant.blocks.find(block => block.type === 'text');
-        // 已有可见内容（提问卡片、工具调用、思考或已停止）或消息已撤回时，不再补兜底文案。
-        if (stillInMessages && textBlock && !messageHasContent(liveAssistant)) {
-          textBlock.text = '本轮对话已结束。';
-        }
-        if (!sawRunFinished && !refused) {
-          try {
-            await settleAfterInterruptedRun(stillCurrent, seqBeforeRun, {
-              terminalRunError: sawTerminalRunError,
-            });
-          } catch {
-            // 只有按历史重画失败会到这里，bindConversation 已在对话区留了报错；它也已把状态改对。
-          }
-        } else {
-          status.value = 'idle';
-          if (
-            !failed
-            && projectId.value
-            && conversationNumber.value != null
-          ) {
-            try {
-              // 这一轮已经完整画出来了：游标直接拨到最新，并拉回服务端权威的 pending_questions。
-              await syncConversationOnce();
-            } catch {
-              // 发送结果已展示，追赶失败不覆盖当前消息
+        },
+        onError: async (error) => {
+          const refused = error instanceof RequestError;
+          const handled = await onError(error, refused);
+          if (!handled) {
+            const detail = error instanceof Error ? error.message : '发起对话失败';
+            liveAssistant.tone = 'error';
+            const textBlock = liveAssistant.blocks.find(block => block.type === 'text');
+            if (textBlock && !textBlock.text) {
+              textBlock.text = detail;
+            } else {
+              liveAssistant.blocks.push({ type: 'text', text: detail });
             }
           }
-        }
-      }
-      if (sawTerminalRunError && runEndedWithError.value) {
-        failedRunPreviewSyncSeq.value += 1;
-      }
-      settlingRunError.value = false;
+          return { refused };
+        },
+      });
+    } finally {
+      preparingOver = true;
     }
   };
 

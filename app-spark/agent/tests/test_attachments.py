@@ -415,7 +415,9 @@ def make_meta_body(url: str, *, authenticated: bool) -> bytes:
 @pytest.mark.parametrize(
     ("download_url", "authenticated", "expected_url", "expected_auth"),
     [
-        pytest.param("attachments/{id}/content", True, "http://api.invalid/c/state/attachments/{id}/content", True),
+        pytest.param(
+            "state/attachments/{id}/content", True, "http://api.invalid/c/state/attachments/{id}/content", True
+        ),
         pytest.param("https://repo.example.com/x?sig=1", False, "https://repo.example.com/x?sig=1", False),
     ],
 )
@@ -433,9 +435,7 @@ async def test_the_fetcher_downloads_with_the_token_only_when_told_to(
         downloads.append((str(request.url), "authorization" in request.headers))
         return httpx2.Response(200, content=CSV_BYTES)
 
-    client = ControlPlaneClient(
-        base_url="http://api.invalid/c/state/", token="t", transport=httpx2.MockTransport(respond)
-    )
+    client = ControlPlaneClient(base_url="http://api.invalid/c/", token="t", transport=httpx2.MockTransport(respond))
     try:
         meta, data = await build_control_plane_fetcher(client)(csv_id)
     finally:
@@ -461,9 +461,7 @@ async def test_the_fetcher_retries_transient_failures_once(
 
         return httpx2.Response(status_code)
 
-    client = ControlPlaneClient(
-        base_url="http://api.invalid/c/state/", token="t", transport=httpx2.MockTransport(respond)
-    )
+    client = ControlPlaneClient(base_url="http://api.invalid/c/", token="t", transport=httpx2.MockTransport(respond))
     try:
         with pytest.raises(AttachmentFetchError) as caught:
             await build_control_plane_fetcher(client)(csv_id)
@@ -485,9 +483,7 @@ async def test_an_oversized_download_is_refused_without_a_retry(monkeypatch: pyt
         downloads.append(str(request.url))
         return httpx2.Response(200, content=CSV_BYTES)
 
-    client = ControlPlaneClient(
-        base_url="http://api.invalid/c/state/", token="t", transport=httpx2.MockTransport(respond)
-    )
+    client = ControlPlaneClient(base_url="http://api.invalid/c/", token="t", transport=httpx2.MockTransport(respond))
     try:
         with pytest.raises(AttachmentFetchError, match="exceeded 4 bytes") as caught:
             await build_control_plane_fetcher(client)(csv_id)

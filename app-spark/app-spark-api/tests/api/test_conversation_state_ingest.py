@@ -25,18 +25,21 @@ address must not be enough to write into it.
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from http import HTTPStatus
 from typing import Any
 
 import pytest
 from asgiref.sync import async_to_sync
 from django.test import Client
+from django.utils import timezone
 
 from app_spark_api.agent.conversations import internal_api, services, state
-from app_spark_api.agent.conversations.internal_api import state_ingest_path
+from app_spark_api.agent.conversations.internal_api import control_plane_path
 from app_spark_api.agent.conversations.models import Conversation
 from app_spark_api.agent.conversations.tokens import mint_state_token
 from app_spark_api.core.projects.models import Project
+from app_spark_api.publication.packaging import aget_version_summaries, aversion_exists
 
 pytestmark = pytest.mark.django_db
 
@@ -85,7 +88,7 @@ class RuntimeCaller:
 
     def __init__(self, conversation: Conversation, token: str | None = None) -> None:
         self.conversation = conversation
-        self.root = state_ingest_path(conversation.id)
+        self.root = control_plane_path(conversation.id)
         self.client = Client()
         if token is None:
             token = mint_state_token(conversation.id, epoch=conversation.state_epoch)
@@ -93,15 +96,18 @@ class RuntimeCaller:
 
     def post(self, channel: str, records: list[dict[str, Any]]) -> Any:
         return self.client.post(
-            f"{self.root}{channel}",
+            f"{self.root}state/{channel}",
             data=json.dumps({"records": records}),
             content_type="application/json",
             headers=self._headers(),
         )
 
     def put_context(self, document: Any) -> Any:
+        return self.put("context", document)
+
+    def put(self, channel: str, document: Any) -> Any:
         return self.client.put(
-            f"{self.root}context",
+            f"{self.root}state/{channel}",
             data=json.dumps(document),
             content_type="application/json",
             headers=self._headers(),
@@ -140,6 +146,54 @@ def provider(monkeypatch) -> RecordingProvider:
 
 
 # --- Pushing -------------------------------------------------------------------------------
+
+
+def test_summary_follows_the_commit_even_when_results_arrive_out_of_order(runtime, project):
+    # 两个版本的摘要按 commit 各自保存。后一轮先完成、重复上报，都不能把说明写到另一个版本上。
+    first: dict[str, Any] = {"commit": "a" * 40, "tag": "v1", "run_id": "a", "context_version": 1, "completed": True}
+    second: dict[str, Any] = {**first, "commit": "b" * 40, "tag": "v2", "run_id": "b", "context_version": 2}
+    versions = {"v1", "v2"}
+    get_summaries = async_to_sync(aget_version_summaries)
+
+    # 两轮均未返回时就能发布，等待中的版本不会被过滤。
+    for version in (first, second):
+        assert runtime.put("checkpoint", {**version, "summary_status": "generating"}).status_code == HTTPStatus.OK
+        assert async_to_sync(aversion_exists)(project, version["tag"])
+
+    assert {item.status for item in get_summaries(project, versions).values()} == {"generating"}
+
+    # 后一轮先返回。随后重报检查点，模拟登记回执丢失后的重试，不能把已完成的摘要重置成生成中。
+    for version, summary in [(second, "新增预览"), (first, "加宽按钮"), (second, "重复结果")]:
+        payload = {"commit": version["commit"], "summary": summary}
+        assert runtime.put("checkpoint/summary", payload).status_code == HTTPStatus.OK
+        assert runtime.put("checkpoint", {**version, "summary_status": "generating"}).status_code == HTTPStatus.OK
+
+    results = get_summaries(project, versions)
+    assert {tag: (item.status, item.summary) for tag, item in results.items()} == {
+        "v1": ("ready", "加宽按钮"),
+        "v2": ("ready", "新增预览"),
+    }
+
+
+def test_missing_failed_and_abandoned_summaries_do_not_prevent_publication(runtime, project):
+    # 三种没有摘要的版本都要能发布：旧 Runtime 不上报生成标记，生成失败会回写 null，
+    # 沙箱被回收则一直等不到结果。展示上都应落到 unavailable，不能因此挡住发布。
+    base = {"run_id": "a", "context_version": 1, "completed": True}
+    for tag, commit in [("old", "a" * 40), ("failed", "b" * 40), ("abandoned", "c" * 40)]:
+        payload = {**base, "tag": tag, "commit": commit}
+        # 旧版本不带 summary_status，登记后直接视为没有摘要，不会进入生成中。
+        if tag != "old":
+            payload["summary_status"] = "generating"
+
+        assert runtime.put("checkpoint", payload).status_code == HTTPStatus.OK
+
+    # null 表示这次没有生成可用说明，状态应记为 unavailable。
+    assert runtime.put("checkpoint/summary", {"commit": "b" * 40, "summary": None}).status_code == HTTPStatus.OK
+    # 登记超过两分钟仍未回写时，不再显示生成中，避免前端一直轮询。
+    runtime.conversation.checkpoints.filter(tag="abandoned").update(created_at=timezone.now() - timedelta(minutes=3))
+    results = async_to_sync(aget_version_summaries)(project, {"old", "failed", "abandoned"})
+    assert {item.status for item in results.values()} == {"unavailable"}
+    assert all(async_to_sync(aversion_exists)(project, tag) for tag in results)
 
 
 def test_a_pushed_batch_is_acknowledged_with_the_new_cursor(runtime: RuntimeCaller) -> None:
@@ -347,7 +401,7 @@ def test_a_replacement_runtime_is_authorized_after_a_revocation(conversation) ->
 def test_a_logged_in_user_has_no_reason_to_reach_this_and_cannot(api_client, conversation) -> None:
     """Session auth is not enough: these endpoints only ever answer to a Runtime's token."""
     response = api_client.post(
-        f"{state_ingest_path(conversation.id)}messages",
+        f"{control_plane_path(conversation.id)}state/messages",
         data=json.dumps({"records": messages(1)}),
         content_type="application/json",
     )

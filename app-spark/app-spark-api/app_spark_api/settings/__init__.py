@@ -538,9 +538,9 @@ AGENT_ATTACHMENT_STORAGE = settings.get(
 ## 小于 1 会被抬回 1：最新那一版是冷启动唯一能依赖的东西，任何配置都不该把它清掉。
 AGENT_CONTEXT_VERSIONS_KEPT = settings.get("AGENT_CONTEXT_VERSIONS_KEPT", 5)
 
-## 一个会话保留多少个最近的检查点。冷启动只用最新的那一个（见 lifecycle.utils._restore_files），
-## 多留的几行只用于排查；行本身很小，不钉住任何上下文版本。
-AGENT_CHECKPOINTS_KEPT = settings.get("AGENT_CHECKPOINTS_KEPT", 3)
+## 一个会话保留多少个最近的检查点。冷启动只用最新的一个，其余完整结束的检查点可以发布。
+## 小于 1 会被抬回 1，避免把冷启动用的最新检查点清掉。
+AGENT_CHECKPOINTS_KEPT = settings.get("AGENT_CHECKPOINTS_KEPT", 10)
 
 ## 请求体读入内存的上限（字节）。必须调高：Runtime 回写状态走的是普通 JSON 请求体，而一份
 ## context 的压缩预算是 480,000 token（见 agent 侧 COMPACTION_TARGET_TOKENS），序列化之后远超

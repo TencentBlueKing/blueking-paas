@@ -202,7 +202,12 @@ async def test_every_publish_binds_enabled_addons_again(project, bkpaas):
 
     await use_mysql(project)
     await publish(project, bkpaas, "v2")
-    await publish(project, bkpaas, "v2")
+
+    # 切回曾经发布过的旧版，同样需要补绑服务，不能重复发布当前线上版本。
+    await publish(project, bkpaas, "v1")
+    state = await services.get_publication_state(project)
+    assert state.online is not None
+    assert state.online.version_id == "v1"
 
     assert (
         bkpaas.called("bind_service") == [{"code": "test-project", "module": "default", "service_name": "mysql"}] * 2

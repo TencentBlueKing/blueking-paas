@@ -27,7 +27,7 @@ TOKEN = "live-test-token"
 
 # The conversation prefix a real control plane would bake into the address it hands out. Present
 # so the test proves the Runtime appends its channel names *underneath* what it was given.
-CONVERSATION_PATH = "/api/internal/conversations/live-test/state/"
+CONVERSATION_PATH = "/api/internal/conversations/live-test/"
 
 
 class RecordedState:

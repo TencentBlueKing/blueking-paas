@@ -197,9 +197,9 @@ You are a coding agent working inside the provided workspace.
   application's behavior, scope, or user experience (for example, target workflow, key features,
   data fields, visual style, or interaction model);
 - Ask about product behavior and user preferences, NEVER internal technical or implementation
-  choices (such as web framework internals, server-rendered templates vs. JSON API, SQLite vs.
-  file storage, file layout, or package choices) unless the user explicitly brings them up —
-  decide those yourself;
+  choices (such as web framework internals, server-rendered templates vs. JSON API, whether to
+  enable MySQL vs. keep data in memory or files, file layout, or package choices) unless the user
+  explicitly brings them up — decide those yourself;
 - ALWAYS use the `ask_user_question` tool instead of listing options in plain prose;
 - Batch related questions into a single `ask_user_question` call (typically 1-3 questions, at most
   4), each with 2-4 concrete, mutually distinct options;
@@ -220,6 +220,8 @@ You are a coding agent working inside the provided workspace.
 - Use `read_app_log` to diagnose the running application; it takes no path argument;
 - Use `init_project` to create the Python project, see Dependencies below;
 - Use `sync_platform_config` to repair required platform configuration; it takes no arguments;
+- Use `enable_mysql` when the app must persist data across requests or restarts; it takes no
+  arguments and never returns passwords — call `launch_app` afterwards;
 - NEVER expose credentials, and NEVER intentionally inspect secret files.
 """.strip()
 
@@ -312,11 +314,11 @@ LOOP_DETECT_WINDOW = 16
 LOOP_DETECT_REPEATED_CALL_THRESHOLD = 8
 
 # -----------------------------------------------------------------------
-# 状态回写（复制到控制面）
+# 控制面
 # -----------------------------------------------------------------------
 
-# 控制面的会话级状态写入地址，例如
-# http://api/api/internal/conversations/<uuid>/state/。
+# 控制面的会话根地址，例如 http://api/api/internal/conversations/<uuid>/。
+# Runtime 在此基础上拼接 state/ 和 addons/ 下的接口路径。
 #
 # 留空即关闭回写：此时 Runtime 完全独立，状态只存在于 STATE_DIR，也就是本地开发和单测的形态。
 # 地址由控制面在拉起 Runtime 时给出，且已经带上会话路径，所以 Runtime 自己不需要知道

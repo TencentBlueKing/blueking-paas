@@ -62,6 +62,7 @@ from app_spark_api.publication.exceptions import (
     PublicationProjectGoneError,
     PublicationSubmitError,
     PublicationTaskInProgressError,
+    PublicationVersionAlreadyOnlineError,
     PublicationVersionNotFoundError,
 )
 from app_spark_api.publication.models import BkPaaSAppBinding, PublicationTask
@@ -117,6 +118,7 @@ class PublicationState:
     :param default_app_name: 首次发布时弹窗里预填的应用名称；已绑定应用后为 None。
     :param console_links: 开发者中心页面链接，未绑定应用或没配置站点地址时为 None。
     :param latest_version_id: 不指定版本时会发布的最新版本，项目还没有版本时为 None。
+    :param version_summaries: 发布面板涉及的版本按标签索引的变更说明。
     """
 
     online: OnlineVersion | None
@@ -127,6 +129,7 @@ class PublicationState:
     default_app_name: str | None
     console_links: ConsoleLinks | None
     latest_version_id: str | None
+    version_summaries: dict[str, packaging.VersionSummary]
 
 
 async def start_publish(
@@ -144,16 +147,18 @@ async def start_publish(
     :param app_name: 首次发布时创建的应用名称，默认见 resolve_default_app_name；已绑定应用时忽略。
     :param client_factory: 构造开发者中心客户端，默认按配置构造。
     :raises PublicationNoVersionError: 没指定版本，项目也还没有任何版本。
-    :raises PublicationVersionNotFoundError: 版本不属于该项目。
+    :raises PublicationVersionNotFoundError: 版本不在该项目的可选范围内。
+    :raises PublicationVersionAlreadyOnlineError: 目标版本已在线上。
     :raises PublicationAppNameInvalidError: 首次发布时应用名称按开发者中心的规则过滤后为空。
     :raises PublicationAppNameConflictError: 首次发布时应用名称已被开发者中心的其他应用使用。
     :raises PublicationTaskInProgressError: 项目已有发布任务在进行。
     :raises PublicationProjectGoneError: 项目刚被删除。
     :raises PublicationSubmitError: 开发者中心提前拒绝了应用 ID 或名称（不建任务），或创建应用、绑定增强服务失败（任务已记为失败）。
     """
-    # 发布暂不支持选版本，前端不传版本时发最新的；任务里记下实际发的版本，线上版本和失败记录据此展示。
+    # 只有未指定版本时才选最新版本，不能把失效的历史选择替换成另一版代码。
     if version_id is None:
         version_id = await packaging.alatest_version(project)
+
         if version_id is None:
             raise PublicationNoVersionError(f"Project {project.pk} has no version to publish")
 
@@ -201,12 +206,18 @@ def _lock_for_new_task(project: Project) -> None:
 def _create_publish_task(project: Project, version_id: str, operator: str) -> PublicationTask:
     with transaction.atomic():
         _lock_for_new_task(project)
+
+        # 在项目锁内判断当前线上版本，避免并发请求重复建任务。下架或切换版本后允许再发。
+        online = _find_online_task(project)
+        if online is not None and online.version_id == version_id:
+            raise PublicationVersionAlreadyOnlineError(f"Project {project.pk} already serves {version_id!r}")
+
         return PublicationTask.objects.create(
             project=project,
             kind=PublicationTaskKind.PUBLISH,
             version_id=version_id,
             # 发起时就定下来：失败记录要据此说「更新版本失败」还是「发布失败」。下架之后再发布算首次发布。
-            is_update=_find_online_task(project) is not None,
+            is_update=online is not None,
             operator=operator,
             stage=PublicationStage.BINDING,
             tenant_id=project.tenant_id,
@@ -475,19 +486,30 @@ async def get_publication_state(project: Project) -> PublicationState:
     if active is None and latest is not None and not latest.result_seen:
         unseen_result = UnseenResult(kind=latest.kind, status=latest.status)
 
+    online = await get_online_version(project)
+    latest_version_id = await packaging.alatest_version(project)
+
+    # 同一版本可能同时是最新、线上和任务版本，按标签去重后一次读取。
+    version_ids = {item.version_id for item in (online, active, last_failure) if item is not None}
+    if latest_version_id:
+        version_ids.add(latest_version_id)
+
     return PublicationState(
-        online=await _get_online_version(project),
+        online=online,
         task=active,
         last_failure=last_failure,
         unseen_result=unseen_result,
         app_code=None if binding is None else binding.app_code,
         default_app_name=resolve_default_app_name(project) if binding is None else None,
         console_links=links,
-        latest_version_id=await packaging.alatest_version(project),
+        latest_version_id=latest_version_id,
+        version_summaries=await packaging.aget_version_summaries(project, version_ids),
     )
 
 
-async def _get_online_version(project: Project) -> OnlineVersion | None:
+async def get_online_version(project: Project) -> OnlineVersion | None:
+    """返回当前线上版本，未发布或已下架时返回 None。"""
+
     latest = await sync_to_async(_find_online_task)(project)
     if latest is None:
         return None

@@ -29,8 +29,10 @@ Agent 在 workspace 里写的应用，怎么组织、怎么管依赖、怎么在
 - **模板与提示词是一对**：提示词按当前工作区识别出的技术栈动态拼装（新项目默认 Django，存量项目自动切回 FastAPI）。
   提示词里写着新项目的起始包清单，模型以为有什么，模板里就得有什么。改模板依赖的步骤见 `AGENTS.md`。
 - **加依赖**：模型在 Shell 里 `uv add` / `uv remove`，用户提出就允许，不设白名单；不用 pip、不写 `requirements.txt`。
-- **launch 前对齐与迁移**：每次 launch（含自动重拉）先 `uv sync` 一次，Django 项目随后自动执行
-  `python manage.py migrate --noinput`（`db.sqlite3` 不进 Git，冷恢复后的沙箱靠这一步建表）。
+- **默认无数据库**：Django 模板用签名 Cookie 保存会话，预览使用内存用户。需要持久化业务数据时调用 `enable_mysql`，
+  将 `mysql` 写入 `pyproject.toml` 的 `[tool.app-spark].addons`。此后预览和部署都使用 Django ORM 用户，支持用户外键。
+- **launch 前对齐与迁移**：每次 launch（含自动重拉）先 `uv sync` 一次，只有标记了 MySQL 的 Django 项目才会
+  从控制面获取预览库连接信息、注入 Shell 和应用进程，并执行 `python manage.py migrate --noinput`。
   `uv sync` 不加 `--frozen`：模型手改了 `pyproject.toml` 却没重新锁时，就地重锁比报错更直接，`uv.lock` 因此可能在 launch
   时被改写，随这一轮一起保存。
 - **Agent 与项目的环境隔离**：Shell 和用户应用的 `PATH` 都去掉 Agent 自己的 venv。否则裸 `python -c "import fastapi"`

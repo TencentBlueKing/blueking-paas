@@ -1,9 +1,8 @@
 """Speaking the control plane's conversation-scoped HTTP contract.
 
 The Runtime knows nothing about conversations, projects, or tenants on the other side. It is
-handed one already conversation-scoped base URL and one token, and it calls paths underneath
-that URL. Everything the control plane needs to route a request is therefore already in the
-address it chose to hand out, which is what keeps this module free of any notion of identity.
+handed a conversation-scoped base URL and a token. The URL already contains everything
+the control plane needs to route requests for that conversation.
 """
 
 from __future__ import annotations
@@ -27,15 +26,14 @@ DEFAULT_TIMEOUT_SECONDS = 30.0
 # table rather than derived from the enum value, because the wire spelling is the control
 # plane's REST convention (`ui-events`) and the channel name is ours (`ui_event`).
 _CHANNEL_PATHS = {
-    Channel.MESSAGE: "messages",
-    Channel.UI_EVENT: "ui-events",
+    Channel.MESSAGE: "state/messages",
+    Channel.UI_EVENT: "state/ui-events",
 }
 
-CONTEXT_PATH = "context"
-CHECKPOINT_PATH = "checkpoint"
-# Read rather than written, but hung off the same conversation-scoped root: the Runtime holds one
-# address and one token, and the control plane checks the token against that conversation here too.
-ATTACHMENTS_PATH = "attachments"
+CONTEXT_PATH = "state/context"
+CHECKPOINT_PATH = "state/checkpoint"
+ATTACHMENTS_PATH = "state/attachments"
+ADDONS_PATH = "addons"
 
 
 @dataclass(frozen=True)
@@ -93,12 +91,12 @@ class ControlPlaneClient:
     Example::
 
         client = ControlPlaneClient(
-            base_url="http://api/api/internal/conversations/<uuid>/state/",
+            base_url="http://api/api/internal/conversations/<uuid>/",
             token="...",
         )
         acknowledged = await client.append(Channel.MESSAGE, records)
 
-    :param base_url: Conversation-scoped root the endpoints hang off (typically the state URL).
+    :param base_url: Conversation-scoped root shared by state and add-on endpoints.
     :param token: Bearer token minted by the control plane when it started this Runtime.
     :param timeout_seconds: Timeout for a single call.
     :param transport: What to send requests over, defaulting to httpx2's own. This is httpx2's
@@ -170,6 +168,11 @@ class ControlPlaneClient:
         """
         await self._send("PUT", CHECKPOINT_PATH, checkpoint)
 
+    async def put_checkpoint_summary(self, commit: str, summary: str | None) -> None:
+        """单独回写指定提交的摘要，None 表示本次没有生成可用的说明。"""
+
+        await self._send("PUT", f"{CHECKPOINT_PATH}/summary", {"commit": commit, "summary": summary})
+
     async def get_attachment(self, attachment_id: str) -> AttachmentMeta:
         """Return what one of the conversation's attachments is and where it comes from.
 
@@ -226,13 +229,28 @@ class ControlPlaneClient:
 
         return bytes(body)
 
+    async def ensure_addon(self, kind: str) -> dict[str, str]:
+        """Open (or reclaim) a preview add-on and return its connection environment variables.
+
+        :param kind: Add-on kind registered on the control plane (for example mysql).
+        :return: Environment variables to inject into the app process and model Shell. Includes
+            secrets; callers must not return them to the model or write them to disk.
+        :raises ControlPlaneError: If the request fails or the response lacks a non-empty env object.
+        """
+        path = f"{ADDONS_PATH}/{kind}/"
+        payload = await self._send("POST", path, {})
+        env = payload.get("env")
+        if not isinstance(env, dict) or not env:
+            raise ControlPlaneError(f"unreadable addon response from {path}: env must be a non-empty object")
+        return {str(key): str(value) for key, value in cast(dict[Any, Any], env).items()}
+
     async def aclose(self) -> None:
         """Release the underlying connection pools."""
         await self._client.aclose()
         await self._anonymous_client.aclose()
 
     async def _send(self, method: str, path: str, body: dict[str, Any]) -> dict[str, Any]:
-        """Perform one ingest call and return its decoded body."""
+        """Perform one control-plane call and return its decoded body."""
         try:
             response = await self._client.request(method, path, json=body)
         except httpx2.HTTPError as exc:

@@ -32,6 +32,7 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
 from typing import Any
 
 from django.db import models
@@ -168,8 +169,37 @@ class ConversationContextVersion(TimestampedModel):
         return make_blob_store(self.backend, self.config)
 
 
+class SummaryStatus(StrEnum):
+    """当前版本的代码变更内容摘要所处的状态。"""
+
+    # 摘要还在生成。
+    GENERATING = "generating"
+    # 已经有可以展示的说明。
+    READY = "ready"
+    # 没有说明。生成失败、旧版本，以及超时仍未回写，都用这个状态。
+    UNAVAILABLE = "unavailable"
+
+
+# 发布列表按项目截取最近检查点，条数不跟单个会话的 AGENT_CHECKPOINTS_KEPT 走。
+PROJECT_CHECKPOINT_LIMIT = 10
+
+
 class ConversationCheckpointQuerySet(models.QuerySet["ConversationCheckpoint"]):
     """检查点的查询集。"""
+
+    async def alist_publishable(self, project_id: str) -> list[ConversationCheckpoint]:
+        """返回项目最近可发布的检查点，最新的在前。"""
+
+        # 登记时间相同时按主键定序，避免列表和默认发布选到不同版本。
+        recent = (
+            self.filter(conversation__project_id=project_id)
+            .select_related("conversation")
+            .only("tag", "created_at", "completed", "summary", "summary_status", "conversation__number")
+            .order_by("-created_at", "-pk")[:PROJECT_CHECKPOINT_LIMIT]
+        )
+
+        # 中断的检查点也占名额，必须在数据库截取之后再排除，不能用更早的版本补位。
+        return [checkpoint async for checkpoint in recent if checkpoint.completed]
 
     def newest_first(self, conversation_id: Any) -> ConversationCheckpointQuerySet:
         """一个会话的检查点，最后登记的排在最前。
@@ -195,8 +225,8 @@ class ConversationCheckpoint(TimestampedModel):
     ``state_epoch`` 一并记下，是为了后续阶段校验写入者租约。这里复用既有的代次概念，不另起一个
     并行的计数器。
 
-    冷启动只用最新的那一个，所以只留最近若干个，见 :mod:`app_spark_api.agent.conversations.
-    checkpoints` 的回收逻辑。
+    冷启动只用最新的一个。每个会话默认再多留最近 9 个，供发布选择；更早的会被回收。
+    只有 completed 为真的检查点可以发布。
     """
 
     conversation = models.ForeignKey(
@@ -211,6 +241,11 @@ class ConversationCheckpoint(TimestampedModel):
     tag = models.CharField(verbose_name="钉住该提交的远端 tag", max_length=255)
     context_version = models.PositiveIntegerField(verbose_name="配套的上下文版本")
     completed = models.BooleanField(verbose_name="该 run 是否完整结束", default=True)
+    summary = models.CharField(verbose_name="版本变更说明", max_length=120, default="", blank=True)
+    # 取值见 SummaryStatus。不用 choices，避免状态增减时改 migration。
+    summary_status = models.CharField(
+        verbose_name="版本变更说明状态", max_length=16, default=SummaryStatus.UNAVAILABLE
+    )
     # 提交到达远端那一刻，两条频道各自存到了哪。记的是**当时的位置**，供排查「这个检查点落后
     # 了多少」用；冷恢复给新 Runtime 的游标不取自这里，取的是恢复那一刻的真实位置——频道只增不
     # 删，从一个旧位置续写只会撞上已经存在的序号。理由见 lifecycle.utils.resume_if_cold。

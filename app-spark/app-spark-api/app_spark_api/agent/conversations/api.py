@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, BinaryIO, cast
 # a type used in a path parameter cannot live in the TYPE_CHECKING block below.
 from uuid import UUID  # noqa: TC003
 
-from django.http import HttpResponse, StreamingHttpResponse
+from django.http import HttpResponse
 from django.utils.http import content_disposition_header
 from ninja import File, Path, Query, Router, Status, UploadedFile
 from ninja.pagination import paginate
@@ -51,6 +51,7 @@ from app_spark_api.entities import ERROR_RESPONSES
 from app_spark_api.infras.accounts.auth import get_authenticated_user, login_required
 from app_spark_api.infras.accounts.credentials import get_user_credential
 from app_spark_api.utils.api_errors.error_codes import error_codes
+from app_spark_api.utils.http import ClosingStreamingHttpResponse
 
 if TYPE_CHECKING:
     from django.http import HttpRequest
@@ -58,6 +59,7 @@ if TYPE_CHECKING:
     from app_spark_api.agent.conversations.services import ConversationState
 
 logger = logging.getLogger(__name__)
+
 
 router = Router(tags=["conversations"], auth=login_required)
 
@@ -173,7 +175,7 @@ async def start_run(
         ask_user_responses=[item.to_runtime_input() for item in payload.ask_user_responses],
     )
 
-    return StreamingHttpResponse(
+    return ClosingStreamingHttpResponse(
         services.stream_run(run, conversation.id),
         content_type="text/event-stream",
         headers=SSE_RESPONSE_HEADERS,
@@ -261,6 +263,36 @@ async def get_attachment_content(
     )
 
 
+@router.get(
+    "{number}/runs/{run_id}/stream/",
+    response={**ERROR_RESPONSES, HTTPStatus.OK: None},
+    url_name="conversations-stream-run",
+    summary="附着并实时读取正在进行的一轮对话的 AG-UI 事件流",
+)
+async def stream_run(
+    request: HttpRequest,
+    number: int,
+    run_id: str,
+    project_id: str = PROJECT_ID,
+):
+    """附着到正在跑的那一轮对话，从本轮第一条事件起实时转发 AG-UI SSE 事件流。
+
+    - 用于刷新页面、重新打开会话或并发标签页接入实时输出；不会为了读流而拉起新的 Runtime；
+    - 与 `POST .../runs/` 同样只是在「看」这一轮：客户端断开不会打断本轮执行；
+    - `run_id` 来自会话状态接口的 `run_id`；
+    - 这一轮不属于本会话返回 404（`RUN_NOT_FOUND`），已经结束或 Runtime 已不在返回 409（`RUN_NOT_RUNNING`），
+      客户端应据此回退到 `history` / `ui-events` 读库。
+    """
+    # 所有 ORM 操作都在返回 StreamingHttpResponse 之前完成，避免把数据库连接钉在长连接上。
+    conversation = await _get_conversation(request, project_id, number)
+    run = await services.attach_run(conversation, run_id)
+    return ClosingStreamingHttpResponse(
+        services.stream_run(run, conversation.id),
+        content_type="text/event-stream",
+        headers=SSE_RESPONSE_HEADERS,
+    )
+
+
 @router.post(
     "{number}/runs/{run_id}/stop/",
     response={**ERROR_RESPONSES, HTTPStatus.ACCEPTED: RunStopResponse},
@@ -345,12 +377,19 @@ async def list_history(
     request: HttpRequest,
     number: int,
     project_id: str = PROJECT_ID,
+    *,
     cursor: str | None = Query(None, description="上一页返回的 next_cursor；不传则读最新一页"),
     runs: int = Query(
         history.DEFAULT_PAGE_RUNS,
         ge=1,
         le=history.MAX_PAGE_RUNS,
         description="本页覆盖几轮对话；单页事件过多时实际轮数会少于这个值",
+    ),
+    exclude_run_id: str | None = Query(
+        None,
+        min_length=1,
+        max_length=64,
+        description="排除指定 run（通常为正在附着的实时流）的 ui_event 并从其首条事件之前切页，保留该轮用户输入",
     ),
 ) -> ConversationHistoryResponse:
     """读取一页展示历史，不启动 Runtime，也适用于已结束的会话。
@@ -364,6 +403,8 @@ async def list_history(
     :param project_id: 所属项目 ID。
     :param cursor: 上一页的 ``next_cursor``；不传表示从最新一页开始。
     :param runs: 本页想覆盖的轮数。
+    :param exclude_run_id: 附着到进行中实时流时排除该轮已落库的 ``ui_event``，使分页游标与 ``last_seq`` 水位
+        停在该轮开始之前。
     :return: 合并后的一页历史；事件尚未回写时，后续重新读取即可补齐。
     :raises InvalidHistoryCursorError: 游标错误。
     """
@@ -372,6 +413,7 @@ async def list_history(
         conversation,
         before_seq=history.decode_cursor(cursor) if cursor else None,
         runs=runs,
+        exclude_run_id=exclude_run_id,
     )
     return ConversationHistoryResponse(
         records=page.records,

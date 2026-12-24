@@ -321,6 +321,29 @@ async def run(
         raise
 
 
+@router.get("/runs/{run_id}/stream", dependencies=[Depends(require_bearer)])
+async def stream_run(run_id: str, runtime: RuntimeDep) -> StreamingResponse:
+    """Attach to the AG-UI event stream of the turn currently in progress.
+
+    Replays every chunk emitted by ``run_id`` from the beginning and follows new ones until the
+    turn closes. A client that hangs up stops receiving events and nothing else -- the turn keeps
+    running unaffected, the same as on ``POST /runs``.
+
+    :param run_id: The turn to follow. Naming it keeps a late subscriber from attaching to the
+        turn after it.
+    :return: The open AG-UI event stream, or ``404`` when ``run_id`` is not the turn in progress
+        (including one that has already ended).
+    """
+    active = runtime.runs.get(run_id)
+    if active is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such run in progress.")
+    return StreamingResponse(
+        active.events.subscribe(),
+        media_type=active.content_type,
+        headers={**active.response_headers, **SSE_RESPONSE_HEADERS},
+    )
+
+
 @router.post("/runs/{run_id}/stop", dependencies=[Depends(require_bearer)])
 async def stop_run(run_id: str, runtime: RuntimeDep) -> JSONResponse:
     """Ask the turn in progress to stop, and return without waiting for it to.
@@ -535,11 +558,13 @@ async def _start_run(
         finish=finish,
         release=release,
         record_error=end_with_error,
+        content_type=encoder.content_type,
+        response_headers=encoder.response_headers,
     )
     return StreamingResponse(
         run.events.subscribe(),
-        media_type=encoder.content_type,
-        headers={**(encoder.response_headers or {}), **SSE_RESPONSE_HEADERS},
+        media_type=run.content_type,
+        headers={**run.response_headers, **SSE_RESPONSE_HEADERS},
     )
 
 

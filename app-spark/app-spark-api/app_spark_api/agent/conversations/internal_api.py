@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 from http import HTTPStatus
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 # django-ninja resolves an operation's annotations at runtime to build its request parsers, so
 # a type used in a path parameter cannot live in the TYPE_CHECKING block below.
@@ -61,15 +61,13 @@ CONVERSATION_ID = Path(..., description="会话 ID，必须与 token 指向的�
 
 BEARER_PREFIX = "Bearer "
 
-# The channel names the Runtime appends to the conversation-scoped root below. Named here
-# because `state_ingest_path` derives that root by taking one of them back off again.
-MESSAGES_SEGMENT = "messages"
-UI_EVENTS_SEGMENT = "ui-events"
-CONTEXT_SEGMENT = "context"
-CHECKPOINT_SEGMENT = "checkpoint"
-ATTACHMENTS_SEGMENT = "attachments"
-# Not under the state root: it is a request for a project resource, not state being written back.
-ADDONS_SEGMENT = "addons"
+# Paths relative to the conversation root handed to the Runtime.
+MESSAGES_PATH = "state/messages"
+UI_EVENTS_PATH = "state/ui-events"
+CONTEXT_PATH = "state/context"
+CHECKPOINT_PATH = "state/checkpoint"
+ATTACHMENTS_PATH = "state/attachments"
+ADDONS_PATH = "addons"
 
 APPEND_MESSAGES_URL_NAME = "internal-append-messages"
 
@@ -97,13 +95,12 @@ async def runtime_token_required(request: HttpRequest) -> StateTokenClaims | Non
 router = Router(tags=["internal"], auth=runtime_token_required)
 
 
-def state_ingest_path(conversation_id: UUID) -> str:
-    """Return the conversation-scoped root a Runtime writes its state under.
+def control_plane_path(conversation_id: UUID) -> str:
+    """Return the conversation root shared by the Runtime's state and add-on endpoints.
 
     Derived from a real route rather than assembled from a literal, so remounting this API
     somewhere else cannot quietly point a Runtime at nothing. The root itself has no route --
-    it is a prefix, not an endpoint -- so the one route that does exist is reversed and its own
-    last segment taken back off.
+    it is a prefix, not an endpoint -- so reverse the messages route and strip its relative path.
 
     The path is the public route, including FORCE_SCRIPT_NAME when the service is published
     under a sub-path. Whether that prefix should be kept is the provider's decision: a local
@@ -118,7 +115,7 @@ def state_ingest_path(conversation_id: UUID) -> str:
         f"api:{APPEND_MESSAGES_URL_NAME}",
         kwargs={"conversation_id": conversation_id},
     )
-    return url.removesuffix(MESSAGES_SEGMENT)
+    return url.removesuffix(MESSAGES_PATH)
 
 
 class ChannelRecord(Schema):
@@ -165,6 +162,18 @@ class CheckpointRequest(Schema):
     run_id: str = Field(min_length=1, max_length=64, description="产生这次提交的 run")
     context_version: int = Field(ge=0, description="做这次提交时的上下文版本，只作记录")
     completed: bool = Field(description="该 run 是否完整结束并提交了最终上下文")
+    summary_status: Literal["generating", "unavailable"] = Field(
+        default="unavailable", description="登记时的摘要状态，开始生成时为 generating"
+    )
+
+
+class CheckpointSummaryRequest(Schema):
+    """一个已登记版本的摘要结果。"""
+
+    commit: str = Field(min_length=7, max_length=64, description="产生该版本的提交 SHA")
+    summary: str | None = Field(
+        min_length=1, max_length=120, description="按当轮用户输入的主要语言生成的中英文版本摘要，生成失败时为 null"
+    )
 
 
 class CheckpointResponse(Schema):
@@ -181,7 +190,7 @@ class AddonResponse(Schema):
 class AgentAttachmentSourceResponse(Schema):
     """Runtime 取一个附件的来源。"""
 
-    url: str = Field(description="地址；相对地址相对 Runtime 的会话级 state 根")
+    url: str = Field(description="绝对地址，或相对于 Runtime 会话根地址的路径")
     authenticated: bool = Field(description="是否要带 Runtime token；预签名地址自带授权，不能带")
 
 
@@ -195,7 +204,7 @@ class AgentAttachmentResponse(Schema):
 
 
 @router.post(
-    f"{{conversation_id}}/state/{MESSAGES_SEGMENT}",
+    f"{{conversation_id}}/{MESSAGES_PATH}",
     response={**ERROR_RESPONSES, HTTPStatus.OK: AppendResponse},
     url_name=APPEND_MESSAGES_URL_NAME,
     summary="回写原始对话记录",
@@ -209,7 +218,7 @@ async def append_messages(
 
 
 @router.post(
-    f"{{conversation_id}}/state/{UI_EVENTS_SEGMENT}",
+    f"{{conversation_id}}/{UI_EVENTS_PATH}",
     response={**ERROR_RESPONSES, HTTPStatus.OK: AppendResponse},
     url_name="internal-append-ui-events",
     summary="回写 AG-UI 事件历史",
@@ -229,7 +238,7 @@ async def append_ui_events(
 
 
 @router.put(
-    f"{{conversation_id}}/state/{CONTEXT_SEGMENT}",
+    f"{{conversation_id}}/{CONTEXT_PATH}",
     response={**ERROR_RESPONSES, HTTPStatus.OK: ContextResponse},
     url_name="internal-put-context",
     summary="回写会话上下文文档",
@@ -254,7 +263,7 @@ async def put_context(
 
 
 @router.put(
-    f"{{conversation_id}}/state/{CHECKPOINT_SEGMENT}",
+    f"{{conversation_id}}/{CHECKPOINT_PATH}",
     response={**ERROR_RESPONSES, HTTPStatus.OK: CheckpointResponse},
     url_name="internal-put-checkpoint",
     summary="登记一个已推送到远端的检查点",
@@ -278,6 +287,7 @@ async def put_checkpoint(
         tag=payload.tag,
         context_version=payload.context_version,
         completed=payload.completed,
+        summary_status=payload.summary_status,
         log_seq=await state.alast_seq(conversation_id, state.MESSAGE_CHANNEL),
         ui_event_seq=await state.alast_seq(conversation_id, state.UI_EVENT_CHANNEL),
         state_epoch=conversation.state_epoch,
@@ -285,8 +295,26 @@ async def put_checkpoint(
     return CheckpointResponse()
 
 
+@router.put(
+    f"{{conversation_id}}/{CHECKPOINT_PATH}/summary",
+    response={**ERROR_RESPONSES, HTTPStatus.OK: CheckpointResponse},
+    url_name="internal-put-checkpoint-summary",
+    summary="回写版本变更说明",
+)
+async def put_checkpoint_summary(
+    request: HttpRequest,
+    payload: CheckpointSummaryRequest,
+    conversation_id: UUID = CONVERSATION_ID,
+) -> CheckpointResponse:
+    """将摘要关联到当前会话已登记的提交。"""
+
+    await _authorized_conversation(request, conversation_id)
+    await checkpoints.afinish_summary(conversation_id, payload.commit, payload.summary)
+    return CheckpointResponse()
+
+
 @router.get(
-    f"{{conversation_id}}/state/{ATTACHMENTS_SEGMENT}/{{attachment_id}}/",
+    f"{{conversation_id}}/{ATTACHMENTS_PATH}/{{attachment_id}}/",
     response={**ERROR_RESPONSES, HTTPStatus.OK: AgentAttachmentResponse},
     url_name="internal-get-attachment",
     summary="读取会话附件的元数据和下载地址",
@@ -296,10 +324,7 @@ async def get_attachment(
     attachment_id: UUID,
     conversation_id: UUID = CONVERSATION_ID,
 ):
-    """告诉 Runtime 一个附件是什么、从哪取，供它在一轮开始前把附件放进工作区。
-
-    挂在 state 根下面：Runtime 手里只有这一个会话级根地址和 token，token 的校验这里本来就有。
-    """
+    """告诉 Runtime 一个附件是什么、从哪取，供它在一轮开始前把附件放进工作区。"""
     conversation = await _authorized_conversation(request, conversation_id)
     attachment = await attachments.aget_attachment(conversation, attachment_id)
     source = await attachments.abuild_agent_attachment_source(attachment)
@@ -312,7 +337,7 @@ async def get_attachment(
 
 
 @router.get(
-    f"{{conversation_id}}/state/{AGENT_CONTENT_PATH}",
+    f"{{conversation_id}}/{AGENT_CONTENT_PATH}",
     response={**ERROR_RESPONSES, HTTPStatus.OK: None},
     url_name="internal-get-attachment-content",
     summary="读取会话附件的内容",
@@ -329,7 +354,7 @@ async def get_attachment_content(
 
 
 @router.post(
-    f"{{conversation_id}}/{ADDONS_SEGMENT}/{{kind}}/",
+    f"{{conversation_id}}/{ADDONS_PATH}/{{kind}}/",
     response={**ERROR_RESPONSES, HTTPStatus.OK: AddonResponse},
     url_name="internal-ensure-addon",
     summary="为项目开通增强服务",

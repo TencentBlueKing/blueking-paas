@@ -340,6 +340,8 @@ export interface ListHistoryQuery {
   cursor?: string;
   /** 本页覆盖几轮对话，默认由后端决定 */
   runs?: number;
+  /** 附着到进行中实时流时排除该轮已落库的 `ui_event`，保留其用户输入并对齐分页与水位 */
+  exclude_run_id?: string;
 }
 
 /**

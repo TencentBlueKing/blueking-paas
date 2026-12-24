@@ -408,6 +408,45 @@ async def test_a_turn_streams_agui_events_and_changes_the_workspace(
     assert "write my first note" in note.read_text()
 
 
+@pytest.mark.usefixtures("project", "agent")
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [("帮我写一条笔记", "feat(notes): 新增笔记"), ("write my first note", "feat(notes): Add a note")],
+)
+async def test_version_summary_reaches_publication_and_the_same_remote_commit(
+    aapi_client, git_remote_root, prompt: str, expected: str
+):
+    state = await create_conversation(aapi_client)
+    await run_turn(aapi_client, state["number"], prompt)
+    # 检查点出现只说明代码和 tag 已登记，版本此时就能发布。摘要还在后台生成。
+    checkpoint = await wait_for_checkpoint(state["conversation_id"])
+    remote = git_remote_root / ORG / f"{PROJECT_ID}.git"
+
+    # 登记先于摘要。发布接口和控制面、Git Notes 和仓库，两边可能先后完成，要一起等到都有结果。
+    async with asyncio.timeout(REPLICATION_TIMEOUT_SECONDS):
+        while True:
+            response = await aapi_client.get(f"/api/projects/{PROJECT_ID}/publication/")
+            entry = response.json()["version_summaries"][checkpoint.tag]
+            # Notes 挂在 commit 上。这里按 SHA 读，确认说明没有写到别的提交。
+            note = await asyncio.to_thread(
+                subprocess.run,
+                ["git", "notes", "show", checkpoint.commit],
+                cwd=remote,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            # 生成失败也会离开 generating，所以还要等 notes 出现，避免把 unavailable 当成成功。
+            if entry["status"] != "generating" and note.returncode == 0:
+                break
+
+            await asyncio.sleep(REPLICATION_POLL_INTERVAL_SECONDS)
+
+    # 两种语言都应原样到达发布接口和远端提交。
+    assert entry == {"status": "ready", "summary": expected}
+    assert note.stdout.strip() == entry["summary"]
+
+
 async def test_a_second_turn_continues_the_same_conversation(
     aapi_client,
     project,
@@ -540,6 +579,11 @@ async def test_a_destroyed_workspace_comes_back_from_its_checkpoint(
     await run_turn(aapi_client, number, "write my first note")
     first = await wait_for_replication(aapi_client, number)
     checkpoint = await wait_for_checkpoint(conversation_id)
+
+    # 真实 Runtime 上报的 tag 就是可发布版本号。
+    assert checkpoint.completed
+    assert len(checkpoint.tag) == len("v20261125-123456-632")
+    assert checkpoint.tag.startswith("v")
 
     workspace = workspace_root / PROJECT_ID
     original = (workspace / FIRST_NOTE).read_text()
@@ -862,6 +906,41 @@ async def test_a_turn_can_be_stopped_while_it_runs(aapi_client, project, slow_ag
     assert again.status_code == HTTPStatus.CONFLICT, again.content
     assert json.loads(again.content)["code"] == "RUN_NOT_RUNNING"
     unknown = await aapi_client.post(stop_url.format(run_id="not-a-run-of-this-conversation"))
+    assert unknown.status_code == HTTPStatus.NOT_FOUND, unknown.content
+    assert json.loads(unknown.content)["code"] == "RUN_NOT_FOUND"
+
+
+async def test_a_client_can_attach_to_a_run_stream_in_progress(aapi_client, project, slow_agent):
+    state = await create_conversation(aapi_client)
+    number = state["number"]
+    stream_url = f"/api/projects/{PROJECT_ID}/conversations/{number}/runs/{{run_id}}/stream/"
+    stop_url = f"/api/projects/{PROJECT_ID}/conversations/{number}/runs/{{run_id}}/stop/"
+
+    origin = BrowserReading(await post_run(aapi_client, number, "reload mid-turn"))
+    run_id = await origin.started()
+    # 模拟原标签页刷新断开连接，再按会话状态里的 run_id 重新附着到实时事件流。
+    await origin.close()
+    assert (await read_state(aapi_client, number))["run_id"] == run_id
+
+    attached_resp = await aapi_client.get(stream_url.format(run_id=run_id))
+    assert attached_resp.status_code == HTTPStatus.OK, getattr(attached_resp, "content", b"")
+    assert attached_resp["Content-Type"].startswith("text/event-stream")
+    attached = BrowserReading(attached_resp)
+    assert await attached.started() == run_id
+
+    stopped = await aapi_client.post(stop_url.format(run_id=run_id))
+    assert stopped.status_code == HTTPStatus.ACCEPTED
+    types = event_types(await attached.finished())
+    assert types[0] == "RUN_STARTED"
+    assert types[-1] == "RUN_FINISHED"
+
+    await wait_for_replication(aapi_client, number, after=state)
+
+    # 结束后再附着返回 409 RUN_NOT_RUNNING，查无此轮返回 404 RUN_NOT_FOUND。
+    ended = await aapi_client.get(stream_url.format(run_id=run_id))
+    assert ended.status_code == HTTPStatus.CONFLICT, ended.content
+    assert json.loads(ended.content)["code"] == "RUN_NOT_RUNNING"
+    unknown = await aapi_client.get(stream_url.format(run_id="not-a-run-of-this-conversation"))
     assert unknown.status_code == HTTPStatus.NOT_FOUND, unknown.content
     assert json.loads(unknown.content)["code"] == "RUN_NOT_FOUND"
 

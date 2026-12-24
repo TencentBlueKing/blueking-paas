@@ -9,6 +9,8 @@ dependencies = [
     # The platform starts the application with this gunicorn's command line. Keep it pinned.
     "gunicorn==27.0.1",
     "httpx2>=2.13.1,<3.0.0",
+    # Pure-Python MySQL driver; settings.py calls install_as_MySQLdb() when MYSQL_* is present.
+    "pymysql>=1.2.0,<2.0.0",
     "whitenoise>=6.11.0,<7.0.0",
 ]
 

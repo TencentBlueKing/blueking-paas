@@ -317,7 +317,10 @@ export const PLATFORM_CONFIG = {
 
         HTTPS_CONFIG_GUIDE: DOCS_URL_PREFIX + '/topics/paas/app_entry_intro#https-%E9%85%8D%E7%BD%AE%E6%8C%87%E5%8D%97',
 
-        SMART_APP_FEATURES: DOCS_URL_PREFIX +  '/topics/paas/smart_intro'
+        SMART_APP_FEATURES: DOCS_URL_PREFIX +  '/topics/paas/smart_intro',
+
+        // 域名 TXT 校验操作指引
+        DOMAIN_TXT_VERIFICATION: DOCS_URL_PREFIX + '/topics/paas/domain_txt_verification'
     },
 
     CONFIG: {

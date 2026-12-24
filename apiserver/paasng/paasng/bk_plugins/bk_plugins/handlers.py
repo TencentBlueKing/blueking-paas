@@ -102,7 +102,12 @@ def on_pre_offline(sender, env: ModuleEnvironment, **kwargs):
 
 @receiver(module_environment_offline_success)
 def on_offline_succeeded(sender, offline_instance: OfflineOperation, **kwargs):
-    """Disable plugin's API-Gateway resource after a prod env was archived successfully"""
+    """Disable plugin's API-Gateway resource after a prod env was archived successfully.
+
+    This is a re-check after the archive succeeds: when multiple prod envs are archived concurrently,
+    the pre-offline handler may skip disabling the gateway because the other env is still running.
+    Calling the status API again is safe because it is idempotent.
+    """
     if not offline_instance.has_succeeded():
         return
 

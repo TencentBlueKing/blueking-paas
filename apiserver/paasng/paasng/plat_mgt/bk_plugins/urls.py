@@ -26,7 +26,7 @@ urlpatterns = [
         name="plat_mgt.bk_plugins.tags.list_create",
     ),
     re_path(
-        r"^api/plat_mgt/bk_plugins/tags/(?P<pk>[^/]+)/$",
+        r"^api/plat_mgt/bk_plugins/tags/(?P<pk>\d+)/$",
         BkPluginTagViewSet.as_view({"get": "retrieve", "put": "update", "delete": "destroy"}),
         name="plat_mgt.bk_plugins.tags.retrieve_update_destroy",
     ),
@@ -36,7 +36,7 @@ urlpatterns = [
         name="plat_mgt.bk_plugins.distributors.list_create",
     ),
     re_path(
-        r"^api/plat_mgt/bk_plugins/distributors/(?P<pk>[^/]+)/$",
+        r"^api/plat_mgt/bk_plugins/distributors/(?P<pk>\d+)/$",
         BkPluginDistributorViewSet.as_view({"get": "retrieve", "put": "update", "delete": "destroy"}),
         name="plat_mgt.bk_plugins.distributors.retrieve_update_destroy",
     ),

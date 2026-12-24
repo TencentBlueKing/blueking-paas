@@ -68,18 +68,22 @@ class FakeFederationNamespaceProvisioner(FederationNamespaceProvisioner):
         targets = [c.strip() for c in target_clusters if c.strip()]
 
         if self.mode == "require_precreated":
-            existing = self._namespaces.get(key)
-            if not existing:
+            if key not in self._namespaces:
                 raise FederationNamespaceNotReadyError(f"Namespace {namespace!r} not ready on {cluster_name!r}")
+            existing = self._namespaces[key]
             missing = [c for c in targets if c.lower() not in {e.lower() for e in existing}]
             if missing:
                 raise FederationNamespaceNotReadyError(f"Namespace {namespace!r} missing clusters: {missing}")
             return NamespaceProvisionResult(namespace=namespace, created=False, cluster_range=list(existing))
 
         if key in self._namespaces:
-            return NamespaceProvisionResult(
-                namespace=namespace, created=False, cluster_range=list(self._namespaces[key])
-            )
+            existing = self._namespaces[key]
+            existing_lower = {e.lower() for e in existing}
+            for target in targets:
+                if target.lower() not in existing_lower:
+                    existing.append(target)
+                    existing_lower.add(target.lower())
+            return NamespaceProvisionResult(namespace=namespace, created=False, cluster_range=list(existing))
 
         self._namespaces[key] = targets
         return NamespaceProvisionResult(namespace=namespace, created=True, cluster_range=list(targets))

@@ -18,6 +18,7 @@
 import re
 
 import pytest
+from pydantic import ValidationError
 
 from paas_wl.infras.federation.constants import (
     AuxiliaryResourceType,
@@ -25,18 +26,23 @@ from paas_wl.infras.federation.constants import (
     FederationSchedulingStrategy,
     SubscriptionCategory,
 )
+from paas_wl.infras.federation.labels import (
+    SubscriptionOwnerScope,
+    build_env_subscription_selector_labels,
+    build_subscription_labels,
+)
+from paas_wl.infras.federation.names import (
+    build_auxiliary_subscription_name,
+    build_bkapp_subscription_name,
+    build_ephemeral_pod_subscription_name,
+    build_namespace_subscription_name,
+)
 from paas_wl.infras.federation.subscription import (
     Subscription,
     SubscriptionFeed,
-    SubscriptionOwnerScope,
-    build_auxiliary_subscription_name,
-    build_bkapp_subscription_name,
-    build_env_subscription_selector_labels,
-    build_ephemeral_pod_subscription_name,
+    SubscriptionSpec,
     build_namespace_subscription,
-    build_namespace_subscription_name,
     build_subscription,
-    build_subscription_labels,
 )
 from paas_wl.utils.text import DNS_SAFE_PATTERN, K8S_NAME_MAX_LENGTH, normalize_k8s_dns_label
 
@@ -54,8 +60,8 @@ def test_subscription_names_are_valid_unique_and_collision_safe():
         *(build_auxiliary_subscription_name(wl, t) for t in AuxiliaryResourceType),
         build_auxiliary_subscription_name(wl, AuxiliaryResourceType.MOUNT_CONFIGMAP, "cm-a"),
         build_auxiliary_subscription_name(wl, AuxiliaryResourceType.MOUNT_CONFIGMAP, "cm-b"),
-        build_auxiliary_subscription_name("bkapp-demo-stag", AuxiliaryResourceType.DOMAIN_TLS, "eng-normal-a-b"),
-        build_auxiliary_subscription_name("bkapp-demo-stag", AuxiliaryResourceType.DOMAIN_TLS, "eng-normal-a--b"),
+        build_auxiliary_subscription_name("bkapp-demo-stag", AuxiliaryResourceType.MOUNT_CONFIGMAP, "cm-a-b"),
+        build_auxiliary_subscription_name("bkapp-demo-stag", AuxiliaryResourceType.MOUNT_CONFIGMAP, "cm-a--b"),
         build_ephemeral_pod_subscription_name(EphemeralPodKind.SLUGBUILDER, "slug-1"),
         build_ephemeral_pod_subscription_name(EphemeralPodKind.PRE_RELEASE_HOOK, "hook-1"),
         build_namespace_subscription_name("bkapp-demo-stag"),
@@ -64,6 +70,9 @@ def test_subscription_names_are_valid_unique_and_collision_safe():
     assert all(DNS_1123_RE.match(name) for name in names)
     assert all(len(name) <= K8S_NAME_MAX_LENGTH for name in names)
     assert normalize_k8s_dns_label(f"  SUB-BKAPP-{wl}  ") == normalize_k8s_dns_label(f"sub-bkapp-{wl}")
+    assert build_ephemeral_pod_subscription_name(EphemeralPodKind.PRE_RELEASE_HOOK, "job-1") == (
+        "sub-pre-release-hook-job-1"
+    )
 
     with pytest.raises(ValueError, match="must not be empty"):
         build_bkapp_subscription_name("   ")
@@ -75,7 +84,7 @@ def test_env_selector_matches_ownership_labels():
         SubscriptionCategory.AUXILIARY,
         resource_type=AuxiliaryResourceType.DOMAIN_GROUP_MAPPING.value,
     )
-    assert labels["app.kubernetes.io/managed-by"] == "bk-paas3"
+    assert labels["app.kubernetes.io/managed-by"] == "bkpaas3"
     assert labels["bkapp.paas.bk.tencent.com/code"] == "demo_app"
     assert labels["bkapp.paas.bk.tencent.com/wl-app-name"] == SCOPE.wl_app_name
     selector = build_env_subscription_selector_labels(
@@ -87,6 +96,9 @@ def test_env_selector_matches_ownership_labels():
 
     with pytest.raises(ValueError, match="build_namespace_subscription_labels"):
         build_subscription_labels(SCOPE, SubscriptionCategory.NAMESPACE)
+
+    with pytest.raises(ValueError, match="app_code must not be empty"):
+        SubscriptionOwnerScope(app_code="  ", module_name="default", environment="stag", wl_app_name="bkapp-demo-stag")
 
 
 def test_subscription_model_and_invariants():
@@ -106,6 +118,10 @@ def test_subscription_model_and_invariants():
     assert manifest["spec"]["schedulingStrategy"] == "Dividing"
     assert manifest["spec"]["feeds"] == [feed.dict(exclude_none=True)]
     assert Subscription.parse_obj(manifest) == bkapp_sub
+
+    # 模型层也禁止空 feeds
+    with pytest.raises(ValidationError):
+        SubscriptionSpec(subscribers=[], feeds=[])
 
     # 非 BkApp Sub 禁止 Dividing
     with pytest.raises(ValueError, match="must use Replication"):
@@ -191,6 +207,10 @@ def test_namespace_subscription_isolated_from_env_cleanup():
     assert manifest["spec"]["schedulingStrategy"] == "Replication"
     # Cluster-scoped feed must not include an empty namespace field
     assert manifest["spec"]["feeds"] == [{"apiVersion": "v1", "kind": "Namespace", "name": "bkapp-demo-stag"}]
+
+    # 自定义 name 同样经过 DNS-1123 规范化
+    custom_sub = build_namespace_subscription(namespace="bkapp-demo-stag", name="Custom_Sub_Name")
+    assert custom_sub.metadata.name == "custom0us0sub0us0name"
 
     # Env cleanup selector must never match Namespace Subscription labels
     env_selector = build_env_subscription_selector_labels(SCOPE.wl_app_name)

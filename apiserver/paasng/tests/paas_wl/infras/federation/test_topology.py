@@ -32,7 +32,11 @@ SAMPLE_MCLS = {
     "metadata": {
         "name": "bcs-k8s-10001",
         "namespace": "bcs-k8s-10001",
-        "labels": {"clusters.clusternet.io/cluster-name": "bcs-k8s-10001"},
+        "labels": {
+            "clusters.clusternet.io/cluster-alias-name": "uat",
+            "clusters.clusternet.io/cluster-id": "58570d23-8c8f-42c7-994c-fe5b0cc33e62",
+            "clusters.clusternet.io/cluster-name": "bcs-k8s-10001",
+        },
     },
     "spec": {"clusterId": "58570d23-8c8f-42c7-994c-fe5b0cc33e62"},
     "status": {
@@ -70,7 +74,11 @@ def test_parse_managed_cluster_edge_cases():
     class FakeResourceInstance:
         def to_dict(self):
             return {
-                "metadata": {"name": "bcs-k8s-10002", "namespace": "bcs-k8s-10002"},
+                "metadata": {
+                    "name": "bcs-k8s-10002",
+                    "namespace": "bcs-k8s-10002",
+                    "labels": {"clusters.clusternet.io/cluster-id": "uuid-from-label"},
+                },
                 "status": {
                     "apiserverURL": "https://bcs-api.example.com/clusters/entry/",
                     "heartbeatFrequencySeconds": True,
@@ -81,10 +89,15 @@ def test_parse_managed_cluster_edge_cases():
 
     mc = parse_managed_cluster(FakeResourceInstance())
     assert mc.bcs_cluster_id == "BCS-K8S-10002"
+    assert mc.cluster_id == "uuid-from-label"
     assert not mc.matches_bcs_cluster_id("entry")
     assert mc.is_ready is False
     assert mc.heartbeat_frequency_seconds == 0
     assert mc.last_observed_time is None
+
+    # 非 BCS 命名且无 cluster-name label 时，bcs_cluster_id 为空
+    non_bcs = parse_managed_cluster({"metadata": {"name": "custom-member"}})
+    assert non_bcs.bcs_cluster_id == ""
 
 
 def test_list_managed_clusters_by_client_and_crd_kinds():

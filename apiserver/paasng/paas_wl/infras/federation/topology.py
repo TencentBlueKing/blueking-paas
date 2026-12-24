@@ -24,10 +24,13 @@
 - FederationTopology：按 bcs_cluster_id 关联配置态与运行态的统一视图，上层通过 FederationTopologyProvider 获取。
 """
 
+import re
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
+import arrow
 from attrs import Factory, define
 
 from paas_wl.infras.federation.constants import (
@@ -38,7 +41,25 @@ from paas_wl.infras.federation.constants import (
 )
 from paas_wl.infras.resources.base import crd
 from paas_wl.infras.resources.base.base import EnhancedApiClient
-from paas_wl.utils.basic import extract_bcs_cluster_id, parse_rfc3339_utc, to_k8s_dict
+from paasng.utils.dictx import get_items
+
+_BCS_CLUSTER_ID_RE = re.compile(r"^BCS-[A-Z0-9]+-[A-Z0-9-]+$", re.IGNORECASE)
+
+
+def _resolve_bcs_cluster_id(cluster_name: str) -> str:
+    """从 ManagedCluster 的 cluster-name label / metadata.name 规范化提取 BCS Cluster ID"""
+    candidate = cluster_name.strip()
+    return candidate.upper() if _BCS_CLUSTER_ID_RE.match(candidate) else ""
+
+
+def _parse_k8s_timestamp(raw: Any) -> datetime | None:
+    """复用 arrow 解析 K8s RFC3339 时间戳为 UTC datetime，非法值返回 None"""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        return arrow.get(raw.strip()).to("utc").datetime
+    except (ValueError, arrow.parser.ParserError):
+        return None
 
 
 @define
@@ -91,32 +112,35 @@ class FederationTopology:
 
 
 def parse_managed_cluster(raw: Any) -> ManagedClusterStatus:
-    """将 Clusternet ManagedCluster（dict 或 ResourceInstance）解析为 ManagedClusterStatus"""
-    data = to_k8s_dict(raw)
-    metadata = to_k8s_dict(data.get("metadata"))
-    spec = to_k8s_dict(data.get("spec"))
-    status = to_k8s_dict(data.get("status"))
-    labels = {str(k): str(v) for k, v in to_k8s_dict(metadata.get("labels")).items()}
+    """将 Clusternet ManagedCluster（ResourceInstance 或 dict）解析为 ManagedClusterStatus"""
+    data = raw.to_dict() if hasattr(raw, "to_dict") else raw
+    if not isinstance(data, Mapping):
+        data = {}
+    else:
+        data = dict(data)
 
-    name = str(metadata.get("name") or labels.get(CLUSTERNET_CLUSTER_NAME_LABEL_KEY) or "")
-    apiserver_url = str(status.get("apiserverURL") or "")
+    raw_labels = get_items(data, "metadata.labels")
+    labels = {str(k): str(v) for k, v in raw_labels.items()} if isinstance(raw_labels, Mapping) else {}
+
+    cluster_name_label = labels.get(CLUSTERNET_CLUSTER_NAME_LABEL_KEY, "")
+    name = str(get_items(data, "metadata.name") or cluster_name_label or "")
+    conditions = get_items(data, "status.conditions") or []
     is_ready = any(
-        to_k8s_dict(c).get("type") == "Ready" and str(to_k8s_dict(c).get("status")) == "True"
-        for c in (status.get("conditions") or [])
+        isinstance(c, Mapping) and c.get("type") == "Ready" and str(c.get("status")) == "True" for c in conditions
     )
-    raw_freq = status.get("heartbeatFrequencySeconds")
+    raw_freq = get_items(data, "status.heartbeatFrequencySeconds")
 
     return ManagedClusterStatus(
         name=name,
-        namespace=str(metadata.get("namespace") or name),
-        cluster_id=str(spec.get("clusterId") or labels.get(CLUSTERNET_CLUSTER_ID_LABEL_KEY) or ""),
-        apiserver_url=apiserver_url,
-        bcs_cluster_id=extract_bcs_cluster_id(apiserver_url, name),
+        namespace=str(get_items(data, "metadata.namespace") or name),
+        cluster_id=str(get_items(data, "spec.clusterId") or labels.get(CLUSTERNET_CLUSTER_ID_LABEL_KEY) or ""),
+        apiserver_url=str(get_items(data, "status.apiserverURL") or ""),
+        bcs_cluster_id=_resolve_bcs_cluster_id(cluster_name_label or name),
         is_ready=is_ready,
         heartbeat_frequency_seconds=(
             int(raw_freq) if isinstance(raw_freq, (int, float)) and not isinstance(raw_freq, bool) else 0
         ),
-        last_observed_time=parse_rfc3339_utc(status.get("lastObservedTime")),
+        last_observed_time=_parse_k8s_timestamp(get_items(data, "status.lastObservedTime")),
         labels=labels,
     )
 

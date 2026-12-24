@@ -15,7 +15,7 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-"""Clusternet Subscription CRD 模型、命名与归属标签规范。
+"""Clusternet Subscription CRD 模型与构造器。
 
 沿用 cnative/specs/crd 中 pydantic BaseModel + to_deployable() 的声明式 CRD 写法，
 确保序列化与反序列化字段结构显式可见、类型可校验。
@@ -23,27 +23,20 @@
 
 from typing import Any, Literal, Sequence
 
-from attrs import define
 from pydantic import BaseModel, Field
 
-from paas_wl.bk_app.cnative.specs.constants import (
-    BKAPP_CODE_ANNO_KEY,
-    ENVIRONMENT_ANNO_KEY,
-    MODULE_NAME_ANNO_KEY,
-    WLAPP_NAME_ANNO_KEY,
-)
 from paas_wl.infras.federation.constants import (
     CLUSTERNET_CLUSTER_NAME_LABEL_KEY,
-    FEDERATION_MANAGED_BY_LABEL_KEY,
-    FEDERATION_MANAGED_BY_VALUE,
-    FEDERATION_SUB_CATEGORY_LABEL_KEY,
-    FEDERATION_SUB_RESOURCE_TYPE_LABEL_KEY,
-    AuxiliaryResourceType,
     ClusternetApiVersion,
-    EphemeralPodKind,
     FederationSchedulingStrategy,
     SubscriptionCategory,
 )
+from paas_wl.infras.federation.labels import (
+    SubscriptionOwnerScope,
+    build_namespace_subscription_labels,
+    build_subscription_labels,
+)
+from paas_wl.infras.federation.names import build_namespace_subscription_name, require_non_empty
 from paas_wl.utils.text import normalize_k8s_dns_label
 
 
@@ -81,7 +74,7 @@ class Subscriber(BaseModel):
 class SubscriptionSpec(BaseModel):
     schedulingStrategy: str = FederationSchedulingStrategy.REPLICATION.value
     subscribers: list[Subscriber]
-    feeds: list[SubscriptionFeed]
+    feeds: list[SubscriptionFeed] = Field(..., min_items=1)
 
 
 class Subscription(BaseModel):
@@ -95,95 +88,6 @@ class Subscription(BaseModel):
     def to_deployable(self) -> dict[str, Any]:
         """导出可下发的 K8s manifest（自动剔除 None 字段）"""
         return self.dict(exclude_none=True)
-
-
-@define
-class SubscriptionOwnerScope:
-    """平台自管 Subscription 的归属维度"""
-
-    app_code: str
-    module_name: str
-    environment: str
-    wl_app_name: str
-
-
-def _require_non_empty(value: str, field_name: str) -> str:
-    stripped = value.strip()
-    if not stripped:
-        raise ValueError(f"{field_name} must not be empty")
-    return stripped
-
-
-def build_bkapp_subscription_name(wl_app_name: str) -> str:
-    return normalize_k8s_dns_label(f"sub-bkapp-{_require_non_empty(wl_app_name, 'wl_app_name')}")
-
-
-def build_auxiliary_subscription_name(
-    wl_app_name: str,
-    resource_type: AuxiliaryResourceType,
-    resource_name: str = "",
-) -> str:
-    slug = AuxiliaryResourceType(resource_type).value
-    suffix = f"-{resource_name.strip()}" if resource_name.strip() else ""
-    return normalize_k8s_dns_label(f"sub-{slug}-{_require_non_empty(wl_app_name, 'wl_app_name')}{suffix}")
-
-
-def build_ephemeral_pod_subscription_name(pod_kind: EphemeralPodKind, pod_name: str) -> str:
-    return normalize_k8s_dns_label(
-        f"sub-{EphemeralPodKind(pod_kind).value}-{_require_non_empty(pod_name, 'pod_name')}"
-    )
-
-
-def build_namespace_subscription_name(namespace: str) -> str:
-    return normalize_k8s_dns_label(f"sub-ns-{_require_non_empty(namespace, 'namespace')}")
-
-
-def build_namespace_subscription_labels() -> dict[str, str]:
-    """构造联邦命名空间 Subscription 的 label（不带 wl-app-name，防止 env 清理链路误删命名空间）"""
-    return {
-        FEDERATION_MANAGED_BY_LABEL_KEY: FEDERATION_MANAGED_BY_VALUE,
-        FEDERATION_SUB_CATEGORY_LABEL_KEY: SubscriptionCategory.NAMESPACE.value,
-    }
-
-
-def build_subscription_labels(
-    scope: SubscriptionOwnerScope,
-    category: SubscriptionCategory,
-    *,
-    resource_type: str = "",
-) -> dict[str, str]:
-    cat = SubscriptionCategory(category)
-    if cat == SubscriptionCategory.NAMESPACE:
-        raise ValueError("Use build_namespace_subscription_labels for Namespace Subscription")
-    labels = {
-        FEDERATION_MANAGED_BY_LABEL_KEY: FEDERATION_MANAGED_BY_VALUE,
-        BKAPP_CODE_ANNO_KEY: scope.app_code,
-        MODULE_NAME_ANNO_KEY: scope.module_name,
-        ENVIRONMENT_ANNO_KEY: scope.environment,
-        WLAPP_NAME_ANNO_KEY: scope.wl_app_name,
-        FEDERATION_SUB_CATEGORY_LABEL_KEY: cat.value,
-    }
-    if resource_type:
-        labels[FEDERATION_SUB_RESOURCE_TYPE_LABEL_KEY] = resource_type
-    return labels
-
-
-def build_env_subscription_selector_labels(
-    wl_app_name: str,
-    *,
-    category: SubscriptionCategory | None = None,
-    resource_type: str = "",
-) -> dict[str, str]:
-    """构造按 env（wl_app）批量查询/清理平台自管 Subscription 的 label dict"""
-    labels = {
-        FEDERATION_MANAGED_BY_LABEL_KEY: FEDERATION_MANAGED_BY_VALUE,
-        WLAPP_NAME_ANNO_KEY: wl_app_name,
-    }
-    if category is not None:
-        labels[FEDERATION_SUB_CATEGORY_LABEL_KEY] = SubscriptionCategory(category).value
-    if resource_type:
-        labels[FEDERATION_SUB_RESOURCE_TYPE_LABEL_KEY] = resource_type
-    return labels
 
 
 def _normalize_target_cluster_names(target_cluster_names: Sequence[str]) -> list[str]:
@@ -217,25 +121,25 @@ def build_subscription(
     resource_type: str = "",
 ) -> Subscription:
     """构造符合平台约束的应用级 Clusternet Subscription"""
-    cat = SubscriptionCategory(category)
+    category = SubscriptionCategory(category)
     strategy = FederationSchedulingStrategy(scheduling_strategy)
 
-    if cat == SubscriptionCategory.NAMESPACE:
+    if category == SubscriptionCategory.NAMESPACE:
         raise ValueError("Use build_namespace_subscription for Namespace Subscription")
     if not feeds:
         raise ValueError("Subscription feeds must not be empty")
-    if cat != SubscriptionCategory.BKAPP and strategy != FederationSchedulingStrategy.REPLICATION:
-        raise ValueError(f"Only BkApp Subscription may use {strategy.value}; {cat.value} must use Replication")
+    if category != SubscriptionCategory.BKAPP and strategy != FederationSchedulingStrategy.REPLICATION:
+        raise ValueError(f"Only BkApp Subscription may use {strategy.value}; {category.value} must use Replication")
 
     targets = _normalize_target_cluster_names(target_cluster_names)
-    if cat == SubscriptionCategory.EPHEMERAL_POD and len(targets) != 1:
+    if category == SubscriptionCategory.EPHEMERAL_POD and len(targets) != 1:
         raise ValueError("Ephemeral pod Subscription must target exactly 1 member cluster")
 
     return Subscription(
         metadata=SubscriptionMetadata(
-            name=name,
-            namespace=namespace,
-            labels=build_subscription_labels(scope, cat, resource_type=resource_type),
+            name=require_non_empty(name, "name"),
+            namespace=require_non_empty(namespace, "namespace"),
+            labels=build_subscription_labels(scope, category, resource_type=resource_type),
         ),
         spec=SubscriptionSpec(
             schedulingStrategy=strategy.value,
@@ -253,13 +157,14 @@ def build_namespace_subscription(
     name: str = "",
 ) -> Subscription:
     """构造下发 v1/Namespace 到成员集群的 Clusternet Subscription"""
-    target_ns = _require_non_empty(namespace, "namespace")
+    target_ns = require_non_empty(namespace, "namespace")
+    sub_ns = require_non_empty(subscription_namespace, "subscription_namespace")
     targets = _normalize_target_cluster_names(target_cluster_names)
-    sub_name = name.strip() or build_namespace_subscription_name(target_ns)
+    sub_name = normalize_k8s_dns_label(name) if name.strip() else build_namespace_subscription_name(target_ns)
     return Subscription(
         metadata=SubscriptionMetadata(
             name=sub_name,
-            namespace=subscription_namespace,
+            namespace=sub_ns,
             labels=build_namespace_subscription_labels(),
         ),
         spec=SubscriptionSpec(

@@ -22,12 +22,20 @@ from tests.paas_wl.infras.federation.fakes import FakeFederationNamespaceProvisi
 
 
 def test_fake_namespace_provisioner_branches():
-    # 分支 A：自动创建且幂等
+    # 分支 A：自动创建、幂等与成员扩容
     branch_a = FakeFederationNamespaceProvisioner(mode="auto_create")
     assert branch_a.ensure_namespace("fed", "ns-1", ["bcs-k8s-10001"]).created is True
     assert branch_a.ensure_namespace("fed", "ns-1", ["bcs-k8s-10001"]).created is False
+    expanded = branch_a.ensure_namespace("fed", "ns-1", ["BCS-K8S-10001", "bcs-k8s-10002"])
+    assert expanded.created is False
+    assert expanded.cluster_range == ["bcs-k8s-10001", "bcs-k8s-10002"]
 
-    # 分支 B：未预建或缺成员时阻断，齐全时放行
+    # 联邦屏蔽模式（不传 target_clusters）
+    shielded = branch_a.ensure_namespace("fed", "ns-shielded")
+    assert shielded.created is True
+    assert shielded.cluster_range == []
+
+    # 分支 B：未预建或缺成员时阻断，齐全时放行（兼容空 cluster_range 预建）
     branch_b = FakeFederationNamespaceProvisioner(mode="require_precreated")
     with pytest.raises(FederationNamespaceNotReadyError):
         branch_b.ensure_namespace("fed", "ns-1", ["bcs-k8s-10001"])
@@ -39,3 +47,6 @@ def test_fake_namespace_provisioner_branches():
     res = branch_b.ensure_namespace("fed", "ns-1", ["BCS-K8S-10001"])
     assert res.created is False
     assert res.cluster_range == ["bcs-k8s-10001"]
+
+    branch_b.precreate_namespace("fed", "ns-empty-range")
+    assert branch_b.ensure_namespace("fed", "ns-empty-range").cluster_range == []

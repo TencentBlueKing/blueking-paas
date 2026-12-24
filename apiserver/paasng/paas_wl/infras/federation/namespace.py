@@ -33,7 +33,14 @@ class NamespaceProvisionResult:
 
 
 class FederationNamespaceProvisioner(ABC):
-    """联邦命名空间准备抽象（通过 entry 下发 Namespace + Subscription，同时兼容预建校验；实现必须跳过 wait_for_default_sa）"""
+    """联邦命名空间准备抽象（实现必须跳过 wait_for_default_sa）。
+
+    兼容两种联邦命名空间管理模式：
+    - 联邦屏蔽模式（target_clusters 为空）：调用方不感知成员集群，由实现层直接在 entry 侧创建/同步命名空间
+      （例如走空 clusterAffinity 的全联邦 Subscription，或后续 BCS 支持直接在 entry 建 NS 时直接透传）。
+    - 指定子集群模式（target_clusters 非空）：调用方明确指定目标成员集群列表，由实现层按目标成员下发
+      Namespace Subscription 或校验预建命名空间已覆盖全部目标成员。
+    """
 
     @abstractmethod
     def ensure_namespace(

@@ -46,7 +46,11 @@ from app_spark_agent.git.saver import (
     WorkspaceSaver,
 )
 from app_spark_agent.git.workspace import GitWorkspace
-from app_spark_agent.server.checkpoint_summary import extract_turn_text
+from app_spark_agent.server.checkpoint_summary import (
+    SummaryFailureReason,
+    extract_turn_text,
+    generate_summary_result,
+)
 from app_spark_agent.server.checkpoints import CheckpointPublisher, generate_summary
 from app_spark_agent.state import ContextStore
 from tests.git.conftest import clone_to, make_workspace, plain_git
@@ -454,8 +458,9 @@ class TestCheckpointReporting:
     @pytest.mark.parametrize(
         ("prompt_run", "context_commits", "model_behavior", "expected_reason", "expected_attempts"),
         [
-            pytest.param("old", 1, "timeout", "missing_turn_text", 0, id="missing-prompt"),
-            pytest.param("current", 2, "timeout", "context_mismatch", 0, id="context-mismatch"),
+            pytest.param("old", 1, "unused", "missing_turn_text", 0, id="missing-prompt"),
+            pytest.param("current", 2, "unused", "context_mismatch", 0, id="context-mismatch"),
+            pytest.param("current", 1, "bad_model", "model_error", 0, id="unexpected-error"),
             pytest.param("current", 1, "none", "model_returned_none", 1, id="model-none"),
             pytest.param("current", 1, "too_long", "too_long", 3, id="too-long-exhausted"),
             pytest.param("current", 1, "timeout", "timeout", 3, id="timeout-exhausted"),
@@ -496,7 +501,8 @@ class TestCheckpointReporting:
             text = "NONE" if model_behavior == "none" else "feat(button): " + "长" * 120
             return ModelResponse(parts=[TextPart(content=text)])
 
-        publisher = CheckpointPublisher(control, workspace, context, FunctionModel(respond))
+        model: FunctionModel | str = "invalid:model" if model_behavior == "bad_model" else FunctionModel(respond)
+        publisher = CheckpointPublisher(control, workspace, context, model)
         checkpoint = Checkpoint("current", "conv", "a" * 40, "v1", 1, True)
 
         # 中断轮次不生成摘要；完整轮次按失败类型控制重试次数，最终回写 None 并打原因日志，不记录用户原文。
@@ -522,11 +528,18 @@ class TestCheckpointReporting:
         [
             pytest.param(["请加宽按钮"], "格式", id="invalid-format"),
             pytest.param(["feat(button): " + "长" * 120], "120", id="too-long"),
-            pytest.param([RuntimeError("gateway 502"), RuntimeError("gateway 502")], None, id="transient-error"),
+            pytest.param(
+                [RuntimeError("gateway 502 secret-body"), RuntimeError("gateway 502 secret-body")],
+                None,
+                id="transient-error",
+            ),
         ],
     )
     async def test_summary_retries_and_recovers(
-        self, failures: list[str | Exception], expected_hint: str | None
+        self,
+        caplog: pytest.LogCaptureFixture,
+        failures: list[str | Exception],
+        expected_hint: str | None,
     ) -> None:
         seen_messages: list[list[ModelMessage]] = []
 
@@ -542,12 +555,39 @@ class TestCheckpointReporting:
 
             return ModelResponse(parts=[TextPart(content="style(button): 加宽提交按钮")])
 
-        assert await generate_summary(FunctionModel(respond), "请加宽提交按钮") == "style(button): 加宽提交按钮"
+        with caplog.at_level(logging.WARNING, logger="app_spark_agent.server.checkpoint_summary"):
+            assert await generate_summary(FunctionModel(respond), "请加宽提交按钮") == "style(button): 加宽提交按钮"
+
         assert len(seen_messages) == len(failures) + 1
         if expected_hint is not None:
             # 校验失败重试时应带上上一版输出和具体原因，让模型直接修正。
             assert len(seen_messages[1]) == 3
             assert expected_hint in last_user_prompt(seen_messages[1])
+        else:
+            # 重试日志只记异常类型，不把异常正文里的请求内容或凭据写进日志。
+            assert any("error=RuntimeError" in record.getMessage() for record in caplog.records)
+            assert all(
+                "secret-body" not in record.getMessage() and record.exc_info is None for record in caplog.records
+            )
+
+    async def test_summary_total_timeout_preserves_last_output_length(self) -> None:
+        too_long = "feat(button): " + "长" * 120
+        calls = 0
+
+        async def respond(_: list[ModelMessage], __: AgentInfo) -> ModelResponse:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return ModelResponse(parts=[TextPart(content=too_long)])
+
+            await asyncio.sleep(1)
+            return ModelResponse(parts=[TextPart(content="style(button): 加宽提交按钮")])
+
+        result = await generate_summary_result(FunctionModel(respond), "请加宽提交按钮", timeout_seconds=0.05)
+        assert result.summary is None
+        assert result.failure_reason == SummaryFailureReason.TIMEOUT
+        assert result.attempts == 2
+        assert result.output_length == len(too_long)
 
     async def test_ask_user_resume_combines_original_prompt_and_answers(self, tmp_path: Path) -> None:
         context = ContextStore(tmp_path / "context.json")

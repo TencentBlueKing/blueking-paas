@@ -108,6 +108,13 @@ _logger.addFilter(SecretMaskingFilter())
 log = SandboxLoggerAdapter(_logger, {})
 
 
+class _SecretMaskingFormatter(logging.Formatter):
+    """Mask configured credentials in rendered output, including formatted tracebacks."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return mask_text(super().format(record))
+
+
 def _owned_handler(stream_or_path: Path | TextIO, *, name: str) -> logging.Handler:
     """Build one handler this module owns, with the shared format and filters."""
 
@@ -115,7 +122,7 @@ def _owned_handler(stream_or_path: Path | TextIO, *, name: str) -> logging.Handl
         handler: logging.Handler = logging.FileHandler(stream_or_path, encoding="utf-8")
     else:
         handler = logging.StreamHandler(stream_or_path)
-    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    handler.setFormatter(_SecretMaskingFormatter(LOG_FORMAT))
     # Labels first: masking must run on a record the formatter can already render, and the
     # label values themselves are not credentials.
     handler.addFilter(SandboxLabelFilter())

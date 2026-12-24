@@ -280,7 +280,7 @@ async def generate_summary_result(
 
                 try:
                     result = await agent.run(prompt, message_history=message_history)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     # 单次调用失败可在总时限内重试；外层 asyncio.timeout 到点抛 CancelledError，不会进这里。
                     last_reason = (
                         SummaryFailureReason.TIMEOUT
@@ -289,12 +289,13 @@ async def generate_summary_result(
                     )
                     last_output_length = 0
 
+                    # 只记录异常类型，不输出异常正文，避免网关回显的用户输入或凭据进日志。
                     logger.warning(
-                        "summary attempt %d/%d failed reason=%s",
+                        "summary attempt %d/%d failed reason=%s error=%s",
                         attempt,
                         SUMMARY_MAX_ATTEMPTS,
                         last_reason,
-                        exc_info=True,
+                        type(exc).__name__,
                     )
                     if attempt < SUMMARY_MAX_ATTEMPTS:
                         continue
@@ -323,7 +324,12 @@ async def generate_summary_result(
                     message_history = result.all_messages()
                     prompt = _build_retry_instruction(failure_reason, last_output_length)
     except TimeoutError:
-        return SummaryResult(summary=None, failure_reason=SummaryFailureReason.TIMEOUT, attempts=attempts)
+        return SummaryResult(
+            summary=None,
+            failure_reason=SummaryFailureReason.TIMEOUT,
+            attempts=attempts,
+            output_length=last_output_length,
+        )
 
     return SummaryResult(
         summary=None,

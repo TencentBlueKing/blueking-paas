@@ -62,12 +62,16 @@ class CheckpointPublisher:
 
     async def _summarize(self, checkpoint: Checkpoint, context: ConversationContext) -> None:
         commit = checkpoint.commit
-        turn, extract_reason = extract_turn_text(context, checkpoint)
-
-        if extract_reason is not None:
-            result = SummaryResult(summary=None, failure_reason=extract_reason, attempts=0)
-        else:
-            result = await generate_summary_result(self.model, turn)
+        # 兜底捕获提取与生成全过程，避免意外异常让后台任务退出、版本卡在 generating。
+        try:
+            turn, extract_reason = extract_turn_text(context, checkpoint)
+            if extract_reason is not None:
+                result = SummaryResult(summary=None, failure_reason=extract_reason, attempts=0)
+            else:
+                result = await generate_summary_result(self.model, turn)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("summary unexpected error commit=%s error=%s", commit, type(exc).__name__)
+            result = SummaryResult(summary=None, failure_reason=SummaryFailureReason.MODEL_ERROR, attempts=0)
 
         summary = result.summary
         if summary is None:
@@ -75,7 +79,7 @@ class CheckpointPublisher:
             logger.warning(
                 "summary unavailable commit=%s reason=%s attempts=%d output_length=%d",
                 commit,
-                result.failure_reason or SummaryFailureReason.MODEL_ERROR,
+                result.failure_reason,
                 result.attempts,
                 result.output_length,
             )

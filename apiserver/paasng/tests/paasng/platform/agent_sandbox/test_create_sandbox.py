@@ -120,6 +120,28 @@ class TestCreateSandbox:
         mock_sandbox_provision.assert_called_once()
         mock_image_validator.assert_not_called()
 
+    def test_create_injects_apm_otel_env_vars(self, bk_app, bk_user, mock_sandbox_provision, mock_image_validator):
+        """应用开启蓝鲸 APM 时，创建沙箱会内置对应 OTEL 环境变量，调用方同名变量优先。"""
+        otel_vars = {
+            "OTEL_TRACE": "true",
+            "OTEL_SAMPLER": "parentbased_always_on",
+            "OTEL_BK_DATA_TOKEN": "prod-token",
+            "OTEL_GRPC_URL": "http://bk-report.example.com:4317",
+        }
+        with mock.patch(
+            "paasng.platform.agent_sandbox.sandbox.resolve_otel_env_vars",
+            return_value=otel_vars,
+        ):
+            sandbox = create_sandbox(
+                application=bk_app,
+                creator=bk_user.pk,
+                name="otel-demo",
+                env_vars={"FOO": "BAR", "OTEL_TRACE": "false"},
+            )
+
+        sandbox.refresh_from_db()
+        assert sandbox.env_vars == {**otel_vars, "FOO": "BAR", "OTEL_TRACE": "false"}
+
     def test_create_sys_sandbox_creator_is_empty(self, bk_app, mock_sandbox_provision, mock_image_validator):
         """应用态创建时 creator 留空"""
         sandbox = create_sandbox(application=bk_app, name="sys-demo")

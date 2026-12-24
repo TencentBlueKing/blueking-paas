@@ -90,6 +90,7 @@ from paasng.platform.agent_sandbox.exceptions import (
 from paasng.platform.agent_sandbox.fs import SandboxFS
 from paasng.platform.agent_sandbox.image_validator import check_snapshot_image_exists
 from paasng.platform.agent_sandbox.models import Sandbox, SandboxAppSettings
+from paasng.platform.agent_sandbox.otel import resolve_otel_env_vars
 from paasng.platform.agent_sandbox.process import SandboxProcess
 from paasng.platform.agent_sandbox.volume import resolve_volume_mounts
 from paasng.platform.agent_sandbox.workload import (
@@ -268,7 +269,9 @@ def create_sandbox(
     :param application: The application that the sandbox belongs to.
     :param creator: The creator's user.pk for the user-facing API; empty for the sys API.
     :param name: The name of the sandbox, optional.
-    :param env_vars: The environment variables dict, optional.
+    :param env_vars: The environment variables dict, optional. When the application
+        has the BlueKing APM addon enabled, the corresponding OTEL env vars are
+        merged in; caller-provided keys override the APM values.
     :param snapshot: The snapshot name, optional.
     :param snapshot_entrypoint: The snapshot entrypoint command list, optional.
     :param workspace: The workspace path, optional.
@@ -306,7 +309,7 @@ def create_sandbox(
             name=name,
             snapshot=snapshot_image,
             snapshot_entrypoint=snapshot_entrypoint,
-            env_vars=env_vars,
+            env_vars={**resolve_otel_env_vars(application), **(env_vars or {})},
             creator=creator,
             workspace=workspace,
             ttl_seconds=ttl_seconds,

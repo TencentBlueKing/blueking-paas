@@ -359,3 +359,41 @@ export interface ConversationHistoryResponse {
   /** AG-UI 事件频道当前的最后一个游标，可直接当 ui-events 的 `since` 用 */
   last_seq: number;
 }
+
+/** 预览环境 MySQL 连接状态。 */
+export type MysqlPreviewStatus =
+  | 'not_enabled'
+  | 'requesting'
+  | 'active'
+  | 'released'
+  | 'unavailable';
+
+/** 正式环境 MySQL 连接状态。 */
+export type MysqlProdStatus =
+  | 'not_enabled'
+  | 'not_published'
+  | 'not_provisioned'
+  | 'active'
+  | 'unavailable';
+
+export type MysqlConnectionStatus = MysqlPreviewStatus | MysqlProdStatus;
+
+/** 某一环境的 MySQL 连接信息；仅 `status === 'active'` 时连接字段有值。 */
+export interface MysqlConnectionResponse<S extends MysqlConnectionStatus = MysqlConnectionStatus> {
+  status: S;
+  host: string | null;
+  port: number | null;
+  name: string | null;
+  username: string | null;
+  password: string | null;
+  /** 动态签发的在线管理页面链接（含短时效鉴权凭证，不要缓存或写入日志）。 */
+  admin_url?: string | null;
+}
+
+/** GET /projects/{id}/addons/mysql/ 只读查询结果。 */
+export interface MysqlAddonResponse {
+  /** 项目是否已成功启用 MySQL；首次申请中为 false，预览实例释放后仍为 true。 */
+  enabled: boolean;
+  preview: MysqlConnectionResponse<MysqlPreviewStatus>;
+  prod: MysqlConnectionResponse<MysqlProdStatus>;
+}

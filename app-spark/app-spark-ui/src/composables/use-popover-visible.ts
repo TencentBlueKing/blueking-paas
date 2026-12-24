@@ -1,6 +1,7 @@
 import { ref } from 'vue';
 
 interface PopoverInstance {
+  show?: () => void;
   hide?: () => void;
 }
 
@@ -30,6 +31,9 @@ export const usePopoverVisible = () => {
     },
     onAfterHidden: () => {
       visible.value = false;
+    },
+    open: () => {
+      popoverRef.value?.show?.();
     },
     close: () => {
       popoverRef.value?.hide?.();

@@ -25,7 +25,10 @@ from django.urls import reverse
 from django_dynamic_fixture import G
 
 from paasng.platform.applications.constants import ApplicationRole
+from paasng.platform.engine.constants import OperationTypes
 from paasng.platform.engine.models.deployment import Deployment
+from paasng.platform.engine.models.offline import OfflineOperation
+from paasng.platform.engine.models.operations import ModuleEnvironmentOperations
 from paasng.platform.engine.utils.query import get_latest_deploy_options
 from paasng.platform.engine.workflow import DeploymentCoordinator
 from paasng.platform.environments.constants import EnvRoleOperation
@@ -236,6 +239,97 @@ class TestDeploymentViewSet:
         assert resp.status_code == 201
         assert deployment is not None
         assert resp.json() == {"deployment_id": str(deployment.id), "stream_url": f"/streams/{deployment.id}"}
+
+    @pytest.mark.usefixtures("_init_tmpls")
+    def test_deploy_with_description(self, api_client, bk_app_full, bk_module_full):
+        """创建部署时传入部署备注, 应持久化并返回在部署历史中."""
+        url = f"/api/bkapps/applications/{bk_app_full.code}/modules/{bk_module_full.name}/envs/stag/deployments/"
+        with mock.patch("paasng.platform.engine.views.deploy.DeployTaskRunner"):
+            resp = api_client.post(
+                url,
+                data={
+                    "version_type": VersionType.BRANCH.value,
+                    "version_name": "bar",
+                    "revision": "baz",
+                    "description": "fix login bug",
+                },
+            )
+
+        assert resp.status_code == 201, resp.json()
+        deployment = Deployment.objects.get(pk=resp.json()["deployment_id"])
+        assert deployment.description == "fix login bug"
+
+        history_resp = api_client.get(
+            f"/api/bkapps/applications/{bk_app_full.code}/modules/{bk_module_full.name}/deployments/lists/"
+        )
+        assert history_resp.status_code == 200
+        assert history_resp.json()["results"][0]["description"] == "fix login bug"
+
+    @pytest.mark.usefixtures("_init_tmpls")
+    def test_deploy_without_description_defaults_to_empty(self, api_client, bk_app_full, bk_module_full):
+        """未传部署备注时, 部署记录的备注应为空字符串"""
+        url = f"/api/bkapps/applications/{bk_app_full.code}/modules/{bk_module_full.name}/envs/stag/deployments/"
+        with mock.patch("paasng.platform.engine.views.deploy.DeployTaskRunner"):
+            resp = api_client.post(
+                url,
+                data={
+                    "version_type": VersionType.BRANCH.value,
+                    "version_name": "bar",
+                    "revision": "baz",
+                },
+            )
+
+        assert resp.status_code == 201, resp.json()
+        deployment = Deployment.objects.get(pk=resp.json()["deployment_id"])
+        assert deployment.description == ""
+
+    @pytest.mark.usefixtures("_init_tmpls")
+    def test_deploy_operations_history_contains_description(self, api_client, bk_app_full, bk_module_full):
+        """部署操作历史中, 部署记录通过 deployment.description 返回备注, 下架记录无 deployment"""
+        deploy_url = (
+            f"/api/bkapps/applications/{bk_app_full.code}/modules/{bk_module_full.name}/envs/stag/deployments/"
+        )
+        with mock.patch("paasng.platform.engine.views.deploy.DeployTaskRunner"):
+            resp = api_client.post(
+                deploy_url,
+                data={
+                    "version_type": VersionType.BRANCH.value,
+                    "version_name": "bar",
+                    "revision": "baz",
+                    "description": "fix login bug",
+                },
+            )
+        assert resp.status_code == 201, resp.json()
+
+        offline_op = OfflineOperation.objects.create(
+            app_environment=bk_module_full.get_envs("stag"),
+            operator=bk_app_full.owner,
+            source_type="svn",
+            source_location="svn://local-svn/app/trunk",
+            source_version_type="trunk",
+            source_version_name="trunk",
+            source_revision="1000",
+            tenant_id=bk_app_full.tenant_id,
+        )
+        ModuleEnvironmentOperations.objects.create(
+            application=bk_app_full,
+            app_environment=bk_module_full.get_envs("stag"),
+            operator=bk_app_full.owner,
+            operation_type=OperationTypes.OFFLINE.value,
+            object_uid=offline_op.pk,
+            tenant_id=bk_app_full.tenant_id,
+        )
+
+        history_resp = api_client.get(
+            f"/api/bkapps/applications/{bk_app_full.code}/modules/{bk_module_full.name}/deploy_operations/lists/"
+        )
+        assert history_resp.status_code == 200
+        results = history_resp.json()["results"]
+        deployment_results = [item for item in results if item["operation_type"] == OperationTypes.ONLINE.value]
+        offline_results = [item for item in results if item["operation_type"] == OperationTypes.OFFLINE.value]
+        assert deployment_results[0]["deployment"]["description"] == "fix login bug"
+        assert offline_results[0]["deployment"] is None
+        assert "description" not in offline_results[0]
 
     def test_deploy_conflict(self, api_client, bk_app, bk_module, bk_stag_env):
         url = reverse("api.deploy", kwargs={"code": bk_app.code, "environment": "stag"})

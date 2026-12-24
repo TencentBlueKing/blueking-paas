@@ -126,6 +126,7 @@ class DeploymentCreateMixin:
                     operator=operator.pk,
                     version_info=version_info,
                     advanced_options=params["advanced_options"],
+                    description=params.get("description") or "",
                 )
                 coordinator.set_deployment(deployment)
                 # Start a background deploy task

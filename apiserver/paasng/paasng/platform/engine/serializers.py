@@ -101,11 +101,21 @@ class CreateDeploymentSLZ(serializers.Serializer):
         required=False,
         help_text="版本信息, 如 hash(git版本)/version(源码包); 如果根据 smart_revision 能查询到 revision, 则不使用该值",
     )
+    description = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=100,
+        default="",
+        error_messages={"max_length": _("部署备注不能超过 {max_length} 个字符")},
+        help_text="部署备注",
+    )
 
     advanced_options = DeploymentAdvancedOptionsSLZ(required=False, default={})
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
+        attrs["description"] = attrs.get("description") or ""
 
         if attrs["version_type"] == VersionType.IMAGE.value and not self._is_expected_revision(attrs.get("revision")):
             # 云原生应用选择已构建的镜像部署时, version_type 传入了 image
@@ -180,6 +190,7 @@ class DeploymentSLZ(serializers.ModelSerializer):
             "release_int_requested_at",
             "has_requested_int",
             "bkapp_revision_id",
+            "description",
         ]
 
     def get_repo_info(self, obj: Deployment) -> dict:

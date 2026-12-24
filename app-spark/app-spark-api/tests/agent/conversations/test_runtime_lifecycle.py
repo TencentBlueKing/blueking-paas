@@ -285,10 +285,28 @@ async def test_the_end_of_a_turn_renews_its_runtime(provider, conversation):
 
 
 async def test_a_turn_that_broke_mid_stream_still_renews_its_runtime(provider, conversation):
-    chunks = await collect_stream(FakeRun([b"data: {}\n\n"], error=RuntimeError("reset")), conversation)
+    chunks = await collect_stream(
+        FakeRun([b"data: {}\n\n"], error=RuntimeError("internal-secret-reset")), conversation
+    )
 
     assert b"RUN_ERROR" in chunks[-1]
+    assert b"internal-secret-reset" not in chunks[-1]
+    assert services.STREAM_BROKEN_MESSAGE.encode() in chunks[-1]
     assert provider.extended == [str(conversation.id)]
+
+
+async def test_a_turn_that_broke_with_domain_error_emits_safe_error_message(provider, conversation):
+    from app_spark_api.agent.runtime.exceptions import AgentUnavailableError
+    from app_spark_api.utils.api_errors.error_codes import error_codes
+
+    chunks = await collect_stream(
+        FakeRun([b"data: {}\n\n"], error=AgentUnavailableError("http://secret.internal:9999 dropped")),
+        conversation,
+    )
+
+    assert b"RUN_ERROR" in chunks[-1]
+    assert b"secret.internal" not in chunks[-1]
+    assert str(error_codes.AGENT_UNAVAILABLE.message).encode() in chunks[-1]
 
 
 async def test_a_failed_renewal_does_not_break_the_finished_turn(provider, conversation, caplog):

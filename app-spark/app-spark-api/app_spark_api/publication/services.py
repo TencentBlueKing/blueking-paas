@@ -24,7 +24,7 @@
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import attrs
 import httpx2
@@ -66,9 +66,10 @@ from app_spark_api.publication.exceptions import (
     PublicationVersionNotFoundError,
 )
 from app_spark_api.publication.models import BkPaaSAppBinding, PublicationTask
+from app_spark_api.utils.concurrency import complete_even_if_cancelled
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine
+    from collections.abc import Callable
     from datetime import datetime
 
 logger = logging.getLogger(__name__)
@@ -181,7 +182,7 @@ async def start_publish(
 
     # 浏览器断开时 Django 会取消正在处理的请求。创建应用一旦开始就要做完，否则开发者中心里建好了应用，
     # 这边却没记下绑定。应用 ID 就是项目 ID，规则由开发者中心校验。
-    await _complete_even_if_cancelled(_bind_and_queue(task, project, factory, project.id, name))
+    await complete_even_if_cancelled(_bind_and_queue(task, project, factory, project.id, name))
     return task
 
 
@@ -306,7 +307,7 @@ async def interrupt_publish(project: Project, operator: str) -> None:
         raise PublicationInterruptConflictError(steps.MSG_INTERRUPT_REQUESTED)
 
     # 浏览器断开时也要做完：调用失败要把中断标记清掉，否则用户在部署结束前都没法再中断。
-    await _complete_even_if_cancelled(_request_interruption(task, binding, operator, requested_at))
+    await complete_even_if_cancelled(_request_interruption(task, binding, operator, requested_at))
 
 
 async def _get_running_publish(project: Project) -> PublicationTask:
@@ -347,7 +348,7 @@ async def start_unpublish(project: Project, operator: str) -> PublicationTask:
     task = await sync_to_async(_create_unpublish_task)(project, operator)
 
     # 浏览器断开时也要做完：归档一旦发出，就要记下归档操作 ID 并开始轮询，否则只能等兜底超时。
-    await _complete_even_if_cancelled(_submit_and_poll_archive(task))
+    await complete_even_if_cancelled(_submit_and_poll_archive(task))
     return task
 
 
@@ -543,16 +544,3 @@ def _build_failure(
 async def clear_unseen_result(project: Project) -> None:
     """Stop opening the latest result by itself once the owner has looked at it."""
     await PublicationTask.objects.filter(project=project, result_seen=False).finished().aupdate(result_seen=True)
-
-
-async def _complete_even_if_cancelled[T](coro: Coroutine[Any, Any, T]) -> T:
-    """Run coro to its end even if the caller is cancelled meanwhile, then let the cancellation through."""
-    inner = asyncio.ensure_future(coro)
-    try:
-        return await asyncio.shield(inner)
-    except asyncio.CancelledError:
-        await asyncio.wait({inner})
-        # 取出结果，避免它的异常在日志里报成「从没被取回」；调用方要的是取消，照常抛出取消。
-        if not inner.cancelled():
-            inner.exception()
-        raise

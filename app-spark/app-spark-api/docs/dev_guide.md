@@ -20,7 +20,7 @@ cp conf.yaml.tpl settings_local.yaml
   - `AGENT_MODEL_SOURCE` 设为 `direct`，`AGENT_DIRECT_MODEL_CONFIG.model` 设为 `fake:write-file`（假模型）
 - 可选：
   - `LLM_SOURCE`：设为 `fake`，否则项目自动命名会因为没配 bkaidev 而失败
-  - `RABBITMQ_*`：要跑自动命名、发布这些 Celery 任务时必填
+  - `RABBITMQ_*`：使用项目自动命名或发布时必填
   - `BK_API_URL_TMPL`、`TOKEN_AUTH_ENDPOINT`、`USER_ACCESS_TOKEN_APP_CODE` / `USER_ACCESS_TOKEN_APP_SECRET`：改用 bkaidev 模型时必填，见[使用 bkaidev 模型](agent_llm.md#使用-bkaidev-模型)
   - `BLOBSTORE_BKREPO_CONFIG`：要发布到开发者中心时必填
   - `LOG_LEVEL`、`DEBUG`
@@ -36,13 +36,15 @@ uv run uvicorn app_spark_api.asgi:application --reload
 必须用 ASGI 服务器（uvicorn）启动。会话接口要把 Agent 的事件流边收边转发，在 WSGI 下这个流会被缓冲到结束才吐出来，
 等于失去流式的意义。日志默认以 `INFO` 级别写到控制台，可用 `LOG_LEVEL` 调整。
 
-另开一个进程跑 Celery worker，项目自动命名、发布都在这里执行：
+另开一个进程跑 Celery worker，项目自动命名和发布在这里执行：
 
 ```bash
 uv run celery -A app_spark_api.celery worker --loglevel=INFO
 ```
 
 `RABBITMQ_*` 都没配时用占位默认值，worker 能起来、启动时不探测队列，但任务投递不出去。
+
+从一句话创建项目后的首条消息发送由 API 进程内异步完成，不依赖 Celery worker；只调试对话时可以不启动 worker，详见[对话状态](conversation.md)。
 
 ## 调用接口
 

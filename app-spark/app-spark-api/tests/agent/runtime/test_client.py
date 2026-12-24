@@ -27,6 +27,7 @@ OS-level connection refusal rather than an assumption about which exception http
 
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
 from typing import TYPE_CHECKING
@@ -47,6 +48,7 @@ from app_spark_api.agent.runtime.exceptions import (
     AgentAskUserValidationError,
     AgentBusyError,
     AgentPreviewPortTakenError,
+    AgentRunStartTimeout,
     AgentUnavailableError,
 )
 
@@ -486,6 +488,60 @@ async def test_attaching_to_a_run_streams_its_events() -> None:
     assert sent[0].headers["Accept"] == "text/event-stream"
 
 
+@pytest.mark.parametrize("operation", ["start", "attach"])
+async def test_silent_runtime_cannot_hold_stream_handshake_forever(operation):
+    requests = []
+
+    async def never_answer(request):
+        requests.append(request.url.path)
+        await asyncio.Event().wait()
+
+    client = AgentRuntimeClient(HANDLE, timeout_seconds=0.02, transport=httpx2.MockTransport(never_answer))
+    async with asyncio.timeout(1):
+        if operation == "start":
+            with pytest.raises(AgentRunStartTimeout):
+                await client.start_run(content="hello", context_version=0, run_id="first")
+            assert requests == ["/runs", "/runs/first/stream"]
+        else:
+            with pytest.raises(AgentUnavailableError):
+                await client.attach_run("first")
+            assert requests == ["/runs/first/stream"]
+
+
+async def test_lost_post_headers_reattach_once_without_limiting_stream_duration():
+    requests = []
+
+    async def slow_body():
+        await asyncio.sleep(0.05)
+        yield b"data: {}\n\n"
+
+    async def handle(request):
+        requests.append((request.method, request.url.path))
+        if request.method == "POST":
+            await asyncio.Event().wait()
+        return httpx2.Response(200, content=slow_body())
+
+    client = AgentRuntimeClient(HANDLE, timeout_seconds=0.02, transport=httpx2.MockTransport(handle))
+    async with asyncio.timeout(1):
+        run = await client.start_run(content="hello", context_version=0, run_id="first")
+        assert [chunk async for chunk in run.aiter_bytes()] == [b"data: {}\n\n"]
+    assert requests == [("POST", "/runs"), ("GET", "/runs/first/stream")]
+
+
+async def test_refusal_body_also_has_a_deadline():
+    async def silent_body():
+        await asyncio.Event().wait()
+        yield b""
+
+    def refuse(request):
+        return httpx2.Response(409, content=silent_body())
+
+    client = AgentRuntimeClient(HANDLE, timeout_seconds=0.02, transport=httpx2.MockTransport(refuse))
+    async with asyncio.timeout(1):
+        with pytest.raises(AgentUnavailableError, match="start a run"):
+            await client.start_run(content="hello", context_version=0)
+
+
 async def test_attaching_to_a_run_not_in_progress_returns_none() -> None:
     client = runtime_answering({"/runs/run-1/stream": (404, b'{"detail":"No such run in progress."}')})
 
@@ -504,6 +560,121 @@ async def test_attaching_that_cannot_reach_the_runtime_is_a_runtime_failure(
 ) -> None:
     with pytest.raises(AgentUnavailableError, match="attach to run run-1"):
         await AgentRuntimeClient(dead_handle).attach_run("run-1")
+
+
+async def test_attach_run_closes_response_and_client_and_wraps_http_error_on_refusal_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed_response = False
+    closed_client = False
+
+    class RecordingResponse:
+        status_code = 500
+
+        async def aread(self) -> bytes:
+            raise httpx2.ReadTimeout("timed out reading error body")
+
+        async def aclose(self) -> None:
+            nonlocal closed_response
+            closed_response = True
+
+    class RecordingClient:
+        def build_request(self, method: str, url: str, **kwargs: object) -> object:
+            return (method, url, kwargs)
+
+        async def send(self, request: object, *, stream: bool = False) -> RecordingResponse:
+            return RecordingResponse()
+
+        async def aclose(self) -> None:
+            nonlocal closed_client
+            closed_client = True
+
+    client = runtime_answering({})
+    monkeypatch.setattr(client, "_new_http_client", lambda _timeout: RecordingClient())
+
+    with pytest.raises(AgentUnavailableError, match="attach to run run-1"):
+        await client.attach_run("run-1")
+
+    assert closed_response is True
+    assert closed_client is True
+
+
+async def test_start_run_wraps_http_error_on_refusal_read_instead_of_response_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed_response = False
+    closed_client = False
+
+    class UnreadConflictResponse:
+        status_code = 409
+
+        async def aread(self) -> bytes:
+            raise httpx2.ReadTimeout("timed out reading 409 body")
+
+        def json(self) -> object:
+            raise httpx2.ResponseNotRead
+
+        async def aclose(self) -> None:
+            nonlocal closed_response
+            closed_response = True
+
+    class RecordingClient:
+        def build_request(self, method: str, url: str, **kwargs: object) -> object:
+            return (method, url, kwargs)
+
+        async def send(self, request: object, *, stream: bool = False) -> UnreadConflictResponse:
+            return UnreadConflictResponse()
+
+        async def aclose(self) -> None:
+            nonlocal closed_client
+            closed_client = True
+
+    client = runtime_answering({})
+    monkeypatch.setattr(client, "_new_http_client", lambda _timeout: RecordingClient())
+
+    with pytest.raises(AgentUnavailableError, match="start a run"):
+        await client.start_run(content="hi", context_version=0, run_id="run-1")
+
+    assert closed_response is True
+    assert closed_client is True
+
+
+async def test_attach_run_still_closes_client_when_refusal_response_close_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed_client = False
+
+    class FailingCloseResponse:
+        status_code = 404
+        text = "not found"
+
+        async def aread(self) -> bytes:
+            return b"not found"
+
+        def json(self) -> object:
+            raise json.JSONDecodeError("not json", "not found", 0)
+
+        async def aclose(self) -> None:
+            raise httpx2.CloseError("close failed")
+
+    class RecordingClient:
+        def build_request(self, method: str, url: str, **kwargs: object) -> object:
+            return (method, url, kwargs)
+
+        async def send(self, request: object, *, stream: bool = False) -> FailingCloseResponse:
+            return FailingCloseResponse()
+
+        async def aclose(self) -> None:
+            nonlocal closed_client
+            closed_client = True
+
+    client = runtime_answering({})
+    monkeypatch.setattr(client, "_new_http_client", lambda _timeout: RecordingClient())
+
+    with pytest.raises(AgentUnavailableError, match="attach to run run-1"):
+        await client.attach_run("run-1")
+
+    assert closed_client is True
 
 
 async def test_agent_run_aclose_still_closes_client_when_response_close_fails() -> None:

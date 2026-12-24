@@ -15,6 +15,7 @@
 # to the current version of the project delivered to anyone in the future.
 
 from datetime import datetime
+from enum import StrEnum
 from typing import Annotated, Any, Self
 from uuid import UUID
 
@@ -143,6 +144,17 @@ class ConversationResponse(Schema):
     closed_at: datetime | None = Field(description="会话结束时间；仍然活着时为 null")
 
 
+class DeliveryHint(StrEnum):
+    """活跃会话最新一条待后台发送消息的只读状态提示。
+
+    * SENDING：仍在等待上限内准备并发送，尚无该轮运行或回写证据；
+    * UNCONFIRMED：已超过等待上限且仍无运行或回写证据，前端应停止高频轮询并允许人工重新检查或重发。
+    """
+
+    SENDING = "sending"
+    UNCONFIRMED = "unconfirmed"
+
+
 class RuntimeStateResponse(Schema):
     """一个会话，包含服务端的持久化状态如上下文版本、UI 事件游标等。
 
@@ -195,6 +207,13 @@ class RuntimeStateResponse(Schema):
     pending_questions: list[PendingQuestionSchema] = Field(
         default_factory=list,
         description="当前挂起等待用户回答的结构化提问列表；没有待回答提问或没有活跃 Runtime 时为空列表",
+    )
+    delivery_hint: DeliveryHint | None = Field(
+        default=None,
+        description=(
+            "活跃会话最新一条待后台发送消息的只读状态提示：sending 表示仍在准备并发送；"
+            "unconfirmed 表示已超过等待上限且仍无运行或回写证据；null 表示无需等待"
+        ),
     )
 
 
@@ -343,6 +362,7 @@ class UserMessageHistoryRecord(Schema):
     created_at: datetime
     content: str
     attachments: list[AttachmentResponse] = Field(default_factory=list, description="随这条输入发出的文件附件")
+    delivery_error: str = Field(default="", description="后台发送失败原因；未失败时为空字符串")
 
 
 class ConversationHistoryRecord(Schema):

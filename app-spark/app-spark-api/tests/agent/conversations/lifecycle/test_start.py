@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+import httpx2
 import pytest
 
 from app_spark_api.agent.conversations import services
@@ -32,6 +33,7 @@ from app_spark_api.agent.conversations.lifecycle import start
 from app_spark_api.agent.conversations.models import Conversation, ConversationAttachment, ConversationUserMessage
 from app_spark_api.agent.model_catalog import services as model_catalog_services
 from app_spark_api.agent.runtime import AskUserResponseInput
+from app_spark_api.agent.runtime.exceptions import AgentBusyError, AgentRunStartTimeout, AgentUnavailableError
 from app_spark_api.core.projects.models import Project
 from app_spark_api.infras.bkaidev import GatewayModel, GatewayModelProperty
 from tests.agent.conversations.support import HANDLE, FakeClient, FakeProvider, FakeRun, install_fake_provider
@@ -271,3 +273,44 @@ async def test_answering_questions_skips_user_message_but_keeps_vision_guard(con
     assert turn["image_input"] is False
     # Only the earlier fixture message exists; answering questions does not append an empty user message.
     assert await ConversationUserMessage.objects.filter(conversation=conversation).acount() == 1
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected_preserved"),
+    [
+        (AgentRunStartTimeout("headers timed out"), True),
+        (AgentUnavailableError("read drop"), True),
+        (AgentUnavailableError("remote closed"), True),
+        (AgentBusyError("busy"), False),
+        (AgentUnavailableError("connect refused"), False),
+    ],
+)
+async def test_start_run_preserves_user_message_only_on_uncertain_submit_errors(
+    provider, conversation, monkeypatch, exc, expected_preserved
+):
+    """Interactive turns share uncertain-error classification with background delivery."""
+    if isinstance(exc, AgentUnavailableError):
+        if str(exc) == "read drop":
+            exc.__cause__ = httpx2.ReadError("reset")
+        elif str(exc) == "remote closed":
+            exc.__cause__ = httpx2.RemoteProtocolError("closed")
+        else:
+            exc.__cause__ = httpx2.ConnectError("refused")
+
+    class FailingClient(FakeClient):
+        async def start_run(self, **_kwargs: Any) -> FakeRun:
+            raise exc
+
+    async def open_client(_conversation: Conversation, **_kwargs: Any) -> FailingClient:
+        return FailingClient(HANDLE)
+
+    async def already_warm(_conversation: Conversation, _client: Any, health: RuntimeHealth) -> RuntimeHealth:
+        return health
+
+    monkeypatch.setattr(start, "open_client", open_client)
+    monkeypatch.setattr(start, "resume_if_cold", already_warm)
+
+    with pytest.raises(type(exc)):
+        await start.start_run(conversation, content="hello")
+
+    assert await ConversationUserMessage.objects.filter(conversation=conversation).aexists() is expected_preserved

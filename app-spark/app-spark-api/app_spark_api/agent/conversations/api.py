@@ -30,6 +30,7 @@ from ninja import File, Path, Query, Router, Status, UploadedFile
 from ninja.pagination import paginate
 
 from app_spark_api.agent.conversations import attachments, history, preview, services
+from app_spark_api.agent.conversations.delivery.state import is_delivery_pending
 from app_spark_api.agent.conversations.entities import (
     AttachmentResponse,
     ConversationHistoryResponse,
@@ -51,6 +52,7 @@ from app_spark_api.entities import ERROR_RESPONSES
 from app_spark_api.infras.accounts.auth import get_authenticated_user, login_required
 from app_spark_api.infras.accounts.credentials import get_user_credential
 from app_spark_api.utils.api_errors.error_codes import error_codes
+from app_spark_api.utils.concurrency import uninterruptible
 from app_spark_api.utils.http import ClosingStreamingHttpResponse
 
 if TYPE_CHECKING:
@@ -163,6 +165,9 @@ async def start_run(
     # 透传的是原始字节，而不是 ninja 的 ``SSE[Schema]``：本服务不需要认识 AG-UI 的事件结构，
     # 每个 token delta 都做一次 pydantic 校验加 JSON 重新序列化也纯属浪费。
     conversation = await _get_conversation(request, project_id, number)
+    # 后台消息还在启动 Runtime 准备发送时拒绝并发发起新轮次，防止第二条消息抢占同一工作区或打乱顺序。
+    if conversation.is_live and await is_delivery_pending(conversation):
+        raise error_codes.AGENT_BUSY
 
     # 所有 ORM 操作都必须在返回 StreamingHttpResponse 之前做完：生成器要跑到 run 结束为止，
     # 中途碰 ORM 会把一条数据库连接钉在一次可能长达数分钟的 run 上。
@@ -323,6 +328,7 @@ async def stop_run(
     url_name="conversations-close",
     summary="结束一个仍然活跃的会话",
 )
+@uninterruptible
 async def close_conversation(
     request: HttpRequest,
     number: int,
@@ -388,7 +394,6 @@ async def list_history(
     exclude_run_id: str | None = Query(
         None,
         min_length=1,
-        max_length=64,
         description="排除指定 run（通常为正在附着的实时流）的 ui_event 并从其首条事件之前切页，保留该轮用户输入",
     ),
 ) -> ConversationHistoryResponse:
@@ -562,4 +567,5 @@ def _to_state(conversation: Conversation, state: ConversationState) -> RuntimeSt
         runtime_ready=state.runtime_ready,
         run_id=state.run_id,
         pending_questions=[PendingQuestionSchema.from_runtime(item) for item in state.pending_questions],
+        delivery_hint=state.delivery_hint,
     )

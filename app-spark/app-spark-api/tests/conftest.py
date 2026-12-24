@@ -23,8 +23,10 @@ import os
 import pytest
 from django.urls import get_script_prefix, set_script_prefix
 
+from app_spark_api.agent.conversations.models import Conversation
 from app_spark_api.core.projects.models import Project
 from app_spark_api.infras.bk_paas import BkPaaSClient
+from tests.fakes.agent_runtime import FakeAgentRuntime
 from tests.helpers import create_user
 from tests.infras.bk_paas.fake_standalone_services import FakeStandaloneServices
 from tests.infras.forgejo.fake import FakeForgejo, repo_server_config
@@ -113,3 +115,15 @@ def project(bk_user):
         owner=bk_user,
         tenant_id=bk_user.tenant_id,
     )
+
+
+@pytest.fixture()
+def conversation(project, bk_user) -> Conversation:
+    """Create a live Conversation owned by the current BlueKing user inside ``project``."""
+    return Conversation.objects.create_for_project(project, owner=bk_user.pk)
+
+
+@pytest.fixture()
+def fake_agent_runtime(monkeypatch) -> FakeAgentRuntime:
+    """Point conversation services at an isolated in-memory Agent Runtime fake."""
+    return FakeAgentRuntime.install(monkeypatch)

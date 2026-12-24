@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
 
 import { createPinia, setActivePinia } from 'pinia';
+import { watch } from 'vue';
 import RequestError from '../http/fetch/request-error.ts';
 import type { RuntimeStateResponse } from '../http/types.ts';
 import { callsOf, handlers, resetApi } from '../test-support/http-api.ts';
@@ -927,7 +928,7 @@ test('附着长运行时向历史接口传 exclude_run_id，且翻看被切页�
   const loaded = await store.loadEarlierHistory();
   assert.equal(loaded, true);
   assert.equal(store.hasEarlierHistory, false);
-  // 自动越过全为 run-2 的 cursor-p2，补回第一轮 + 第二轮用户消息，不重复出现 run-2 的历史切片，也不残留 welcome。
+  // 自动越过全为 run-2 的 cursor-p2，补回第一轮 + 第二轮用户消息，不重复出现 run-2 的历史切片。
   assert.deepEqual(
     store.messages.map(m => [m.role, m.blocks.find(b => b.type === 'text')?.text]),
     [
@@ -1129,4 +1130,508 @@ test('附着握手成功后若拉取历史失败，立即中止已打开的实�
 
   assert.equal(aborted, true);
   assert.equal(store.messages[0].id, 'history-error');
+});
+
+test('切换会话时立即移除旧消息，空会话不插入示例消息', async () => {
+  store.messages.push({ id: 'old', role: 'user', blocks: [{ type: 'text', text: '上一段对话' }] });
+  serverState = conversationState({ number: 2, conversation_id: 'c2', is_live: false });
+  handlers.listHistory = async () => {
+    assert.deepEqual(store.messages, []);
+    return { records: [], next_cursor: null, last_seq: 0 };
+  };
+  await store.openConversation(2);
+  assert.deepEqual(store.messages, []);
+});
+
+test('后台消息 delivery_hint=sending 时展示落库的用户输入、不拉预览，并在转为 running 后自动附着实时流', async (t) => {
+  const scheduledTimers: Array<() => void> = [];
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  });
+
+  let stateReads = 0;
+  const sse = controlledSse();
+  handlers.listConversations = async () => ({
+    items: [{ number: NUMBER, conversation_id: 'c1', is_live: true, created_at: '', closed_at: null }],
+    count: 1,
+  });
+  handlers.getConversation = async () => {
+    stateReads += 1;
+    if (stateReads === 1) {
+      return conversationState({
+        running: false,
+        run_id: null,
+        runtime_ready: false,
+        delivery_hint: 'sending',
+      });
+    }
+    if (stateReads === 2) {
+      return conversationState({
+        running: true,
+        run_id: RUN,
+        runtime_ready: true,
+        delivery_hint: null,
+      });
+    }
+    return conversationState({
+      running: false,
+      run_id: null,
+      ui_event_seq: 3,
+      runtime_ready: true,
+      delivery_hint: null,
+    });
+  };
+  handlers.listHistory = async () => ({
+    records: [
+      {
+        ui_event: null,
+        user_message: { id: 1, run_id: RUN, after_seq: 0, created_at: '2026-01-01T00:00:00Z', content: '做个番茄钟', attachments: [], delivery_error: '' },
+      },
+    ],
+    next_cursor: null,
+    last_seq: 0,
+  });
+  handlers.streamConversationRun = async () => sse.response;
+  handlers.startConversationPreview = async () => ({ outcome: 'starting' });
+
+  // 仅拦截 2s 的追赶轮询定时器，保留 0ms 的 settle 定时器。
+  globalThis.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    if (delay && delay >= 1000) {
+      scheduledTimers.push(() => fn(...args));
+      return scheduledTimers.length as unknown as ReturnType<typeof setTimeout>;
+    }
+    return origSetTimeout(fn, delay, ...args);
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+    if (typeof id === 'number' && id > 0 && id <= scheduledTimers.length) return;
+    origClearTimeout(id);
+  }) as typeof clearTimeout;
+
+  await store.enterProject(PROJECT);
+
+  assert.equal(store.status, 'thinking');
+  assert.equal(store.busy, true);
+  assert.equal(store.deliveryHint, 'sending');
+  assert.equal(callsOf('startConversationPreview').length, 0);
+  assert.equal(store.messages.length, 1);
+  assert.equal(store.messages[0].id, 'user-1');
+  assert.equal(store.messages[0].role, 'user');
+  assert.equal(store.messages[0].blocks[0].text, '做个番茄钟');
+
+  // 接流和拉历史之间也要保留首句，不能短暂清空或出现重复输入。
+  const prompts: string[][] = [];
+  const stopWatching = watch(
+    () => store.messages.filter(item => item.role === 'user').map(item => item.blocks[0].text ?? ''),
+    value => prompts.push(value),
+    { flush: 'sync', immediate: true },
+  );
+  t.after(stopWatching);
+
+  // 触发下一拍轮询：后端转为 running=true，前端自动重绑并附着到实时流。
+  assert.equal(scheduledTimers.length, 1);
+  scheduledTimers.shift()!();
+  await settle();
+  await settle();
+
+  assert.deepEqual(
+    callsOf('streamConversationRun').map(args => args.slice(0, 3)),
+    [[PROJECT, NUMBER, RUN]],
+  );
+  sse.send({ type: 'RUN_STARTED', runId: RUN });
+  sse.send({ type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' });
+  sse.send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: '已开始制作番茄钟' });
+  sse.send({ type: 'TEXT_MESSAGE_END', messageId: 'm1' });
+  sse.send({ type: 'RUN_FINISHED' });
+  sse.close();
+  await settle();
+
+  assert.equal(store.status, 'idle');
+  assert.equal(store.deliveryHint, null);
+  assert.equal(store.messages[0].id, 'user-1');
+  for (const inputs of prompts) assert.deepEqual(inputs, ['做个番茄钟']);
+  assert.equal(store.messages[1].blocks.find(b => b.type === 'text')?.text, '已开始制作番茄钟');
+});
+
+test('后台消息在两拍轮询之间直接跑完时，自动重绑并渲染落库历史', async (t) => {
+  const scheduledTimers: Array<() => void> = [];
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  });
+
+  let stateReads = 0;
+  handlers.getConversation = async () => {
+    stateReads += 1;
+    return stateReads === 1
+      ? conversationState({
+        running: false,
+        run_id: null,
+        delivery_hint: 'sending',
+      })
+      : conversationState({
+        running: false,
+        run_id: null,
+        ui_event_seq: 2,
+        delivery_hint: null,
+      });
+  };
+  let historyReads = 0;
+  handlers.listHistory = async () => {
+    historyReads += 1;
+    if (historyReads === 1) {
+      return {
+        records: [
+          {
+            ui_event: null,
+            user_message: { id: 1, run_id: RUN, after_seq: 0, created_at: '2026-01-01T00:00:00Z', content: '快速任务', attachments: [], delivery_error: '' },
+          },
+        ],
+        next_cursor: null,
+        last_seq: 0,
+      };
+    }
+    return {
+      records: [
+        {
+          ui_event: null,
+          user_message: { id: 1, run_id: RUN, after_seq: 0, created_at: '2026-01-01T00:00:00Z', content: '快速任务', attachments: [], delivery_error: '' },
+        },
+        {
+          ui_event: { seq: 1, run_id: RUN, event: { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' } },
+          user_message: null,
+        },
+        {
+          ui_event: { seq: 2, run_id: RUN, event: { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: '已完成' } },
+          user_message: null,
+        },
+      ],
+      next_cursor: null,
+      last_seq: 2,
+    };
+  };
+
+  globalThis.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    if (delay && delay >= 1000) {
+      scheduledTimers.push(() => fn(...args));
+      return scheduledTimers.length as unknown as ReturnType<typeof setTimeout>;
+    }
+    return origSetTimeout(fn, delay, ...args);
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+    if (typeof id === 'number' && id > 0 && id <= scheduledTimers.length) return;
+    origClearTimeout(id);
+  }) as typeof clearTimeout;
+
+  await store.enterProject(PROJECT, NUMBER);
+  assert.equal(store.status, 'thinking');
+  assert.equal(scheduledTimers.length, 1);
+
+  scheduledTimers.shift()!();
+  await settle();
+  await settle();
+
+  assert.equal(store.status, 'idle');
+  assert.equal(store.uiEventSeq, 2);
+  assert.equal(store.messages[0].blocks[0].text, '快速任务');
+  assert.equal(store.messages[1].blocks.find(b => b.type === 'text')?.text, '已完成');
+});
+
+test('后台消息发送失败（轮询发现或刷新直接进入）时重读历史展示 deliveryError 并放开输入框', async (t) => {
+  const scheduledTimers: Array<() => void> = [];
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  });
+
+  let stateReads = 0;
+  handlers.getConversation = async () => {
+    stateReads += 1;
+    return stateReads === 1
+      ? conversationState({ running: false, delivery_hint: 'sending' })
+      : conversationState({ running: false, delivery_hint: null });
+  };
+  let historyReads = 0;
+  handlers.listHistory = async () => {
+    historyReads += 1;
+    return {
+      records: [
+        {
+          ui_event: null,
+          user_message: {
+            id: 42,
+            run_id: RUN,
+            after_seq: 0,
+            created_at: '2026-01-01T00:00:00Z',
+            content: '做一个抽奖工具',
+            attachments: [],
+            delivery_error: historyReads === 1 ? '' : 'The agent runtime is unavailable.',
+          },
+        },
+      ],
+      next_cursor: null,
+      last_seq: 0,
+    };
+  };
+
+  globalThis.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    if (delay && delay >= 1000) {
+      scheduledTimers.push(() => fn(...args));
+      return scheduledTimers.length as unknown as ReturnType<typeof setTimeout>;
+    }
+    return origSetTimeout(fn, delay, ...args);
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+    if (typeof id === 'number' && id > 0 && id <= scheduledTimers.length) return;
+    origClearTimeout(id);
+  }) as typeof clearTimeout;
+
+  await store.enterProject(PROJECT, NUMBER);
+  assert.equal(store.status, 'thinking');
+
+  scheduledTimers.shift()!();
+  await settle();
+  await settle();
+
+  assert.equal(store.status, 'idle');
+  assert.equal(store.busy, false);
+  assert.equal(store.messages.length, 1);
+  assert.equal(store.messages[0].id, 'user-42');
+  assert.equal(store.messages[0].blocks[0].text, '做一个抽奖工具');
+  assert.equal(store.messages[0].deliveryError, 'The agent runtime is unavailable.');
+
+  // 刷新直接进入已失败的会话时，同样保留原输入和失败原因。
+  await store.enterProject(PROJECT, NUMBER);
+  assert.equal(store.status, 'idle');
+  assert.equal(store.messages[0].id, 'user-42');
+  assert.equal(store.messages[0].deliveryError, 'The agent runtime is unavailable.');
+});
+
+test('delivery_hint=unconfirmed 时不自动轮询，手动重新检查可在实际已运行时转为附着实时流', async () => {
+  const sse = controlledSse();
+  handlers.streamConversationRun = async () => sse.response;
+  handlers.listHistory = async () => ({
+    records: [{
+      user_message: { id: 42, run_id: RUN, after_seq: 0, created_at: '2026-01-01T00:00:00Z', content: '原输入', attachments: [], delivery_error: '' },
+      ui_event: null,
+    }],
+    next_cursor: null,
+    last_seq: 0,
+  });
+  serverState = conversationState({ delivery_hint: 'unconfirmed' });
+
+  await store.enterProject(PROJECT, NUMBER);
+  assert.equal(store.status, 'idle');
+  assert.equal(store.busy, false);
+  assert.equal(store.deliveryHint, 'unconfirmed');
+
+  // 仍然 unconfirmed 时手动复查保持空闲与轻提示。
+  const stillUnconfirmed = await store.recheckConversation();
+  assert.equal(stillUnconfirmed?.delivery_hint, 'unconfirmed');
+  assert.equal(store.busy, false);
+
+  // 若服务端其实已经开始跑这一轮，复查直接附着实时流。
+  serverState = conversationState({ running: true, run_id: RUN, delivery_hint: null });
+  await store.recheckConversation();
+  assert.equal(callsOf('streamConversationRun').length, 1);
+  assert.equal(store.busy, true);
+
+  serverState = conversationState({ running: false, delivery_hint: null });
+  sse.send({ type: 'RUN_FINISHED', runId: RUN });
+  sse.close();
+  await settle();
+  assert.equal(store.busy, false);
+});
+
+test('附着流结束时若服务端已并发启动新 run，不跳水位而是重绑并附着新流', async () => {
+  const sse1 = controlledSse();
+  const sse2 = controlledSse();
+  serverState = conversationState({ running: true, run_id: 'run-1', ui_event_seq: 2 });
+
+  const historyQueries: Array<Record<string, unknown> | undefined> = [];
+  handlers.listHistory = async (_p, _n, query) => {
+    historyQueries.push(query);
+    if (query?.exclude_run_id === 'run-1') {
+      return {
+        records: [
+          {
+            ui_event: null,
+            user_message: { id: 1, run_id: 'run-1', after_seq: 0, created_at: '2026-01-01T00:00:00Z', content: '第一轮', attachments: [] },
+          },
+        ],
+        next_cursor: null,
+        last_seq: 0,
+      };
+    }
+    return {
+      records: [
+        {
+          ui_event: null,
+          user_message: { id: 1, run_id: 'run-1', after_seq: 0, created_at: '2026-01-01T00:00:00Z', content: '第一轮', attachments: [] },
+        },
+        {
+          ui_event: { seq: 1, run_id: 'run-1', event: { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' } },
+          user_message: null,
+        },
+        {
+          ui_event: { seq: 2, run_id: 'run-1', event: { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: '第一轮回复' } },
+          user_message: null,
+        },
+        {
+          ui_event: null,
+          user_message: { id: 2, run_id: 'run-2', after_seq: 2, created_at: '2026-01-01T00:01:00Z', content: '并发第二轮', attachments: [] },
+        },
+      ],
+      next_cursor: null,
+      last_seq: 2,
+    };
+  };
+  handlers.streamConversationRun = async (_p, _n, runId) => (
+    runId === 'run-1' ? sse1.response : sse2.response
+  );
+
+  await store.enterProject(PROJECT, NUMBER);
+  sse1.send({ type: 'RUN_STARTED', runId: 'run-1' });
+  sse1.send({ type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' });
+  sse1.send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: '第一轮回复' });
+  sse1.send({ type: 'TEXT_MESSAGE_END', messageId: 'm1' });
+
+  // run-1 释放锁后另一个标签页立刻启动了 run-2，服务端水位已推进到 run-2。
+  serverState = conversationState({ running: true, run_id: 'run-2', ui_event_seq: 5 });
+  sse1.send({ type: 'RUN_FINISHED' });
+  sse1.close();
+  await settle();
+  await settle();
+
+  // 应重新绑定并附着到 run-2，而不是把水位直接跳到 5 并停在 idle。
+  assert.deepEqual(
+    callsOf('streamConversationRun').map(args => args.slice(0, 3)),
+    [
+      [PROJECT, NUMBER, 'run-1'],
+      [PROJECT, NUMBER, 'run-2'],
+    ],
+  );
+  assert.deepEqual(historyQueries, [
+    { exclude_run_id: 'run-1' },
+    { exclude_run_id: 'run-2' },
+  ]);
+  assert.equal(store.uiEventSeq, 2);
+  assert.equal(store.status, 'thinking');
+
+  sse2.send({ type: 'RUN_STARTED', runId: 'run-2' });
+  sse2.send({ type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' });
+  sse2.send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: '并发第二轮回复' });
+  sse2.send({ type: 'TEXT_MESSAGE_END', messageId: 'm2' });
+  serverState = conversationState({ running: false, run_id: null, ui_event_seq: 6 });
+  sse2.send({ type: 'RUN_FINISHED' });
+  sse2.close();
+  await settle();
+
+  assert.equal(store.status, 'idle');
+  assert.equal(store.uiEventSeq, 6);
+  assert.deepEqual(store.messages.map(m => m.role), ['user', 'assistant', 'user', 'assistant']);
+  assert.equal(store.messages[3].blocks.find(b => b.type === 'text')?.text, '并发第二轮回复');
+});
+
+test('附着流结束时若服务端仍短暂报同一 run_id 运行中，不重复重绑', async () => {
+  const sse = controlledSse();
+  serverState = conversationState({ running: true, run_id: 'run-1', ui_event_seq: 2 });
+  handlers.listHistory = async () => ({
+    records: [
+      {
+        ui_event: null,
+        user_message: { id: 1, run_id: 'run-1', after_seq: 0, created_at: '2026-01-01T00:00:00Z', content: '第一轮', attachments: [] },
+      },
+    ],
+    next_cursor: null,
+    last_seq: 0,
+  });
+  handlers.streamConversationRun = async () => sse.response;
+
+  await store.enterProject(PROJECT, NUMBER);
+  sse.send({ type: 'RUN_STARTED', runId: 'run-1' });
+  sse.send({ type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' });
+  sse.send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: '第一轮回复' });
+  sse.send({ type: 'TEXT_MESSAGE_END', messageId: 'm1' });
+
+  // 仍是同一轮 run-1 在做收尾，不应触发二次附着或重拉历史。
+  const historyCallsBeforeFinish = callsOf('listHistory').length;
+  serverState = conversationState({ running: true, run_id: 'run-1', ui_event_seq: 4 });
+  sse.send({ type: 'RUN_FINISHED' });
+  sse.close();
+  await settle();
+
+  assert.equal(callsOf('streamConversationRun').length, 1);
+  assert.equal(callsOf('listHistory').length, historyCallsBeforeFinish);
+  assert.equal(store.status, 'idle');
+  assert.equal(store.uiEventSeq, 4);
+});
+
+test('delivery_hint=sending 期间拉取历史失败时仍继续追赶轮询，不会永久卡在 thinking', async (t) => {
+  const scheduledTimers: Array<() => void> = [];
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  });
+
+  let stateReads = 0;
+  handlers.getConversation = async () => {
+    stateReads += 1;
+    if (stateReads === 1) {
+      return conversationState({ running: false, delivery_hint: 'sending' });
+    }
+    return conversationState({ running: false, ui_event_seq: 1, delivery_hint: null });
+  };
+  let historyReads = 0;
+  handlers.listHistory = async () => {
+    historyReads += 1;
+    if (historyReads === 1) throw new Error('temporary history failure');
+    return {
+      records: [
+        {
+          ui_event: null,
+          user_message: { id: 1, run_id: RUN, after_seq: 0, created_at: '2026-01-01T00:00:00Z', content: '做个待办清单', attachments: [] },
+        },
+        {
+          ui_event: { seq: 1, run_id: RUN, event: { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: '已完成' } },
+          user_message: null,
+        },
+      ],
+      next_cursor: null,
+      last_seq: 1,
+    };
+  };
+
+  globalThis.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    if (delay && delay >= 1000) {
+      scheduledTimers.push(() => fn(...args));
+      return scheduledTimers.length as unknown as ReturnType<typeof setTimeout>;
+    }
+    return origSetTimeout(fn, delay, ...args);
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+    if (typeof id === 'number' && id > 0 && id <= scheduledTimers.length) return;
+    origClearTimeout(id);
+  }) as typeof clearTimeout;
+
+  await assert.rejects(() => store.enterProject(PROJECT, NUMBER));
+  assert.equal(store.status, 'thinking');
+  assert.equal(scheduledTimers.length, 1);
+
+  // 下一拍轮询发现后台发送已完成并触发重绑，历史加载恢复后界面回到 idle。
+  scheduledTimers.shift()!();
+  await settle();
+  await settle();
+
+  assert.equal(store.status, 'idle');
+  assert.equal(store.uiEventSeq, 1);
+  assert.equal(store.messages[0].blocks[0].text, '做个待办清单');
 });

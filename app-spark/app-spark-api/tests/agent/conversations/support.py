@@ -29,7 +29,7 @@ from app_spark_api.agent.conversations import services
 from app_spark_api.agent.runtime import AgentRuntimeHandle, RuntimeHealth
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator
 
     import pytest
 
@@ -74,6 +74,9 @@ class FakeClient:
     # What POST /runs/{id}/stop answers, and the run ids it was asked to stop.
     stop_accepted: bool = True
     stopped: list[str] = []
+    # What GET /runs/{id}/stream answers, and the run ids it was asked to attach to.
+    attached_run: FakeRun | None = None
+    attached: list[str] = []
 
     def __init__(self, handle: AgentRuntimeHandle, **_kwargs: Any) -> None:
         self.handle = handle
@@ -87,6 +90,10 @@ class FakeClient:
         self.stopped.append(run_id)
         return self.stop_accepted
 
+    async def attach_run(self, run_id: str) -> FakeRun | None:
+        self.attached.append(run_id)
+        return self.attached_run
+
 
 class FakeRun:
     """The part of AgentRun that stream_run touches."""
@@ -98,13 +105,22 @@ class FakeRun:
         self.error = error
         # How long the Agent stays silent before each chunk, like a long tool call.
         self.pause = pause
+        self.closed = False
+        self.close_count = 0
 
-    async def aiter_bytes(self) -> AsyncIterator[bytes]:
-        for chunk in self.chunks:
-            await asyncio.sleep(self.pause)
-            yield chunk
-        if self.error is not None:
-            raise self.error
+    async def aiter_bytes(self) -> AsyncGenerator[bytes]:
+        try:
+            for chunk in self.chunks:
+                await asyncio.sleep(self.pause)
+                yield chunk
+            if self.error is not None:
+                raise self.error
+        finally:
+            await self.aclose()
+
+    async def aclose(self) -> None:
+        self.closed = True
+        self.close_count += 1
 
 
 def install_fake_provider(monkeypatch: pytest.MonkeyPatch) -> FakeProvider:
@@ -116,4 +132,6 @@ def install_fake_provider(monkeypatch: pytest.MonkeyPatch) -> FakeProvider:
     monkeypatch.setattr(FakeClient, "answer", HEALTH)
     monkeypatch.setattr(FakeClient, "stop_accepted", True)
     monkeypatch.setattr(FakeClient, "stopped", [])
+    monkeypatch.setattr(FakeClient, "attached_run", FakeRun([b'data: {"type":"RUN_FINISHED"}\n\n']))
+    monkeypatch.setattr(FakeClient, "attached", [])
     return fake

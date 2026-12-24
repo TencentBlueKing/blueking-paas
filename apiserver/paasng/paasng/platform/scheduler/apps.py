@@ -18,12 +18,17 @@
 from django.apps import AppConfig
 from django.conf import settings
 
+from paasng.settings.utils import is_in_celery_worker
+
 
 class SchedulerConfig(AppConfig):
     name = "paasng.platform.scheduler"
 
     def ready(self):
+        # Celery worker 只消费异步任务，不启动 APScheduler，避免 prefork 前拉起后台线程。
+        if settings.DISABLE_PERIODICAL_JOBS or is_in_celery_worker():
+            return
+
         from . import jobs
 
-        if not settings.DISABLE_PERIODICAL_JOBS:
-            jobs.scheduler.start()
+        jobs.scheduler.start()

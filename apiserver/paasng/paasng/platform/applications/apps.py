@@ -17,6 +17,8 @@
 
 from django.apps import AppConfig
 
+from paasng.utils.celery import run_on_ready_or_worker_fork
+
 
 class ApplicationConfig(AppConfig):
     name = "paasng.platform.applications"
@@ -28,4 +30,5 @@ class ApplicationConfig(AppConfig):
 
         from . import handlers  # noqa: F401
 
-        init_sentry_sdk()
+        # 避免在 Celery prefork 父进程挂 RedisIntegration 和拉起后台线程。
+        run_on_ready_or_worker_fork(init_sentry_sdk)

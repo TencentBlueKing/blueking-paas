@@ -15,10 +15,9 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-from celery.signals import worker_process_init
 from django.apps import AppConfig
 
-from paasng.settings.utils import is_in_celery_worker
+from paasng.utils.celery import run_on_ready_or_worker_fork
 
 from .setup import setup_by_settings
 
@@ -27,18 +26,5 @@ class TracingConfig(AppConfig):
     name = "paas_wl.workloads.tracing"
 
     def ready(self):
-        # prefork 父进程不能在这里建 OTel 的 gRPC exporter。exporter 会拉起后台导出线程，
-        # fork 时若该线程正在调用 gRPC，子进程会继承半初始化状态并段错误退出。
-        # worker 改到 worker_process_init，等每个子进程 fork 完成后再初始化。
-        if is_in_celery_worker():
-            return
-
-        setup_by_settings()
-
-
-@worker_process_init.connect(weak=False)
-def setup_otel_trace_after_worker_fork(*args, **kwargs):
-    """在 prefork 子进程里初始化 OTel。"""
-
-    # 该信号在每个子进程 fork 完成之后触发。此时再建 exporter，线程只活在本子进程里。
-    setup_by_settings()
+        # OTel gRPC exporter 会起后台线程，Celery worker 需等子进程 fork 完成后再初始化。
+        run_on_ready_or_worker_fork(setup_by_settings)

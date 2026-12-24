@@ -153,3 +153,37 @@ def test_get_service_remote_endpoints_extra_services_merge_provision_params(sett
 )
 def test_is_in_celery_worker(argv, expected):
     assert is_in_celery_worker(argv) is expected
+
+
+def test_celery_worker_defers_fork_unsafe_app_init(monkeypatch, settings):
+    from celery.signals import worker_process_init
+    from django.apps import apps
+
+    from paasng.misc.audit import apps as audit_apps
+    from paasng.platform.scheduler import apps as scheduler_apps
+    from paasng.platform.scheduler import jobs
+    from paasng.utils import celery as celery_utils
+    from paasng.utils.monitoring import sentry as sentry_mod
+
+    called = []
+    monkeypatch.setattr(sentry_mod, "init_sentry_sdk", lambda: called.append("sentry"))
+    monkeypatch.setattr(audit_apps, "setup_bk_audit", lambda: called.append("audit"))
+    monkeypatch.setattr(jobs.scheduler, "start", lambda: called.append("scheduler"))
+    settings.DISABLE_PERIODICAL_JOBS = False
+
+    # Celery worker 父进程 ready() 不提前初始化，Sentry 和 bk_audit 推迟到 worker_process_init。
+    monkeypatch.setattr(celery_utils, "is_in_celery_worker", lambda: True)
+    monkeypatch.setattr(scheduler_apps, "is_in_celery_worker", lambda: True)
+
+    original_receivers = list(worker_process_init.receivers)
+    worker_process_init.receivers = []
+    try:
+        apps.get_app_config("applications").ready()
+        apps.get_app_config("audit").ready()
+        apps.get_app_config("scheduler").ready()
+        assert called == []
+
+        worker_process_init.send(sender=None)
+        assert called == ["sentry", "audit"]
+    finally:
+        worker_process_init.receivers = original_receivers

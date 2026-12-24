@@ -99,7 +99,7 @@ class BkPluginTagViewSet(viewsets.GenericViewSet):
         tag = get_object_or_404(BkPluginTag, pk=pk)
         data_before = DataDetail(data=BkPluginTagOutputSLZ(tag).data)
 
-        slz = BkPluginTagInputSLZ(data=request.data, context={"instance": tag})
+        slz = BkPluginTagInputSLZ(data=request.data, instance=tag)
         slz.is_valid(raise_exception=True)
         data = slz.validated_data
 
@@ -199,7 +199,7 @@ class BkPluginDistributorViewSet(viewsets.GenericViewSet):
         distributor = get_object_or_404(BkPluginDistributor, pk=pk)
         data_before = DataDetail(data=BkPluginDistributorOutputSLZ(distributor).data)
 
-        slz = BkPluginDistributorInputSLZ(data=request.data, context={"instance": distributor})
+        slz = BkPluginDistributorInputSLZ(data=request.data, instance=distributor)
         slz.is_valid(raise_exception=True)
         data = slz.validated_data
 

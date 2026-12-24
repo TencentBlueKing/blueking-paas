@@ -17,7 +17,7 @@
 
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
-from rest_framework.exceptions import ValidationError
+from rest_framework.validators import UniqueValidator
 
 from paasng.bk_plugins.bk_plugins.models import BkPluginDistributor, BkPluginTag
 
@@ -33,27 +33,19 @@ class BkPluginTagOutputSLZ(serializers.ModelSerializer):
 class BkPluginTagInputSLZ(serializers.Serializer):
     """插件分类创建/更新输入序列化器"""
 
-    name = serializers.CharField(help_text="分类名称", max_length=32)
-    code_name = serializers.CharField(help_text="分类英文名称", max_length=32)
+    name = serializers.CharField(
+        help_text="分类名称",
+        max_length=32,
+        validators=[UniqueValidator(queryset=BkPluginTag.objects.all(), message=_("分类名称已存在，请使用其他名称"))],
+    )
+    code_name = serializers.CharField(
+        help_text="分类英文名称",
+        max_length=32,
+        validators=[
+            UniqueValidator(queryset=BkPluginTag.objects.all(), message=_("分类英文名称已存在，请使用其他名称"))
+        ],
+    )
     priority = serializers.IntegerField(help_text="优先级", required=False)
-
-    def validate_name(self, name: str) -> str:
-        queryset = BkPluginTag.objects.filter(name=name)
-        instance = self.context.get("instance")
-        if instance is not None:
-            queryset = queryset.exclude(pk=instance.pk)
-        if queryset.exists():
-            raise ValidationError(_("分类名称已存在，请使用其他名称"))
-        return name
-
-    def validate_code_name(self, code_name: str) -> str:
-        queryset = BkPluginTag.objects.filter(code_name=code_name)
-        instance = self.context.get("instance")
-        if instance is not None:
-            queryset = queryset.exclude(pk=instance.pk)
-        if queryset.exists():
-            raise ValidationError(_("分类英文名称已存在，请使用其他名称"))
-        return code_name
 
 
 class BkPluginDistributorOutputSLZ(serializers.ModelSerializer):
@@ -67,36 +59,29 @@ class BkPluginDistributorOutputSLZ(serializers.ModelSerializer):
 class BkPluginDistributorInputSLZ(serializers.Serializer):
     """插件使用方创建/更新输入序列化器"""
 
-    name = serializers.CharField(help_text="名称", max_length=32)
-    code_name = serializers.CharField(help_text="英文标识", max_length=32)
-    bk_app_code = serializers.CharField(help_text="蓝鲸应用 ID", max_length=20)
+    name = serializers.CharField(
+        help_text="名称",
+        max_length=32,
+        validators=[
+            UniqueValidator(queryset=BkPluginDistributor.objects.all(), message=_("名称已存在，请使用其他名称"))
+        ],
+    )
+    code_name = serializers.CharField(
+        help_text="英文标识",
+        max_length=32,
+        validators=[
+            UniqueValidator(queryset=BkPluginDistributor.objects.all(), message=_("英文标识已存在，请使用其他标识"))
+        ],
+    )
+    bk_app_code = serializers.CharField(
+        help_text="蓝鲸应用 ID",
+        max_length=20,
+        validators=[
+            UniqueValidator(
+                queryset=BkPluginDistributor.objects.all(), message=_("蓝鲸应用 ID 已存在，请使用其他应用 ID")
+            )
+        ],
+    )
     introduction = serializers.CharField(
         help_text="简介", max_length=512, required=False, allow_blank=True, allow_null=True
     )
-
-    def validate_name(self, name: str) -> str:
-        queryset = BkPluginDistributor.objects.filter(name=name)
-        instance = self.context.get("instance")
-        if instance is not None:
-            queryset = queryset.exclude(pk=instance.pk)
-        if queryset.exists():
-            raise ValidationError(_("名称已存在，请使用其他名称"))
-        return name
-
-    def validate_code_name(self, code_name: str) -> str:
-        queryset = BkPluginDistributor.objects.filter(code_name=code_name)
-        instance = self.context.get("instance")
-        if instance is not None:
-            queryset = queryset.exclude(pk=instance.pk)
-        if queryset.exists():
-            raise ValidationError(_("英文标识已存在，请使用其他标识"))
-        return code_name
-
-    def validate_bk_app_code(self, bk_app_code: str) -> str:
-        queryset = BkPluginDistributor.objects.filter(bk_app_code=bk_app_code)
-        instance = self.context.get("instance")
-        if instance is not None:
-            queryset = queryset.exclude(pk=instance.pk)
-        if queryset.exists():
-            raise ValidationError(_("蓝鲸应用 ID 已存在，请使用其他应用 ID"))
-        return bk_app_code

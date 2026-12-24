@@ -40,6 +40,7 @@ from app_spark_api.infras.bk_paas.entities import (
     CreatedApp,
     Deployment,
     DeploymentResult,
+    ServiceCredentials,
     StandaloneServiceInstance,
     structure_payload,
 )
@@ -240,15 +241,15 @@ class BkPaaSClient:
 
     async def get_service_credentials(
         self, code: str, module: str, service_name: str, *, environment: str = "prod"
-    ) -> dict[str, str] | None:
-        """Return credentials of a bound add-on service in one environment, or None when unbound.
+    ) -> ServiceCredentials | None:
+        """Return credentials and config of a bound add-on service in one environment, or None when unbound.
 
-        已绑定但还没分配实例时开发者中心返回 CANNOT_READ_INSTANCE_INFO，按未就绪处理，返回空字典。
+        已绑定但还没分配实例时开发者中心返回 CANNOT_READ_INSTANCE_INFO，按未就绪处理，返回空的 credentials。
         网关自己的 404（数字 code）仍按对接错误抛出，不与「未绑定」混淆。
 
         :param service_name: 增强服务在开发者中心注册的名字，如 mysql。
         :param environment: 环境名，AppSpark 只支持 prod。
-        :return: 连接用的环境变量；未绑定为 None；已绑定未分配实例为 {}。
+        :return: 连接用的环境变量与实例配置；未绑定为 None；已绑定未分配实例时 credentials 为 {}。
         """
         response = await self._client.get(
             f"{self._build_module_path(code, module)}/envs/{environment}/service_bindings/{service_name}/"
@@ -259,13 +260,18 @@ class BkPaaSClient:
             if exc.status_code == HTTPStatus.NOT_FOUND and (exc.code is None or not str(exc.code).isdigit()):
                 return None
             if exc.code == CANNOT_READ_INSTANCE_INFO_CODE:
-                return {}
+                return ServiceCredentials(credentials={})
             raise
 
         credentials = payload.get("credentials") if isinstance(payload, dict) else None
         if not isinstance(credentials, dict):
             raise BkPaaSUnavailableError("Unreadable service credentials response: missing credentials object")
-        return {str(key): str(value) for key, value in credentials.items()}
+        raw_config = payload.get("config")
+        config = dict(raw_config) if isinstance(raw_config, dict) else {}
+        return ServiceCredentials(
+            credentials={str(key): str(value) for key, value in credentials.items()},
+            config=config,
+        )
 
     async def ensure_standalone_instance(
         self, service_name: str, *, plan: str, key: str, tenant_id: str, operator: str | None = None

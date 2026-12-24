@@ -105,10 +105,10 @@ class SysManagedModuleServiceViewSet(viewsets.ViewSet, SysManagedAppInPathMixin)
     @swagger_auto_schema(
         tags=["增强服务"],
         operation_id="sys_get_managed_module_service_credentials",
-        responses={200: "credentials 字典"},
+        responses={200: slzs.ManagedModuleServiceCredentialsOutputSLZ},
     )
     def retrieve_credentials(self, request, code, module_name, environment, service_name):
-        """查询所管理应用某环境某增强服务的连接凭据。"""
+        """查询所管理应用某环境某增强服务的连接凭据与实例配置。"""
         env = self.get_managed_env_via_path()
         try:
             service = mixed_service_mgr.find_by_name(name=service_name)
@@ -118,10 +118,19 @@ class SysManagedModuleServiceViewSet(viewsets.ViewSet, SysManagedAppInPathMixin)
         if not mixed_service_mgr.module_is_bound_with(service, env.module):
             raise Http404
 
-        credentials = mixed_service_mgr.get_env_vars(engine_app=env.engine_app, service=service)
-        if not credentials:
+        rel = next(iter(mixed_service_mgr.list_provisioned_rels(env.engine_app, service=service)), None)
+        instance = rel.get_instance() if rel else None
+        if not instance or not instance.credentials:
             raise error_codes.CANNOT_READ_INSTANCE_INFO.f(_("无法获取到有效的配置信息."))
-        return Response(data={"credentials": credentials})
+
+        return Response(
+            slzs.ManagedModuleServiceCredentialsOutputSLZ(
+                {
+                    "credentials": {key: str(value) for key, value in instance.credentials.items()},
+                    "config": instance.config if isinstance(instance.config, dict) else {},
+                }
+            ).data
+        )
 
 
 class SysRelatedApplicationsInfoViewSet(viewsets.ViewSet):

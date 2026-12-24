@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from http import HTTPStatus
 from typing import TYPE_CHECKING
 
@@ -49,7 +50,7 @@ from app_spark_api.infras.bk_paas import (
 from app_spark_api.publication.models import BkPaaSAppBinding
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from typing import Any
 
     from app_spark_api.core.projects.models import Project
 
@@ -65,7 +66,7 @@ _MYSQL_ENV_PREFIXES = ("MYSQL", "GCS_MYSQL")
 
 @attrs.frozen
 class MysqlConnectionState:
-    """某一环境的 MySQL 连接查询结果。含密码，不进 repr。"""
+    """某一环境的 MySQL 连接查询结果。含密码与管理入口凭证，不进 repr。"""
 
     status: str
     host: str | None = None
@@ -73,13 +74,16 @@ class MysqlConnectionState:
     name: str | None = None
     username: str | None = None
     password: str | None = attrs.field(default=None, repr=False)
+    admin_url: str | None = attrs.field(default=None, repr=False)
 
     @classmethod
     def empty(cls, status: str) -> MysqlConnectionState:
         return cls(status=status)
 
     @classmethod
-    def from_connection(cls, status: str, connection: MysqlConnection) -> MysqlConnectionState:
+    def from_connection(
+        cls, status: str, connection: MysqlConnection, admin_url: str | None = None
+    ) -> MysqlConnectionState:
         return cls(
             status=status,
             host=connection.host,
@@ -87,6 +91,7 @@ class MysqlConnectionState:
             name=connection.name,
             username=connection.username,
             password=connection.password,
+            admin_url=admin_url,
         )
 
 
@@ -151,15 +156,25 @@ def parse_mysql_connection(env: Mapping[str, str]) -> MysqlConnection | None:
     return None
 
 
+def _extract_admin_url(config: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(config, Mapping):
+        return None
+    admin_url = config.get("admin_url")
+    return admin_url if isinstance(admin_url, str) and admin_url else None
+
+
 def _active_or_unavailable(
-    credentials: Mapping[str, str], *, project_id: object, environment: str
+    credentials: Mapping[str, str],
+    project_id: object,
+    environment: str,
+    config: Mapping[str, Any] | None = None,
 ) -> MysqlConnectionState:
     """凭据完整时返回 active，否则记日志并返回 unavailable。"""
     connection = parse_mysql_connection(credentials)
     if connection is None:
         logger.warning("%s MySQL credentials of project %s are incomplete", environment, project_id)
         return MysqlConnectionState.empty("unavailable")
-    return MysqlConnectionState.from_connection("active", connection)
+    return MysqlConnectionState.from_connection("active", connection, admin_url=_extract_admin_url(config))
 
 
 async def _aget_preview_mysql(record: ProjectAddon | None) -> MysqlConnectionState:
@@ -182,7 +197,9 @@ async def _aget_preview_mysql(record: ProjectAddon | None) -> MysqlConnectionSta
 
     if instance is None:
         return MysqlConnectionState.empty("released")
-    return _active_or_unavailable(instance.credentials, project_id=record.project_id, environment="Preview")
+    return _active_or_unavailable(
+        instance.credentials, config=instance.config, project_id=record.project_id, environment="Preview"
+    )
 
 
 async def _aget_prod_mysql(project: Project, *, enabled: bool) -> MysqlConnectionState:
@@ -201,16 +218,21 @@ async def _aget_prod_mysql(project: Project, *, enabled: bool) -> MysqlConnectio
 
     try:
         async with BkPaaSClient.from_settings() as client:
-            credentials = await client.get_service_credentials(
+            service_credentials = await client.get_service_credentials(
                 binding.app_code, binding.module_name, service_name, environment="prod"
             )
     except BkPaaSConfigurationError, BkPaaSUnavailableError, BkPaaSApiError, httpx2.HTTPError:
         logger.exception("Unable to read production MySQL of project %s", project.pk)
         return MysqlConnectionState.empty("unavailable")
 
-    if not credentials:
+    if not service_credentials or not service_credentials.credentials:
         return MysqlConnectionState.empty("not_provisioned")
-    return _active_or_unavailable(credentials, project_id=project.pk, environment="Production")
+    return _active_or_unavailable(
+        service_credentials.credentials,
+        config=service_credentials.config,
+        project_id=project.pk,
+        environment="Production",
+    )
 
 
 async def arelease_project_addons(project: Project) -> None:

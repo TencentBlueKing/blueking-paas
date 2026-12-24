@@ -23,6 +23,7 @@ is exercised as well as the behaviour on top of it.
 import json
 import re
 import uuid
+from typing import Any
 
 import httpx2
 
@@ -59,7 +60,7 @@ class FakeStandaloneServices:
         self.provisioned = 0
         self.failure: httpx2.Response | None = None
         self.failure_after_provision: httpx2.Response | None = None
-        self.prod_credentials: dict[tuple[str, str, str, str], dict[str, str]] = {}
+        self.prod_credentials: dict[tuple[str, str, str, str], tuple[dict[str, str], dict[str, Any]]] = {}
 
     def client(self) -> BkPaaSClient:
         return BkPaaSClient(BASE_URL, "bk-app-spark", "secret", transport=httpx2.MockTransport(self._handle))
@@ -68,9 +69,20 @@ class FakeStandaloneServices:
         return next((iid for iid, held_key in self.instances.items() if held_key == key), None)
 
     def set_prod_credentials(
-        self, code: str, module: str, service_name: str, credentials: dict[str, str], *, environment: str = "prod"
+        self,
+        code: str,
+        module: str,
+        service_name: str,
+        credentials: dict[str, str],
+        *,
+        config: dict[str, Any] | None = None,
+        environment: str = "prod",
     ) -> None:
-        self.prod_credentials[(code, module, environment, service_name)] = credentials
+        self.prod_credentials[(code, module, environment, service_name)] = (credentials, config or {})
+
+    @staticmethod
+    def admin_url(instance_id: str) -> str:
+        return f"https://mysql-svc.example.com/authenticate?token=preview-{instance_id[:8]}"
 
     @staticmethod
     def credentials(instance_id: str) -> dict[str, str]:
@@ -103,10 +115,10 @@ class FakeStandaloneServices:
         key = (code, module, environment, service)
         if key not in self.prod_credentials:
             return httpx2.Response(404, json={"detail": "Not found."})
-        credentials = self.prod_credentials[key]
+        credentials, config = self.prod_credentials[key]
         if not credentials:
             return httpx2.Response(400, json={"code": "CANNOT_READ_INSTANCE_INFO", "detail": "未分配实例"})
-        return httpx2.Response(200, json={"credentials": credentials})
+        return httpx2.Response(200, json={"credentials": credentials, "config": config})
 
     def _ensure(self, service: str, body: dict) -> httpx2.Response:
         if (service, body.get("plan")) != (self.service_name, self.plan):
@@ -119,11 +131,25 @@ class FakeStandaloneServices:
             self.provisioned += 1
         if self.failure_after_provision is not None:
             return self.failure_after_provision
-        return httpx2.Response(200, json={"instance_id": instance_id, "credentials": self.credentials(instance_id)})
+        return httpx2.Response(
+            200,
+            json={
+                "instance_id": instance_id,
+                "credentials": self.credentials(instance_id),
+                "config": {"admin_url": self.admin_url(instance_id)},
+            },
+        )
 
     def _get(self, instance_id: str) -> httpx2.Response:
         if instance_id not in self.instances:
             return httpx2.Response(
                 404, json={"code": "STANDALONE_SERVICE_INSTANCE_NOT_FOUND", "detail": "instance not found"}
             )
-        return httpx2.Response(200, json={"instance_id": instance_id, "credentials": self.credentials(instance_id)})
+        return httpx2.Response(
+            200,
+            json={
+                "instance_id": instance_id,
+                "credentials": self.credentials(instance_id),
+                "config": {"admin_url": self.admin_url(instance_id)},
+            },
+        )

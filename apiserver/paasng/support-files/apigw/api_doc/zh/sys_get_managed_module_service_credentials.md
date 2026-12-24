@@ -37,9 +37,19 @@ curl -X GET -H 'x-bkapi-authorization: {"bk_app_code": "your-app-code", "bk_app_
     "MYSQL_NAME": "db-demo",
     "MYSQL_USER": "user-demo",
     "MYSQL_PASSWORD": "***"
+  },
+  "config": {
+    "admin_url": "https://mysql-svc.example.com/authenticate?token=***"
   }
 }
 ```
+
+### 返回结果参数说明
+
+| 字段 | 类型 | 描述 |
+| ------ | ------ | ------ |
+| credentials | dict | 连接信息，键名与注入应用的环境变量一致，值均为字符串。包含明文密码等敏感信息，调用方不应写入日志 |
+| config | dict | 增强服务实例配置信息，内容取决于具体增强服务（例如部分增强服务动态签发带时效性凭证的 `admin_url`），调用方不应缓存或写入日志 |
 
 ### 错误说明
 

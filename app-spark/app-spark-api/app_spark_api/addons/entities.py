@@ -41,6 +41,9 @@ class MysqlConnectionResponse(Schema):
     name: str | None = Field(default=None, description="数据库名")
     username: str | None = Field(default=None, description="用户名")
     password: str | None = Field(default=None, description="密码")
+    admin_url: str | None = Field(
+        default=None, description="增强服务管理入口链接（含时效性凭证，由增强服务动态签发；不支持时为空）"
+    )
 
     @classmethod
     def from_state(cls, state: "MysqlConnectionState") -> "MysqlConnectionResponse":
@@ -51,6 +54,7 @@ class MysqlConnectionResponse(Schema):
             name=state.name,
             username=state.username,
             password=state.password,
+            admin_url=state.admin_url,
         )
 
 

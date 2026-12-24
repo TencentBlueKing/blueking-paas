@@ -334,7 +334,8 @@ export default {
         this.page = clampPage(this.page, this.filteredSandboxes.length, this.limit);
         if (this.selectedSandbox) {
           const current = this.sandboxes.find(row => row.uuid === this.selectedSandbox.uuid);
-          if (current) this.selectedSandbox = current;
+          // 刷新后记录已不在当前结果中时关闭详情，避免继续展示过期状态。
+          this.selectedSandbox = current || null;
         }
       } catch (error) {
         if (sequence !== this.requestSequence) return;
@@ -375,6 +376,8 @@ export default {
         }
       });
       if (this.sort.prop && !this.selectedColumnIds.includes(this.sort.prop)) {
+        // clearSort 不会触发 sort-change，需要同步清空本地排序状态。
+        this.changeSort({});
         this.$refs.table.clearSort();
       }
       localStorage.setItem(SETTINGS_KEY, JSON.stringify({
@@ -391,7 +394,9 @@ export default {
           appCode: this.appCode,
           uuid: row.uuid,
         });
-        if (this.opening && result.web_console_url) window.open(result.web_console_url);
+        if (this.opening && result.web_console_url) {
+          window.open(result.web_console_url, '_blank', 'noopener,noreferrer');
+        }
       } catch (error) {
         if (!this.opening) return;
         if (error.status === 409 && error.code === 'AGENT_SANDBOX_NOT_RUNNING') {

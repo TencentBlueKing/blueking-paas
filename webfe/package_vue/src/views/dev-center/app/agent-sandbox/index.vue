@@ -405,7 +405,7 @@ export default {
           && instanceType === 'e2b'
           && !this.templatesLoaded
           && !this.templateRequestPending;
-        if (appChanged || tab === 'templates' || needsTemplates) this.loadTemplates();
+        if (tab === 'templates' || needsTemplates) this.loadTemplates();
       },
     },
     instanceSearch() {

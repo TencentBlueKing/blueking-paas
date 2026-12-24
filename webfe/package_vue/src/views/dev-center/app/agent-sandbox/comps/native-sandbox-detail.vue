@@ -92,7 +92,7 @@
       </section>
       <section>
         <h4>{{ $t('共享挂载') }}</h4>
-        <bk-table v-if="sandbox.volume_mounts.length" :data="sandbox.volume_mounts" :outer-border="false">
+        <bk-table v-if="(sandbox.volume_mounts || []).length" :data="sandbox.volume_mounts" :outer-border="false">
           <bk-table-column :label="$t('挂载路径')" prop="mount_path" min-width="180" show-overflow-tooltip />
           <bk-table-column :label="$t('存储卷 ID')" prop="volume_id" min-width="200" show-overflow-tooltip />
           <bk-table-column :label="$t('权限')" width="80">
@@ -131,7 +131,7 @@ export default {
       ];
     },
     envVars() {
-      return Object.entries(this.sandbox.env_vars).map(([name, value]) => ({ name, value }));
+      return Object.entries(this.sandbox?.env_vars || {}).map(([name, value]) => ({ name, value }));
     },
   },
   methods: { formatAbsoluteTime },

@@ -192,8 +192,96 @@ test('switching projectId discards stale in-flight response from previous projec
   resolveP1(snapshot({
     enabled: true,
     preview: activeConn({ name: 'db-p1' }),
-    prod: emptyConn('pending'),
+    prod: emptyConn('not_provisioned'),
   }));
   await wait();
   assert.equal(api.addon.value?.preview.name, 'db-p2');
+});
+
+test('syncAfterChatTurn keeps awaitingCreation and polling when final refresh fails until service becomes active', async () => {
+  let count = 0;
+  handlers.getProjectMysqlAddon = async () => {
+    count += 1;
+    if (count === 1) return snapshot();
+    if (count === 2) throw new Error('临时网络超时');
+    return snapshot({
+      enabled: true,
+      preview: activeConn({ name: 'db-created' }),
+      prod: emptyConn('not_published'),
+    });
+  };
+
+  const { api } = mountMysqlAddon('p1', true, 15);
+  await wait();
+  assert.equal(api.addon.value?.enabled, false);
+
+  api.markCreationRequested();
+  const turnResult = await api.syncAfterChatTurn();
+  assert.equal(turnResult, null);
+  // 刷新失败时仍保留旧快照，但暴露错误并保持等待/轮询，不提前解除创建等待状态。
+  assert.equal(api.loadError.value, '临时网络超时');
+  assert.equal(api.awaitingCreation.value, true);
+  assert.equal(api.polling.value, true);
+
+  await wait(35);
+  assert.equal(api.addon.value?.preview.status, 'active');
+  assert.equal(api.addon.value?.preview.name, 'db-created');
+  assert.equal(api.loadError.value, '');
+  assert.equal(api.awaitingCreation.value, false);
+  assert.equal(api.polling.value, false);
+});
+
+test('syncAfterChatTurn clears awaitingCreation only when fresh response is not requesting', async () => {
+  let status: 'not_enabled' | 'requesting' = 'requesting';
+  handlers.getProjectMysqlAddon = async () => snapshot({
+    enabled: false,
+    preview: emptyConn(status),
+  });
+
+  const { api } = mountMysqlAddon('p1', true, 40);
+  await wait();
+
+  api.markCreationRequested();
+  const whileRequesting = await api.syncAfterChatTurn();
+  assert.equal(whileRequesting?.preview.status, 'requesting');
+  assert.equal(api.awaitingCreation.value, true);
+
+  status = 'not_enabled';
+  const afterStopped = await api.syncAfterChatTurn();
+  assert.equal(afterStopped?.preview.status, 'not_enabled');
+  assert.equal(api.awaitingCreation.value, false);
+  assert.equal(api.polling.value, false);
+});
+
+test('multiple forced refreshes during an in-flight GET coalesce into a single follow-up GET', async () => {
+  let resolveFirst!: (data: MysqlAddonResponse) => void;
+  let count = 0;
+  handlers.getProjectMysqlAddon = () => {
+    count += 1;
+    if (count === 1) {
+      return new Promise((resolve) => {
+        resolveFirst = resolve;
+      });
+    }
+    return Promise.resolve(snapshot({
+      enabled: true,
+      preview: activeConn({ name: `db-v${count}` }),
+      prod: emptyConn('not_published'),
+    }));
+  };
+
+  const { api } = mountMysqlAddon('p1', true, 50);
+  await wait();
+  assert.equal(callsOf('getProjectMysqlAddon').length, 1);
+
+  const forcedA = api.refresh();
+  const forcedB = api.refresh();
+
+  resolveFirst(snapshot());
+  const [resA, resB] = await Promise.all([forcedA, forcedB]);
+
+  assert.equal(callsOf('getProjectMysqlAddon').length, 2);
+  assert.equal(resA?.preview.name, 'db-v2');
+  assert.equal(resB?.preview.name, 'db-v2');
+  assert.equal(api.addon.value?.preview.name, 'db-v2');
 });

@@ -4,6 +4,25 @@
       class="db-stage"
       :class="{ 'db-stage--env': panelView === 'env' }"
     >
+      <div
+        v-if="addon && loadError"
+        class="db-refresh-alert"
+        role="alert"
+      >
+        <AppIcon name="alert-triangle" class="db-refresh-alert__icon" />
+        <span class="db-refresh-alert__text">
+          状态刷新失败：{{ loadError }}（当前展示的可能是之前的缓存状态）
+        </span>
+        <button
+          type="button"
+          class="db-refresh-alert__retry"
+          :disabled="refreshing"
+          @click="refresh"
+        >
+          {{ refreshing ? '重试中…' : '重试' }}
+        </button>
+      </div>
+
       <DatabaseStatusCard
         v-if="panelView === 'loading'"
         kind="loading"
@@ -133,6 +152,7 @@ import {
   resolveMysqlPanelView,
 } from '@/common/mysql-addon';
 import type { MysqlEnv } from '@/common/mysql-addon';
+import AppIcon from '@/components/AppIcon.vue';
 import { useMysqlAddon } from '@/composables/use-mysql-addon';
 import type { PublicationTask } from '@/http/types';
 import { useModelCatalogStore } from '@/store/model-catalog';
@@ -174,6 +194,7 @@ const {
   loadError,
   awaitingCreation,
   refresh,
+  syncAfterChatTurn,
   markCreationRequested,
   clearCreationRequested,
 } = useMysqlAddon(projectId, activeRef);
@@ -222,13 +243,10 @@ watch(prodAccessible, (accessible) => {
 });
 
 // 对话一轮回复结束时（如 AI 调用了 enable_mysql），自动同步一次最新数据库状态。
-watch(projectStatus, async (next, prev) => {
+watch(projectStatus, (next, prev) => {
   if (!prev || prev === 'idle' || next !== 'idle' || !projectId.value) return;
   if (!props.active && !awaitingCreation.value) return;
-  await refresh();
-  if (addon.value?.preview.status !== 'requesting') {
-    clearCreationRequested();
-  }
+  void syncAfterChatTurn();
 });
 
 // 发布或下架任务完成时刷新，确保正式环境状态（如 not_published / not_provisioned -> active）及时更新。
@@ -301,6 +319,60 @@ const switchEnv = (nextEnv: MysqlEnv) => {
 
 .db-stage--env {
   padding-top: 24px;
+}
+
+.db-refresh-alert {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  color: #9f2d2d;
+  font-size: 13px;
+  line-height: 1.5;
+  background: #fff5f5;
+  border: 1px solid #ffd6d6;
+  border-radius: 10px;
+}
+
+.db-refresh-alert__icon {
+  flex-shrink: 0;
+  color: var(--danger);
+  font-size: 15px;
+}
+
+.db-refresh-alert__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.db-refresh-alert__retry {
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 10px;
+  color: var(--danger);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  background: #fff;
+  border: 1px solid #f7bcbc;
+  border-radius: 6px;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.db-refresh-alert__retry:hover:not(:disabled) {
+  background: #ffecec;
+  border-color: #ef9a9a;
+}
+
+.db-refresh-alert__retry:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.db-refresh-alert__retry:focus-visible {
+  outline: 2px solid var(--accent-focus);
+  outline-offset: 2px;
 }
 
 .db-env-bar {

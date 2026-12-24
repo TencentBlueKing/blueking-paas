@@ -45,8 +45,7 @@ export const useMysqlAddon = (
 
   let timer: ReturnType<typeof setTimeout> | null = null;
   let generation = 0;
-  let requestSequence = 0;
-  let appliedSequence = 0;
+  // 同一 generation 内至多有一个在途 GET；期间收到的强制刷新合并为一次紧随其后的补查。
   let pullPromise: Promise<MysqlAddonResponse | null> | null = null;
   let queuedForcedPull: Promise<MysqlAddonResponse | null> | null = null;
 
@@ -72,13 +71,8 @@ export const useMysqlAddon = (
     }, pollIntervalMs);
   };
 
-  const applyResponse = (
-    data: MysqlAddonResponse,
-    requestGeneration: number,
-    sequence: number,
-  ) => {
-    if (requestGeneration !== generation || sequence < appliedSequence) return false;
-    appliedSequence = sequence;
+  const applyResponse = (data: MysqlAddonResponse, requestGeneration: number) => {
+    if (requestGeneration !== generation) return false;
     addon.value = data;
     loadError.value = '';
     if (data.preview.status === 'active' || data.preview.status === 'unavailable') {
@@ -110,15 +104,11 @@ export const useMysqlAddon = (
     }
 
     const requestGeneration = generation;
-    const sequence = ++requestSequence;
     if (!silent && !addon.value) loading.value = true;
     else refreshing.value = true;
 
     const promise = getProjectMysqlAddon(id)
-      .then((data) => {
-        applyResponse(data, requestGeneration, sequence);
-        return data;
-      })
+      .then((data) => (applyResponse(data, requestGeneration) ? data : null))
       .catch((error) => {
         if (requestGeneration !== generation) return null;
         loadError.value = readableErrorMessage(error, '获取数据库状态失败');
@@ -154,10 +144,22 @@ export const useMysqlAddon = (
 
   const refresh = () => pull(Boolean(addon.value), { force: true });
 
+  /**
+   * 对话一轮回复结束后同步一次最新数据库状态。
+   *
+   * 仅当本次刷新成功拿到最新响应且 `preview.status !== 'requesting'` 时，才解除建库等待标记；
+   * 若本次刷新因临时异常失败（返回 `null`），保留等待状态由轮询继续兜底，避免依据旧快照提前放开创建按钮。
+   */
+  const syncAfterChatTurn = async (): Promise<MysqlAddonResponse | null> => {
+    const latest = await refresh();
+    if (latest && latest.preview.status !== 'requesting') {
+      clearCreationRequested();
+    }
+    return latest;
+  };
+
   watch(projectId, (id) => {
     generation += 1;
-    requestSequence = 0;
-    appliedSequence = 0;
     pullPromise = null;
     queuedForcedPull = null;
     stopPolling();
@@ -178,13 +180,7 @@ export const useMysqlAddon = (
   watch(pageVisible, (visible) => {
     stopPolling();
     if (!visible || !active.value || !projectId.value) return;
-    const id = projectId.value;
-    const pending = pullPromise;
-    void Promise.resolve(pending).then(() => {
-      if (pageVisible.value && active.value && projectId.value === id) {
-        void pull(true);
-      }
-    });
+    void pull(true, { force: true });
   });
 
   onScopeDispose(() => {
@@ -203,6 +199,7 @@ export const useMysqlAddon = (
     polling,
     pull,
     refresh,
+    syncAfterChatTurn,
     markCreationRequested,
     clearCreationRequested,
   };

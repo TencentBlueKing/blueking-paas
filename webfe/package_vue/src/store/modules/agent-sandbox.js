@@ -31,13 +31,31 @@ const requestConfig = {
  * @param {string} appCode - 应用 Code
  * @returns {string} 接口基础地址
  */
+function sandboxUrl(appCode) {
+  return `${BACKEND_URL}/api/bkapps/applications/${encodeURIComponent(appCode)}/agent_sandbox/`;
+}
+
 function consoleUrl(appCode) {
-  return `${BACKEND_URL}/api/bkapps/applications/${encodeURIComponent(appCode)}/agent_sandbox/e2b/`;
+  return `${sandboxUrl(appCode)}e2b/`;
 }
 
 export default {
   namespaced: true,
   actions: {
+    // 智能体沙箱使用应用登录态接口，与 E2B 实例分开。
+    listNativeSandboxes({}, { appCode, params }) {
+      return http.get(`${sandboxUrl(appCode)}sandboxes/`, {}, { ...requestConfig, params, rejectOn502: true });
+    },
+    async openNativeWebConsole({}, { appCode, uuid }) {
+      const url = `${sandboxUrl(appCode)}sandboxes/${encodeURIComponent(uuid)}/webconsole/`;
+      const requestId = `post_${url}`;
+      try {
+        return await http.post(url, undefined, { ...requestConfig, requestId, rejectOn502: true });
+      } finally {
+        // 会话链接仅用于本次打开，不保留在共享 HTTP 缓存中。
+        await http.cancelCache(requestId);
+      }
+    },
     /**
      * 查询沙箱实例列表
      * @param {string} appCode - 应用 Code

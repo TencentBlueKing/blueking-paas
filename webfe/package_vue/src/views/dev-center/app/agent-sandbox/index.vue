@@ -9,7 +9,7 @@
       <div slot="title" class="sandbox-title">
         <span>{{ $t('Agent 沙箱') }}</span>
         <span class="sandbox-subtitle">
-          {{ $t('兼容 E2B，为 Agent 提供隔离的代码与浏览器运行环境。') }}
+          {{ $t('原生支持 E2B，为 Agent 提供隔离的代码与浏览器运行环境。') }}
         </span>
       </div>
       <bk-button slot="right" class="f12" theme="primary" outline @click="$refs.tools.openKeys()">
@@ -17,97 +17,114 @@
       </bk-button>
     </cloud-app-top-bar>
     <div class="app-container middle">
-      <div class="sandbox-card card-style">
+      <bk-tab
+        v-if="activeTab === 'instances' && isAiAgentApp"
+        ext-cls="paas-custom-tab-card-grid sandbox-instance-tabs"
+        :active="instanceType"
+        @tab-change="changeInstanceType"
+      >
+        <bk-tab-panel
+          v-for="panel in instancePanels"
+          :key="panel.name"
+          :label="panel.label"
+          v-bind="panel"
+        />
+      </bk-tab>
+      <div :class="['sandbox-card', 'card-style', { 'has-sub-tabs': activeTab === 'instances' && isAiAgentApp }]">
         <template v-if="activeTab === 'instances'">
-          <bk-alert
-            type="info"
-            class="sandbox-notice"
-            :title="$t('沙箱需通过 SDK 或 HTTP API 创建，请参考「沙箱模板」的「接入示例」。')"
-          />
-          <div class="sandbox-toolbar">
-            <bk-input
-              v-model="instanceSearch"
-              :placeholder="$t('搜索沙箱 ID、模板、状态')"
-              clearable
-              right-icon="bk-icon icon-search"
-              class="sandbox-search"
-            />
-          </div>
-          <bk-table
-            :key="`instances-${appCode}`"
-            ref="instanceTable"
-            class="sandbox-table"
-            :outer-border="false"
-            v-bkloading="{ isLoading: instanceLoading, zIndex: 10 }"
-            :data="pagedInstances"
-            :pagination="instancePagination"
-            @page-change="instancePage = $event"
-            @page-limit-change="changeInstanceLimit"
-            @filter-change="changeInstanceFilters"
-          >
-            <bk-table-column :label="$t('沙箱 ID')" prop="sandbox_id" min-width="180" show-overflow-tooltip />
-            <bk-table-column
-              :label="$t('模板')"
-              prop="template_id"
-              column-key="template_id"
-              min-width="140"
-              :filters="templateFilters"
-              :filtered-value="templateFilter ? [templateFilter] : []"
-              :filter-multiple="false"
-              show-overflow-tooltip
-            >
-              <template slot-scope="{ row }">
-                <bk-button
-                  v-if="visibleTemplateIds.includes(row.template_id)"
-                  text
-                  theme="primary"
-                  @click="openTemplate(row.template_id)"
-                >{{ row.template_id }}</bk-button>
-                <span v-else>{{ displayValue(row.template_id) }}</span>
-              </template>
-            </bk-table-column>
-            <bk-table-column
-              :label="$t('状态')"
-              prop="state"
-              column-key="state"
-              width="120"
-              :filters="stateOptions"
-              :filtered-value="stateFilter ? [stateFilter] : []"
-              :filter-multiple="false"
-            >
-              <template slot-scope="{ row }">
-                <span :class="['sandbox-state', row.state]" />{{ stateLabel(row.state) }}
-              </template>
-            </bk-table-column>
-            <bk-table-column :label="$t('资源')" width="150">
-              <template slot-scope="{ row }">
-                <span v-bk-tooltips="resourceTooltip(row)" class="resource-value">{{ formatResources(row) }}</span>
-              </template>
-            </bk-table-column>
-            <bk-table-column :label="$t('启动时间')" width="120">
-              <template slot-scope="{ row }">
-                <span v-bk-tooltips="displayValue(row.started_at)">{{ formatRelativeTime(row.started_at) }}</span>
-              </template>
-            </bk-table-column>
-            <bk-table-column :label="$t('过期时间')" width="120">
-              <template slot-scope="{ row }">
-                <span v-bk-tooltips="displayValue(row.end_at)">{{ formatRelativeTime(row.end_at) }}</span>
-              </template>
-            </bk-table-column>
-            <bk-table-column :label="$t('操作')" width="120">
-              <template slot-scope="{ row }">
-                <bk-button text theme="primary" :disabled="destroying" @click="confirmDestroy(row)">
-                  {{ $t('销毁') }}
-                </bk-button>
-              </template>
-            </bk-table-column>
-            <div slot="empty">
-              <table-empty
-                :condition="{ instanceSearch, templateFilter, stateFilter }"
-                @clear-filter="clearInstanceFilters"
+          <native-sandbox-list v-if="instanceType === 'aidev'" :key="appCode" :app-code="appCode" />
+          <template v-else>
+            <div class="sandbox-toolbar">
+              <div class="sandbox-tip">
+                <i class="bk-icon icon-info-circle" />
+                <span v-bk-overflow-tips class="sandbox-tip-text">
+                  {{ $t('沙箱需通过 SDK 或 HTTP API 创建，请参考「沙箱模板」的「接入示例」。') }}
+                </span>
+              </div>
+              <bk-input
+                v-model="instanceSearch"
+                :placeholder="$t('搜索沙箱 ID、模板、状态')"
+                clearable
+                right-icon="bk-icon icon-search"
+                class="sandbox-search"
               />
             </div>
-          </bk-table>
+            <bk-table
+              :key="`instances-${appCode}`"
+              ref="instanceTable"
+              class="sandbox-table"
+              :outer-border="false"
+              v-bkloading="{ isLoading: instanceLoading, zIndex: 10 }"
+              :data="pagedInstances"
+              :pagination="instancePagination"
+              @page-change="instancePage = $event"
+              @page-limit-change="changeInstanceLimit"
+              @filter-change="changeInstanceFilters"
+            >
+              <bk-table-column :label="$t('沙箱 ID')" prop="sandbox_id" min-width="180" show-overflow-tooltip />
+              <bk-table-column
+                :label="$t('模板')"
+                prop="template_id"
+                column-key="template_id"
+                min-width="140"
+                :filters="templateFilters"
+                :filtered-value="templateFilter ? [templateFilter] : []"
+                :filter-multiple="false"
+                show-overflow-tooltip
+              >
+                <template slot-scope="{ row }">
+                  <bk-button
+                    v-if="visibleTemplateIds.includes(row.template_id)"
+                    text
+                    theme="primary"
+                    @click="openTemplate(row.template_id)"
+                  >{{ row.template_id }}</bk-button>
+                  <span v-else>{{ displayValue(row.template_id) }}</span>
+                </template>
+              </bk-table-column>
+              <bk-table-column
+                :label="$t('状态')"
+                prop="state"
+                column-key="state"
+                width="120"
+                :filters="stateOptions"
+                :filtered-value="stateFilter ? [stateFilter] : []"
+                :filter-multiple="false"
+              >
+                <template slot-scope="{ row }">
+                  <span :class="['sandbox-state', row.state]" />{{ stateLabel(row.state) }}
+                </template>
+              </bk-table-column>
+              <bk-table-column :label="$t('资源')" width="150">
+                <template slot-scope="{ row }">
+                  <span v-bk-tooltips="resourceTooltip(row)" class="resource-value">{{ formatResources(row) }}</span>
+                </template>
+              </bk-table-column>
+              <bk-table-column :label="$t('启动时间')" width="120">
+                <template slot-scope="{ row }">
+                  <span v-bk-tooltips="displayValue(row.started_at)">{{ formatRelativeTime(row.started_at) }}</span>
+                </template>
+              </bk-table-column>
+              <bk-table-column :label="$t('过期时间')" width="120">
+                <template slot-scope="{ row }">
+                  <span v-bk-tooltips="displayValue(row.end_at)">{{ formatRelativeTime(row.end_at) }}</span>
+                </template>
+              </bk-table-column>
+              <bk-table-column :label="$t('操作')" width="120">
+                <template slot-scope="{ row }">
+                  <bk-button text theme="primary" :disabled="destroying" @click="confirmDestroy(row)">
+                    {{ $t('销毁') }}
+                  </bk-button>
+                </template>
+              </bk-table-column>
+              <div slot="empty">
+                <table-empty
+                  :condition="{ instanceSearch, templateFilter, stateFilter }"
+                  @clear-filter="clearInstanceFilters"
+                />
+              </div>
+            </bk-table>
+          </template>
         </template>
         <template v-else>
           <div class="sandbox-toolbar template-toolbar">
@@ -231,6 +248,7 @@
 
 <script>
 import SandboxTools from './comps/tools.vue';
+import NativeSandboxList from './comps/native-sandbox-list.vue';
 import TemplateSideslider from './comps/template-sideslider.vue';
 import TemplateStatus from './comps/template-status.vue';
 import DeleteTemplateDialog from './comps/delete-template-dialog.vue';
@@ -241,7 +259,14 @@ import { clampPage, isEmptyResponse, DEFAULT_PAGE_LIMIT } from './utils';
 
 export default {
   name: 'AgentSandbox',
-  components: { SandboxTools, CloudAppTopBar, TemplateSideslider, TemplateStatus, DeleteTemplateDialog },
+  components: {
+    SandboxTools,
+    NativeSandboxList,
+    CloudAppTopBar,
+    TemplateSideslider,
+    TemplateStatus,
+    DeleteTemplateDialog,
+  },
   data() {
     return {
       instances: [],
@@ -251,6 +276,7 @@ export default {
       instanceRequest: 0,
       templateRequest: 0,
       templateRequestPending: false,
+      templatesLoaded: false,
       // 应用切换或组件销毁时递增，使在途的销毁操作失效
       contextVersion: 0,
       instanceTemplateIds: [],
@@ -276,11 +302,29 @@ export default {
         { name: 'templates', label: this.$t('沙箱模板') },
       ];
     },
+    instancePanels() {
+      return [
+        { name: 'e2b', label: this.$t('E2B 沙箱') },
+        { name: 'aidev', label: this.$t('AIDEV 沙箱') },
+      ];
+    },
     appCode() {
       return this.$route.params.id;
     },
+    isAiAgentApp() {
+      return Boolean(this.$store.state.appInfo[this.appCode]?.application?.is_ai_agent_app);
+    },
     activeTab() {
       return this.$route.query.tab === 'templates' ? 'templates' : 'instances';
+    },
+    instanceType() {
+      if (!this.isAiAgentApp) return 'e2b';
+      const { tab, type } = this.$route.query;
+      // 兼容旧链接 tab=native，统一落到 AIDEV 子页签。
+      return type === 'aidev' || tab === 'native' ? 'aidev' : 'e2b';
+    },
+    pageContext() {
+      return { appCode: this.appCode, tab: this.activeTab, instanceType: this.instanceType };
     },
     visibleTemplateIds() {
       return this.templates.map(template => template.template_id);
@@ -346,18 +390,23 @@ export default {
     },
   },
   watch: {
-    appCode: {
+    // 切换应用时有效页签也可能变化，合并处理，避免重复加载。
+    pageContext: {
       immediate: true,
-      handler() {
-        this.resetApplication();
-        this.loadInstances();
-        this.loadTemplates();
+      handler({ appCode, tab, instanceType }, previous) {
+        const appChanged = appCode !== previous?.appCode;
+        if (!appChanged && tab === previous?.tab && instanceType === previous?.instanceType) return;
+        if (appChanged) this.resetApplication();
+        else this.stopTemplatePolling();
+
+        if (tab === 'instances' && instanceType === 'e2b') this.loadInstances();
+        // 从 AIDEV 子页签切回 E2B 时，补齐模板筛选与详情入口。
+        const needsTemplates = tab === 'instances'
+          && instanceType === 'e2b'
+          && !this.templatesLoaded
+          && !this.templateRequestPending;
+        if (tab === 'templates' || needsTemplates) this.loadTemplates();
       },
-    },
-    activeTab() {
-      this.stopTemplatePolling();
-      if (this.activeTab === 'templates') this.loadTemplates();
-      else this.loadInstances();
     },
     instanceSearch() {
       this.instancePage = 1;
@@ -399,6 +448,7 @@ export default {
       this.instanceTemplateIds = [];
       this.templates = [];
       this.templateRequestPending = false;
+      this.templatesLoaded = false;
       this.instanceSearch = '';
       this.templateSearch = '';
       this.sourceFilter = '';
@@ -450,6 +500,7 @@ export default {
         if (request !== this.templateRequest || appCode !== this.appCode) return;
         if (!Array.isArray(result)) throw new Error(this.$t('加载失败，请重试'));
         this.templates = result;
+        this.templatesLoaded = true;
         this.templatePage = clampPage(this.templatePage, this.filteredTemplates.length, this.templateLimit);
         this.scheduleTemplatePolling();
       } catch (error) {
@@ -457,6 +508,7 @@ export default {
         // 轮询失败保持静默，避免反复弹窗
         if (!silent) {
           this.templates = [];
+          this.templatesLoaded = false;
           this.catchErrorHandler(error);
         }
       } finally {
@@ -491,7 +543,13 @@ export default {
     },
     changeTab(tab) {
       if (tab === this.activeTab) return;
-      this.$router.replace({ query: { ...this.$route.query, tab } });
+      const query = { ...this.$route.query, tab };
+      if (tab !== 'instances') delete query.type;
+      this.$router.replace({ query });
+    },
+    changeInstanceType(type) {
+      if (type === this.instanceType) return;
+      this.$router.replace({ query: { ...this.$route.query, tab: 'instances', type } });
     },
     changeInstanceFilters(filters) {
       this.instancePage = 1;
@@ -609,14 +667,52 @@ export default {
   color: #979ba5;
   font-size: 12px;
 }
+.sandbox-instance-tabs {
+  position: relative;
+  z-index: 1;
+  /deep/ .bk-tab-header {
+    background-color: #f5f7fa;
+    border: none;
+  }
+  /deep/ .bk-tab-section {
+    display: none;
+  }
+}
 .sandbox-card {
   padding: 24px;
   background: #fff;
+  &.has-sub-tabs {
+    border-top-left-radius: 0;
+  }
 }
 .sandbox-toolbar {
   display: flex;
-  justify-content: flex-end;
-  margin: 16px 0;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 16px;
+  margin: 0 0 16px;
+}
+.sandbox-tip {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  gap: 6px;
+  min-width: 0;
+  color: #63656e;
+  font-size: 12px;
+  line-height: 20px;
+  .bk-icon {
+    flex: 0 0 auto;
+    color: #979ba5;
+    font-size: 14px;
+  }
+  .sandbox-tip-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 .template-toolbar {
   justify-content: space-between;
@@ -668,13 +764,9 @@ export default {
     opacity: 1;
   }
 }
-.sandbox-notice {
-  /deep/ .bk-alert-wraper {
-    align-items: center;
-  }
-}
 .sandbox-search {
-  width: 420px;
+  flex: 0 0 auto;
+  width: 340px;
   max-width: 100%;
 }
 .sandbox-table {

@@ -33,6 +33,10 @@ logger = logging.getLogger(__name__)
 # Storage size utilities
 _STORAGE_SIZE_PATTERN = re.compile(r"^(\d+)Gi$")
 
+# Kubernetes ConfigMap 数据总大小上限为 1 MiB, 见:
+# https://kubernetes.io/docs/concepts/configuration/configmap/
+K8S_CONFIGMAP_MAX_SIZE = 1024 * 1024
+
 
 class AppModelRevisionSerializer(serializers.ModelSerializer):
     """Serializer for representing detailed AppModelRevision object"""
@@ -55,9 +59,15 @@ class ConfigMapSLZ(serializers.Serializer):
     def validate_source_config_data(self, data):
         if not data:
             return None
-        for key in data:
+
+        total_size = 0
+        for key, value in data.items():
             if not key:
                 raise serializers.ValidationError("key cannot be empty")
+            total_size += len(value.encode("utf-8"))
+
+        if total_size > K8S_CONFIGMAP_MAX_SIZE:
+            raise serializers.ValidationError(_("挂载卷文件内容总大小不能超过 1 MiB"))
         return data
 
 
@@ -137,8 +147,16 @@ class UpsertMountSLZ(serializers.Serializer):
         if mount_id := self.context.get("mount_id", None):
             filtered_mounts = filtered_mounts.exclude(id=mount_id)
 
-        if filtered_mounts.exists():
-            raise serializers.ValidationError(_("该环境(包括 global )中已存在同名挂载卷"))
+        conflict_envs = set(filtered_mounts.values_list("environment_name", flat=True))
+        if conflict_envs:
+            # 全局挂载会与所有环境冲突, 此时优先提示所有环境
+            conflict_env = (
+                MountEnvName.GLOBAL.value if MountEnvName.GLOBAL.value in conflict_envs else environment_name
+            )
+            env_label = MountEnvName.get_choice_label(conflict_env)
+            raise serializers.ValidationError(
+                _("[{env_label}]已经存在名为 {name} 的挂载卷").format(env_label=env_label, name=name)
+            )
 
         # 根据 source_type 验证 source_config_data
         source_type = attrs["source_type"]

@@ -102,12 +102,13 @@ class _SandboxClaim(SandboxAgentStop):
         config = self.config
         # The Agent creates its state directory itself, but not the parent of it. `exec` makes the
         # recorded pid the Agent's own rather than a wrapping shell's, so a later stop signals
-        # the process that has a workspace to push. The redirect covers the whole group, so a
-        # failing mkdir explains itself in the same log as the Agent would.
+        # the process that has a workspace to push. Tee keeps stdout/stderr visible to envd while
+        # still recording a copy in agent_log_path for startup failure diagnostics.
         state_parent = str(PurePosixPath(config.state_dir).parent)
         command = (
-            f"{{ mkdir -p {shlex.quote(config.workspace_dir)} {shlex.quote(state_parent)}"
-            f" && exec {config.agent_command}; }} >> {shlex.quote(config.agent_log_path)} 2>&1"
+            f"exec > >(tee -a {shlex.quote(config.agent_log_path)}) 2>&1"
+            f" && mkdir -p {shlex.quote(config.workspace_dir)} {shlex.quote(state_parent)}"
+            f" && exec {config.agent_command}"
         )
         # 显式指定用户：envd 版本够新时 SDK 不再默认带上 user，命令就由 envd 的默认用户（root）
         # 执行，Agent 写出的文件和后面的停止信号都会跟镜像里的约定对不上。envd 不认识这个用户时，

@@ -675,8 +675,9 @@ async def test_the_agent_is_started_with_its_whole_configuration(e2b, provider):
     assert (call["background"], call["timeout"], call["user"]) == (True, 0, "user")
     # By absolute path: envd gives the processes it starts its own PATH, not the template's.
     assert call["cmd"] == (
-        "{ mkdir -p /data/workspace /data && exec /app/.venv/bin/python -m app_spark_agent; }"
-        " >> /tmp/app-spark-agent.log 2>&1"
+        "exec > >(tee -a /tmp/app-spark-agent.log) 2>&1"
+        " && mkdir -p /data/workspace /data"
+        " && exec /app/.venv/bin/python -m app_spark_agent"
     )
     # Credentials go to this one process through envd, never through the sandbox's creation.
     # 暴露域名要给浏览器直接打开，创建时声明不带令牌也能访问。
@@ -694,7 +695,7 @@ async def test_the_agent_is_started_with_its_whole_configuration(e2b, provider):
     assert envs[f"{ENV_PREFIX}GIT_REMOTE_URL"] == GIT_REMOTE.clone_url
     assert envs[f"{ENV_PREFIX}GIT_TOKEN"] == "repo-token"
     assert envs[f"{ENV_PREFIX}MODEL"] == "fake:write-file"
-    # 时区使用镜像里的 TZ，启动时不再单独传入。
+    # 时区由镜像系统时区（/etc/localtime）决定，启动时不再单独传入 TZ。
     assert "TZ" not in envs
     assert all(name.startswith(ENV_PREFIX) for name in envs)
 

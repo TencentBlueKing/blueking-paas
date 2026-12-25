@@ -25,6 +25,7 @@ address must not be enough to write into it.
 from __future__ import annotations
 
 import json
+import logging
 from datetime import timedelta
 from http import HTTPStatus
 from typing import Any
@@ -175,7 +176,7 @@ def test_summary_follows_the_commit_even_when_results_arrive_out_of_order(runtim
     }
 
 
-def test_missing_failed_and_abandoned_summaries_do_not_prevent_publication(runtime, project):
+def test_missing_failed_and_abandoned_summaries_do_not_prevent_publication(runtime, project, caplog):
     # 三种没有摘要的版本都要能发布：旧 Runtime 不上报生成标记，生成失败会回写 null，
     # 沙箱被回收则一直等不到结果。展示上都应落到 unavailable，不能因此挡住发布。
     base = {"run_id": "a", "context_version": 1, "completed": True}
@@ -187,8 +188,11 @@ def test_missing_failed_and_abandoned_summaries_do_not_prevent_publication(runti
 
         assert runtime.put("checkpoint", payload).status_code == HTTPStatus.OK
 
-    # null 表示这次没有生成可用说明，状态应记为 unavailable。
-    assert runtime.put("checkpoint/summary", {"commit": "b" * 40, "summary": None}).status_code == HTTPStatus.OK
+    # null 表示这次没有生成可用说明，状态应记为 unavailable，并在控制面日志留下一条 warning。
+    with caplog.at_level(logging.WARNING, logger="app_spark_api.agent.conversations.checkpoints"):
+        assert runtime.put("checkpoint/summary", {"commit": "b" * 40, "summary": None}).status_code == HTTPStatus.OK
+
+    assert any("b" * 40 in record.getMessage() for record in caplog.records)
     # 登记超过两分钟仍未回写时，不再显示生成中，避免前端一直轮询。
     runtime.conversation.checkpoints.filter(tag="abandoned").update(created_at=timezone.now() - timedelta(minutes=3))
     results = async_to_sync(aget_version_summaries)(project, {"old", "failed", "abandoned"})

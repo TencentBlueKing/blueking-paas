@@ -1,6 +1,7 @@
 """Process logging: sandbox labels arrive on records, credentials do not."""
 
 import logging
+import sys
 from pathlib import Path
 
 import pytest
@@ -149,15 +150,29 @@ def test_a_foreign_record_gets_the_labels_it_lacks(labelled_sandbox: None) -> No
 
 
 def test_the_same_line_is_copied_to_the_agent_log_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """/tmp/app-spark-agent.log is the redirected stderr. This is the other file to open."""
+    """Console logs go to stdout and are also copied to /data/agent.log."""
     root = logging.getLogger()
     original_handlers = list(root.handlers)
     original_level = root.level
     log_path = tmp_path / "agent.log"
     monkeypatch.setattr(observability, "AGENT_LOG_PATH", log_path)
+    monkeypatch.setattr(settings, "RUNTIME_TOKEN", RUNTIME_TOKEN)
+    monkeypatch.setattr(settings, "MODEL_API_KEY", None)
     try:
         configure_logging()
-        logging.getLogger("app_spark_agent.git").info("committed abc to the workspace repository")
+        console_handlers = [
+            handler
+            for handler in root.handlers
+            if handler.name == LOGGER_NAME and isinstance(handler, logging.StreamHandler)
+        ]
+        assert len(console_handlers) == 1
+        assert console_handlers[0].stream is sys.stdout
+        git_logger = logging.getLogger("app_spark_agent.git")
+        git_logger.info("committed abc to the workspace repository")
+        try:
+            raise RuntimeError(f"gateway failed with {RUNTIME_TOKEN}")
+        except RuntimeError:
+            git_logger.warning("request failed", exc_info=True)
     finally:
         for handler in root.handlers:
             if handler not in original_handlers:
@@ -167,6 +182,8 @@ def test_the_same_line_is_copied_to_the_agent_log_file(tmp_path: Path, monkeypat
 
     text = log_path.read_text(encoding="utf-8")
     assert "committed abc to the workspace repository" in text
+    assert RUNTIME_TOKEN not in text
+    assert f"RuntimeError: gateway failed with {SECRET_PLACEHOLDER}" in text
 
 
 def test_configuring_twice_does_not_duplicate_output() -> None:

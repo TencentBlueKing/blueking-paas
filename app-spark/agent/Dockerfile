@@ -13,6 +13,7 @@ FROM python:3.14-slim-bookworm
 USER root
 
 # 版本号使用进程本地时间，与 API 的默认时区保持一致。
+# envd 启动进程时不继承镜像 ENV，必须同时写入 /etc/localtime 和 /etc/timezone。
 ENV TZ=Asia/Shanghai
 
 # tini is PID 1: forwards SIGTERM and reaps zombies.
@@ -22,6 +23,8 @@ ENV TZ=Asia/Shanghai
 # vim and curl are for inspecting a running sandbox (process env, local HTTP).
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tzdata tini git ca-certificates sudo procps vim curl \
+    && ln -snf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
+    && echo "Asia/Shanghai" > /etc/timezone \
     && rm -rf /var/lib/apt/lists/*
 
 # Copied rather than built, so envd is byte-for-byte what the platform validated.

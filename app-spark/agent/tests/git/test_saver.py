@@ -10,17 +10,28 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from unittest.mock import AsyncMock, call, patch
+from unittest.mock import AsyncMock, call
 
 import pytest
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
+from pydantic_ai_harness.ask_user import TOOL_NAME as ASK_USER_TOOL_NAME
 
+from app_spark_agent.cap.ask_user.bypass import BYPASSED_BY_USER_MESSAGE
 from app_spark_agent.control_plane import ControlPlaneClient
 from app_spark_agent.fake_model import last_user_prompt
 from app_spark_agent.git.errors import GitCommandError, GitError, GitPolicyError, GitTimeoutError
@@ -35,6 +46,11 @@ from app_spark_agent.git.saver import (
     WorkspaceSaver,
 )
 from app_spark_agent.git.workspace import GitWorkspace
+from app_spark_agent.server.checkpoint_summary import (
+    SummaryFailureReason,
+    extract_turn_text,
+    generate_summary_result,
+)
 from app_spark_agent.server.checkpoints import CheckpointPublisher, generate_summary
 from app_spark_agent.state import ContextStore
 from tests.git.conftest import clone_to, make_workspace, plain_git
@@ -439,28 +455,189 @@ class TestCheckpointReporting:
         # 写 notes 不能移动分支。
         assert plain_git("rev-parse", "HEAD", cwd=bare_remote).strip() == second
 
-    @pytest.mark.parametrize("prompt_run", ["old", "current"])
-    async def test_missing_prompt_or_timeout_reports_no_summary_only_for_completed_turns(
-        self, workspace: GitWorkspace, tmp_path: Path, prompt_run: str
+    @pytest.mark.parametrize(
+        ("prompt_run", "context_commits", "model_behavior", "expected_reason", "expected_attempts"),
+        [
+            pytest.param("old", 1, "unused", "missing_turn_text", 0, id="missing-prompt"),
+            pytest.param("current", 2, "unused", "context_mismatch", 0, id="context-mismatch"),
+            pytest.param("current", 1, "bad_model", "model_error", 0, id="unexpected-error"),
+            pytest.param("current", 1, "none", "model_returned_none", 1, id="model-none"),
+            pytest.param("current", 1, "too_long", "too_long", 3, id="too-long-exhausted"),
+            pytest.param("current", 1, "timeout", "timeout", 3, id="timeout-exhausted"),
+            pytest.param("current", 1, "mixed", "too_long", 3, id="shared-retry-limit"),
+        ],
+    )
+    async def test_summary_failures_report_none_and_log_reason(
+        self,
+        workspace: GitWorkspace,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        *,
+        prompt_run: str,
+        context_commits: int,
+        model_behavior: str,
+        expected_reason: str,
+        expected_attempts: int,
     ) -> None:
         control = AsyncMock(spec=ControlPlaneClient)
         context = ContextStore(tmp_path / "context.json")
-        message = ModelRequest(parts=[UserPromptPart("加宽按钮")], run_id=prompt_run)
-        await context.commit([message], conversation_id="conv")
-        model = TestModel()
+        secret_prompt = "加宽登录页提交按钮不要动其他区域"
+        await context.commit(
+            [ModelRequest(parts=[UserPromptPart(secret_prompt)], run_id=prompt_run)],
+            conversation_id="conv",
+        )
+        if context_commits == 2:
+            await context.commit(
+                [ModelRequest(parts=[UserPromptPart("改颜色")], run_id="next")], conversation_id="conv"
+            )
+
+        calls = 0
+
+        def respond(_: list[ModelMessage], __: AgentInfo) -> ModelResponse:
+            nonlocal calls
+            calls += 1
+            if model_behavior == "timeout":
+                raise TimeoutError
+
+            # 第一次和第三次输出超长，中间一次网关报错，不能再发第四次。
+            if model_behavior == "mixed" and calls == 2:
+                raise RuntimeError("gateway 502")
+
+            text = "NONE" if model_behavior == "none" else "feat(button): " + "长" * 120
+            return ModelResponse(parts=[TextPart(content=text)])
+
+        model: FunctionModel | str = "invalid:model" if model_behavior == "bad_model" else FunctionModel(respond)
         publisher = CheckpointPublisher(control, workspace, context, model)
         checkpoint = Checkpoint("current", "conv", "a" * 40, "v1", 1, True)
 
-        # 只有历史提示词时不能调用模型；本轮有输入但模型超时时也要结束生成，不能影响保存。
-        with patch.object(model, "request", side_effect=TimeoutError) as request:
+        # 中断轮次不生成摘要；完整轮次按失败类型控制重试次数，最终回写 None 并打原因日志，不记录用户原文。
+        with caplog.at_level(logging.WARNING, logger="app_spark_agent.server.checkpoints"):
             await publisher.report(Checkpoint("stop", "conv", "b" * 40, "v2", 2, False))
             await publisher.report(checkpoint)
             await wait_until(lambda: control.put_checkpoint_summary.await_count > 0)
             await publisher.aclose()
-            assert request.await_count == (1 if prompt_run == "current" else 0)
 
+        assert calls == expected_attempts
         control.put_checkpoint_summary.assert_awaited_once_with(checkpoint.commit, None)
         assert control.put_checkpoint.await_count == 2
+        assert any(
+            checkpoint.commit in record.getMessage()
+            and f"reason={expected_reason}" in record.getMessage()
+            and f"attempts={expected_attempts}" in record.getMessage()
+            and secret_prompt not in record.getMessage()
+            for record in caplog.records
+        )
+
+    @pytest.mark.parametrize(
+        ("failures", "expected_hint"),
+        [
+            pytest.param(["请加宽按钮"], "格式", id="invalid-format"),
+            pytest.param(["feat(button): " + "长" * 120], "120", id="too-long"),
+            pytest.param(["  "], "为空", id="empty-output"),
+            pytest.param(["fix: 加宽\t按钮", TimeoutError()], "非法字符", id="retry-during-correction"),
+            pytest.param(
+                [RuntimeError("gateway 502 secret-body"), RuntimeError("gateway 502 secret-body")],
+                None,
+                id="transient-error",
+            ),
+        ],
+    )
+    async def test_summary_retries_and_recovers(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        failures: list[str | Exception],
+        expected_hint: str | None,
+    ) -> None:
+        seen_messages: list[list[ModelMessage]] = []
+
+        def respond(messages: list[ModelMessage], _: AgentInfo) -> ModelResponse:
+            seen_messages.append(messages)
+            step = len(seen_messages) - 1
+            if step < len(failures):
+                item = failures[step]
+                if isinstance(item, Exception):
+                    raise item
+
+                return ModelResponse(parts=[TextPart(content=item)])
+
+            return ModelResponse(parts=[TextPart(content="style(button): 加宽提交按钮")])
+
+        with caplog.at_level(logging.WARNING, logger="app_spark_agent.server.checkpoint_summary"):
+            result = await generate_summary_result(FunctionModel(respond), "请加宽提交按钮")
+
+        assert result.summary == "style(button): 加宽提交按钮"
+        assert result.attempts == len(seen_messages) == len(failures) + 1
+        if expected_hint is not None:
+            # 纠错请求超时后仍要保留上一版输出和修正提示。
+            assert len(seen_messages[-1]) == 3
+            assert expected_hint in last_user_prompt(seen_messages[-1])
+        else:
+            # 重试日志只记异常类型，不把异常正文里的请求内容或凭据写进日志。
+            assert any("error=RuntimeError" in record.getMessage() for record in caplog.records)
+            assert all(
+                "secret-body" not in record.getMessage() and record.exc_info is None for record in caplog.records
+            )
+
+    async def test_summary_total_timeout_preserves_last_output_length(self) -> None:
+        too_long = "feat(button): " + "长" * 120
+        calls = 0
+
+        async def respond(_: list[ModelMessage], __: AgentInfo) -> ModelResponse:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return ModelResponse(parts=[TextPart(content=too_long)])
+
+            await asyncio.sleep(1)
+            return ModelResponse(parts=[TextPart(content="style(button): 加宽提交按钮")])
+
+        result = await generate_summary_result(FunctionModel(respond), "请加宽提交按钮", timeout_seconds=0.05)
+        assert result.summary is None
+        assert result.failure_reason == SummaryFailureReason.TIMEOUT
+        assert result.attempts == 2
+        assert result.output_length == len(too_long)
+
+    async def test_ask_user_resume_combines_original_prompt_and_answers(self, tmp_path: Path) -> None:
+        context = ContextStore(tmp_path / "context.json")
+        ask_call = ToolCallPart(tool_name=ASK_USER_TOOL_NAME, args={"questions": []}, tool_call_id="call-ask-1")
+        messages: list[ModelMessage] = [
+            ModelRequest(parts=[UserPromptPart("Hello, World 做成动态效果")], run_id="ask-run"),
+            ModelResponse(parts=[ask_call], run_id="ask-run"),
+            ModelRequest(
+                parts=[
+                    ToolReturnPart(
+                        tool_name=ASK_USER_TOOL_NAME,
+                        tool_call_id="call-ask-1",
+                        content={"动画效果": ["渐变流光"], "背景联动": ["背景不动"]},
+                    )
+                ],
+                run_id="resume-run",
+            ),
+        ]
+        await context.commit(messages, conversation_id="conv")
+
+        text, reason = extract_turn_text(context.context, Checkpoint("resume-run", "conv", "a" * 40, "v1", 1, True))
+        assert reason is None
+        assert text == "Hello, World 做成动态效果\n\n动画效果: 渐变流光\n背景联动: 背景不动"
+
+        # 用户直接发新消息跳过追问时，只取新消息，不混入旧问题。
+        bypass_messages: list[ModelMessage] = [
+            *messages[:2],
+            ModelRequest(
+                parts=[
+                    ToolReturnPart(
+                        tool_name=ASK_USER_TOOL_NAME,
+                        tool_call_id="call-ask-1",
+                        content=BYPASSED_BY_USER_MESSAGE,
+                    ),
+                    UserPromptPart("算了，改成静态蓝字"),
+                ],
+                run_id="bypass-run",
+            ),
+        ]
+        await context.commit(bypass_messages, conversation_id="conv")
+        text, reason = extract_turn_text(context.context, Checkpoint("bypass-run", "conv", "b" * 40, "v2", 2, True))
+        assert (text, reason) == ("算了，改成静态蓝字", None)
 
     @pytest.mark.parametrize(
         "output",

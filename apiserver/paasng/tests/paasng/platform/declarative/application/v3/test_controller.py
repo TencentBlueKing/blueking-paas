@@ -24,6 +24,7 @@ from blue_krill.web.std_error import APIError
 from django.conf import settings
 from django.utils.translation import override
 from django_dynamic_fixture import G
+from rest_framework.exceptions import ValidationError
 
 from paasng.accessories.publish.market.models import Product, Tag
 from paasng.accessories.servicehub.binding_policy.manager import SvcBindingPolicyManager
@@ -33,6 +34,8 @@ from paasng.accessories.servicehub.sharing import ServiceSharingManager
 from paasng.accessories.services.models import Plan, Service, ServiceCategory
 from paasng.core.tenant.constants import AppTenantMode
 from paasng.core.tenant.utils import AppTenantInfo
+from paasng.infras.accounts.constants import AccountFeatureFlag
+from paasng.infras.accounts.models import AccountFeatureFlag as AccountFeatureFlagModel
 from paasng.infras.oauth2.exceptions import BkOauthClientCodeConflictError
 from paasng.platform.applications.models import Application
 from paasng.platform.declarative.application.constants import CNATIVE_APP_CODE_FIELD
@@ -85,6 +88,17 @@ def declarative_controller(bk_user, app_tenant):
 
 
 class TestAppDeclarativeControllerCreation:
+    def test_create_forbidden_without_permission(self, random_name, declarative_controller, app_tenant, bk_user):
+        """平台限制创建云原生应用时, 无用户特性的用户不能创建"""
+        AccountFeatureFlagModel.objects.set_feature(bk_user, AccountFeatureFlag.ALLOW_CREATE_CLOUD_NATIVE_APP, False)
+        app_json = builder.make_app_desc(random_name, decorator.with_module("default", True))
+        desc = get_app_description(app_json, app_tenant.app_tenant_id)
+
+        with pytest.raises(ValidationError):
+            declarative_controller.perform_action(desc)
+
+        assert not Application.objects.filter(code=random_name).exists()
+
     @pytest.mark.parametrize("field_name", ["bkAppCode", "bkAppName", "region"])
     def test_run_invalid_input(self, random_name, field_name, declarative_controller, app_tenant):
         app_json = {"bkAppCode": random_name, "bkAppName": random_name}

@@ -35,6 +35,7 @@ from paasng.infras.oauth2.exceptions import BkOauthClientCodeConflictError
 from paasng.infras.oauth2.utils import create_oauth2_client
 from paasng.platform.applications.constants import AppEnvironment, ApplicationType, DeployPolicy
 from paasng.platform.applications.models import Application, ModuleEnvironment
+from paasng.platform.applications.permissions import ensure_can_create_cloud_native_app
 from paasng.platform.applications.signals import post_create_application
 from paasng.platform.applications.specs import AppSpecs
 from paasng.platform.engine.models.deployment import Deployment
@@ -87,6 +88,9 @@ def create_application(
     app_tenant_info: AppTenantInfo | None = None,
 ):
     """创建 Application 模型"""
+    if ApplicationType(app_type) == ApplicationType.CLOUD_NATIVE:
+        ensure_can_create_cloud_native_app(operator)
+
     if not app_tenant_info:
         app_tenant_info = AppTenantInfo(
             app_tenant_mode=AppTenantMode.GLOBAL, app_tenant_id="", tenant_id=DEFAULT_TENANT_ID

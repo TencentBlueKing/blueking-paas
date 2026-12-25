@@ -37,6 +37,8 @@ from paasng.accessories.publish.sync_market.handlers import (
 )
 from paasng.core.tenant.constants import AppTenantMode
 from paasng.core.tenant.user import DEFAULT_TENANT_ID, OP_TYPE_TENANT_ID
+from paasng.infras.accounts.constants import AccountFeatureFlag
+from paasng.infras.accounts.models import AccountFeatureFlag as AccountFeatureFlagModel
 from paasng.misc.audit.constants import OperationEnum, OperationTarget, ResultCode
 from paasng.misc.audit.models import AppOperationRecord
 from paasng.platform.applications.constants import (
@@ -283,6 +285,49 @@ class TestMembershipViewset:
 
 class TestApplicationCreateWithEngine:
     """Test application creation APIs with engine enabled"""
+
+    @pytest.mark.usefixtures("_init_tmpls")
+    @pytest.mark.parametrize(
+        ("type", "effect", "expected_status"),
+        [
+            ("cloud_native", False, 400),
+            ("cloud_native", True, 201),
+            # 只限制云原生应用, 其他应用类型不受影响
+            ("default", False, 201),
+        ],
+    )
+    def test_permission_by_feature_flag(
+        self,
+        type,
+        effect,
+        expected_status,
+        api_client,
+        bk_user,
+        mock_wl_services_in_creation,
+        mock_initialize_vcs_with_template,
+        settings,
+    ):
+        AccountFeatureFlagModel.objects.set_feature(bk_user, AccountFeatureFlag.ALLOW_CREATE_CLOUD_NATIVE_APP, effect)
+        random_suffix = generate_random_string(length=6)
+        code = f"uta-{random_suffix}"
+        response = api_client.post(
+            "/api/bkapps/applications/v2/",
+            data={
+                "type": type,
+                "code": code,
+                "name": code,
+                "engine_params": {
+                    "source_origin": SourceOrigin.AUTHORIZED_VCS.value,
+                    "source_control_type": "dft_bk_svn",
+                    "source_init_template": settings.DUMMY_TEMPLATE_NAME,
+                },
+            },
+        )
+        assert response.status_code == expected_status, response.json()
+        if expected_status == 400:
+            assert not Application.objects.filter(code=code).exists()
+        else:
+            assert response.json()["application"]["type"] == type
 
     @pytest.mark.usefixtures("_init_tmpls")
     @pytest.mark.parametrize(
@@ -658,6 +703,32 @@ class TestCreateCloudNativeApp:
     @pytest.fixture(autouse=True)
     def _setup(self, mock_wl_services_in_creation, mock_initialize_vcs_with_template, _init_tmpls, bk_user, settings):
         pass
+
+    @pytest.mark.parametrize("effect", [False, True])
+    def test_permission_by_feature_flag(self, api_client, bk_user, effect):
+        """用户特性 ALLOW_CREATE_CLOUD_NATIVE_APP 控制能否创建云原生应用"""
+        AccountFeatureFlagModel.objects.set_feature(bk_user, AccountFeatureFlag.ALLOW_CREATE_CLOUD_NATIVE_APP, effect)
+        random_suffix = generate_random_string(length=6)
+        response = api_client.post(
+            "/api/bkapps/cloud-native/",
+            data={
+                "code": f"uta-{random_suffix}",
+                "name": f"uta-{random_suffix}",
+                "bkapp_spec": {"build_config": {"build_method": "dockerfile", "dockerfile_path": "Dockerfile"}},
+                "source_config": {
+                    "source_init_template": "docker",
+                    "source_origin": SourceOrigin.AUTHORIZED_VCS,
+                    "source_repo_url": "https://github.com/octocat/helloWorld.git",
+                    "source_repo_auth_info": {},
+                },
+            },
+        )
+        if effect:
+            assert response.status_code == 201, f"error: {response.json()['detail']}"
+            assert Application.objects.filter(code=f"uta-{random_suffix}").exists()
+        else:
+            assert response.status_code == 400
+            assert not Application.objects.filter(code=f"uta-{random_suffix}").exists()
 
     def test_create_with_image(self, api_client):
         """托管方式：仅镜像"""

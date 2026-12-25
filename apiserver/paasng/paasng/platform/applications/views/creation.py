@@ -40,6 +40,7 @@ from paasng.infras.accounts.constants import AccountFeatureFlag as AFF
 from paasng.infras.accounts.models import AccountFeatureFlag
 from paasng.platform.applications.constants import AppEnvironment, AppLanguage, ApplicationType, DeployPolicy
 from paasng.platform.applications.models import Application
+from paasng.platform.applications.permissions import ensure_can_create_cloud_native_app
 from paasng.platform.applications.serializers import (
     AIAgentAppCreateInputSLZ,
     ApplicationCreateInputV2SLZ,
@@ -411,6 +412,8 @@ class ApplicationCreateViewSet(viewsets.ViewSet):
 
     def _create_app_on_lesscode_platform(self, request, code: str, name: str):
         """在开发者中心产品页面上创建 Lesscode 应用时，需要同步在 Lesscode 平台上创建应用"""
+        # LessCode 平台的应用创建是不可回滚的外部副作用, 需要先校验权限
+        ensure_can_create_cloud_native_app(request.user)
         login_cookie = request.COOKIES.get(settings.BK_COOKIE_NAME, None)
         try:
             client = make_bk_lesscode_client(login_cookie=login_cookie, tenant_id=get_tenant(request.user).id)

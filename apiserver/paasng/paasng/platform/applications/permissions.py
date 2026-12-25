@@ -15,8 +15,16 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-from rest_framework import permissions
+from typing import Union
 
+from bkpaas_auth import get_user_by_user_id
+from bkpaas_auth.models import User as RequestUser
+from django.utils.translation import gettext_lazy as _
+from rest_framework import permissions
+from rest_framework.exceptions import ValidationError
+
+from paasng.infras.accounts.constants import AccountFeatureFlag as AFF
+from paasng.infras.accounts.models import AccountFeatureFlag
 from paasng.platform.applications.constants import AppFeatureFlag as AppFeatureFlagConst
 from paasng.platform.applications.models import Application
 
@@ -29,3 +37,14 @@ def app_has_feature(key: AppFeatureFlagConst):
             return app.feature_flag.has_feature(key)
 
     return Permission
+
+
+def ensure_can_create_cloud_native_app(user: Union[RequestUser, str]) -> None:
+    """校验用户是否有权限创建云原生应用, 无权限时抛出 ValidationError
+
+    支持传入用户对象或用户 ID 字符串（如 create_application 的 operator 参数）
+    """
+    if isinstance(user, str):
+        user = get_user_by_user_id(user)
+    if not AccountFeatureFlag.objects.has_feature(user, AFF.ALLOW_CREATE_CLOUD_NATIVE_APP):
+        raise ValidationError(_("你无法创建云原生应用"))

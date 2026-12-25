@@ -41,6 +41,7 @@ from paasng.infras.oauth2.utils import create_oauth2_client
 from paasng.platform.applications.constants import ApplicationType
 from paasng.platform.applications.handlers import application_logo_updated
 from paasng.platform.applications.models import Application
+from paasng.platform.applications.permissions import ensure_can_create_cloud_native_app
 from paasng.platform.applications.signals import application_default_module_switch, post_create_application
 from paasng.platform.declarative.application.constants import APP_CODE_FIELD
 from paasng.platform.declarative.application.fields import AppRegionField
@@ -87,6 +88,7 @@ class AppDeclarativeController:
     @atomic
     def perform_create(self, desc: ApplicationDesc) -> Application:
         """Create application by given input data"""
+        ensure_can_create_cloud_native_app(self.user)
         desc.region = self._validate_region(desc.region)
 
         application = Application.objects.create(

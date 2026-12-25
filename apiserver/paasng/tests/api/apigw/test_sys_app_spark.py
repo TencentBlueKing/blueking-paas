@@ -25,7 +25,8 @@ from rest_framework import status
 
 from paasng.core.tenant.constants import AppTenantMode
 from paasng.core.tenant.user import DEFAULT_TENANT_ID
-from paasng.infras.accounts.constants import SiteRole
+from paasng.infras.accounts.constants import AccountFeatureFlag, SiteRole
+from paasng.infras.accounts.models import AccountFeatureFlag as AccountFeatureFlagModel
 from paasng.infras.accounts.models import UserProfile
 from paasng.platform.applications.constants import AppLanguage, ApplicationType
 from paasng.platform.applications.models import Application
@@ -63,6 +64,25 @@ def registered_operator() -> User:
 
 class TestSysCreateAppSparkApp:
     """应用态创建 AppSpark 应用接口测试"""
+
+    def test_operator_without_permission_rejected(
+        self,
+        sys_app_spark_api_client,
+        registered_operator,
+        app_spark_code,
+        app_spark_name,
+    ):
+        """平台限制创建云原生应用时, 没有用户特性的 operator 不能创建 AppSpark 应用"""
+        AccountFeatureFlagModel.objects.set_feature(
+            registered_operator, AccountFeatureFlag.ALLOW_CREATE_CLOUD_NATIVE_APP, False
+        )
+        resp = sys_app_spark_api_client.post(
+            SYS_APP_SPARK_URL,
+            data={"code": app_spark_code, "name": app_spark_name, "operator": registered_operator.username},
+        )
+
+        assert resp.status_code == status.HTTP_400_BAD_REQUEST
+        assert not Application.objects.filter(code=app_spark_code).exists()
 
     def test_create_success(
         self,

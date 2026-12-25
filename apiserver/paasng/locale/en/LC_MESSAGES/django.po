@@ -1699,6 +1699,10 @@ msgid "允许创建 SMart 应用"
 msgstr "Allows creation of S-mart APP"
 
 #: paasng/infras/accounts/constants.py:69
+msgid "允许创建云原生应用"
+msgstr "Allows creation of cloud-native APP"
+
+#: paasng/infras/accounts/constants.py:69
 msgid "允许使用插件开发者中心"
 msgstr "Allow access to the Plugin Developer Center"
 
@@ -4346,6 +4350,10 @@ msgstr "You cannot create a S-mart APP"
 #: paasng/platform/smart_app/views.py:144
 msgid "你无法创建 S-Mart 应用"
 msgstr "You cannot create a S-mart APP"
+
+#: paasng/platform/applications/views/creation.py
+msgid "你无法创建云原生应用"
+msgstr "You cannot create a cloud-native APP"
 
 #: paasng/platform/smart_app/views.py:160
 msgid "源码文件加载不完整，请重试或联系管理员"

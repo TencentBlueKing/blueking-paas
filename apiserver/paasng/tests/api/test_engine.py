@@ -480,7 +480,10 @@ class TestDeploymentOperationsHistoryFilters:
         assert resp.status_code == 200, resp.json()
         assert self._result_ids(resp) == {str(target.id)}
 
-    @pytest.mark.parametrize("params", [{"operation_type": "invalid"}, {"status": "invalid"}])
+    @pytest.mark.parametrize(
+        "params",
+        [{"operation_type": "invalid"}, {"status": "invalid"}, {"keyword": "x" * 101}],
+    )
     def test_invalid_filter_value(self, api_client, history_url, params):
         """非法筛选值返回参数校验错误"""
         resp = api_client.get(history_url, data=params)

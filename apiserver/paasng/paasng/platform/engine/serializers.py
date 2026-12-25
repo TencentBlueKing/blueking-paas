@@ -167,10 +167,7 @@ class QueryDeploymentsSLZ(serializers.Serializer):
 class QueryOperationsSLZ(serializers.Serializer):
     environment = serializers.ChoiceField(choices=("stag", "prod"), required=False)
     operator = serializers.CharField(required=False)
-    keyword = serializers.CharField(required=False, allow_blank=True, help_text="关键字, 匹配分支、版本或部署备注")
-    branch = serializers.CharField(required=False, allow_blank=True, help_text="按分支过滤")
-    revision = serializers.CharField(required=False, allow_blank=True, help_text="按版本过滤")
-    description = serializers.CharField(required=False, allow_blank=True, help_text="按部署备注过滤")
+    keyword = serializers.CharField(required=False, allow_blank=True, help_text="关键字, 匹配部署备注")
     operation_type = serializers.ChoiceField(
         choices=OperationTypes.get_choices(), required=False, help_text="按操作类型过滤"
     )

@@ -380,22 +380,17 @@ class TestDeploymentViewSet:
 
 
 class TestDeploymentOperationsHistoryFilters:
-    """测试部署历史搜索和过滤"""
+    """测试部署历史的关键字搜索和类型、状态过滤"""
 
     @staticmethod
-    def _create_online_operation(
-        module, *, branch: str, revision: str, description: str = "", status: str = JobStatus.SUCCESSFUL.value
-    ) -> None:
+    def _create_online_operation(module, *, description: str, status: str = JobStatus.SUCCESSFUL.value) -> Deployment:
         """创建一条部署记录及其对应的操作记录"""
         deployment = create_fake_deployment(
             module,
             app_environment="stag",
+            description=description,
             status=status,
         )
-        deployment.source_version_name = branch
-        deployment.source_revision = revision
-        deployment.description = description
-        deployment.save(update_fields=["source_version_name", "source_revision", "description"])
         ModuleEnvironmentOperations.objects.create(
             application=module.application,
             app_environment=module.get_envs("stag"),
@@ -405,20 +400,15 @@ class TestDeploymentOperationsHistoryFilters:
             status=status,
             tenant_id=module.application.tenant_id,
         )
+        return deployment
 
     @staticmethod
-    def _create_offline_operation(
-        module, *, branch: str, revision: str, status: str = JobStatus.SUCCESSFUL.value
-    ) -> None:
+    def _create_offline_operation(module, *, status: str = JobStatus.SUCCESSFUL.value) -> OfflineOperation:
         """创建一条下架记录及其对应的操作记录"""
         offline_op = OfflineOperation.objects.create(
             app_environment=module.get_envs("stag"),
             operator=module.application.owner,
-            source_type="svn",
             source_location="svn://local-svn/app/trunk",
-            source_version_type="branch",
-            source_version_name=branch,
-            source_revision=revision,
             status=status,
             tenant_id=module.application.tenant_id,
         )
@@ -431,81 +421,69 @@ class TestDeploymentOperationsHistoryFilters:
             status=status,
             tenant_id=module.application.tenant_id,
         )
+        return offline_op
 
     @pytest.fixture()
-    def history(self, bk_app, bk_module):
-        """准备部署和下架混合的历史记录"""
-        self._create_online_operation(
-            bk_module, branch="master", revision="aaa111", description="fix login", status=JobStatus.SUCCESSFUL.value
-        )
-        self._create_online_operation(
-            bk_module, branch="develop", revision="bbb222", description="add search", status=JobStatus.FAILED.value
-        )
-        self._create_offline_operation(
-            bk_module, branch="master", revision="ccc333", status=JobStatus.SUCCESSFUL.value
-        )
-        self._create_offline_operation(bk_module, branch="release", revision="ddd444", status=JobStatus.PENDING.value)
-        return bk_app, bk_module
+    def history_url(self, bk_app, bk_module) -> str:
+        return f"/api/bkapps/applications/{bk_app.code}/modules/{bk_module.name}/deploy_operations/lists/"
 
     @staticmethod
-    def _history_url(app, module) -> str:
-        return f"/api/bkapps/applications/{app.code}/modules/{module.name}/deploy_operations/lists/"
-
-    @staticmethod
-    def _format_results(resp) -> set[tuple[str, str]]:
+    def _result_ids(resp) -> set[str]:
         return {
             (
-                item["operation_type"],
-                (item["deployment"] or item["offline_operation"])["repo"]["name"],
+                item["deployment"]["deployment_id"]
+                if item["deployment"]
+                else item["offline_operation"]["offline_operation_id"]
             )
             for item in resp.json()["results"]
         }
 
-    @pytest.mark.parametrize(
-        ("params", "expected"),
-        [
-            ({"keyword": "fix login"}, {("online", "master")}),
-            ({"keyword": "master"}, {("online", "master"), ("offline", "master")}),
-            ({"keyword": "bbb222"}, {("online", "develop")}),
-            ({"branch": "master"}, {("online", "master"), ("offline", "master")}),
-            ({"revision": "ccc333"}, {("offline", "master")}),
-            ({"description": "add"}, {("online", "develop")}),
-            ({"operation_type": "offline"}, {("offline", "master"), ("offline", "release")}),
-            ({"status": JobStatus.FAILED.value}, {("online", "develop")}),
-            ({"branch": "master", "operation_type": "online"}, {("online", "master")}),
-            (
-                {"keyword": "master", "status": JobStatus.SUCCESSFUL.value},
-                {("online", "master"), ("offline", "master")},
-            ),
-        ],
-    )
-    def test_filter_operations(self, api_client, history, params, expected):
-        """按搜索和筛选条件查询部署历史"""
-        bk_app, bk_module = history
-        resp = api_client.get(self._history_url(bk_app, bk_module), data=params)
+    def test_filter_by_keyword(self, api_client, bk_module, history_url):
+        """按关键字匹配部署备注"""
+        target = self._create_online_operation(bk_module, description="fix login")
+        self._create_online_operation(bk_module, description="add search")
+        self._create_offline_operation(bk_module)
+
+        resp = api_client.get(history_url, data={"keyword": "login"})
 
         assert resp.status_code == 200, resp.json()
-        assert self._format_results(resp) == expected
+        assert self._result_ids(resp) == {str(target.id)}
 
-    def test_filter_operations_with_pagination(self, api_client, history):
-        """筛选后分页返回正确"""
-        bk_app, bk_module = history
-        resp = api_client.get(
-            self._history_url(bk_app, bk_module),
-            data={"operation_type": "offline", "limit": 1, "offset": 1},
-        )
+    def test_filter_by_operation_type(self, api_client, bk_module, history_url):
+        """按操作类型过滤"""
+        self._create_online_operation(bk_module, description="fix login")
+        offline = self._create_offline_operation(bk_module)
+
+        resp = api_client.get(history_url, data={"operation_type": "offline"})
 
         assert resp.status_code == 200, resp.json()
-        data = resp.json()
-        assert data["count"] == 2
-        assert len(data["results"]) == 1
+        assert self._result_ids(resp) == {str(offline.id)}
+
+    def test_filter_by_status(self, api_client, bk_module, history_url):
+        """按结果状态过滤"""
+        self._create_online_operation(bk_module, description="fix login", status=JobStatus.SUCCESSFUL.value)
+        failed = self._create_online_operation(bk_module, description="add search", status=JobStatus.FAILED.value)
+
+        resp = api_client.get(history_url, data={"status": JobStatus.FAILED.value})
+
+        assert resp.status_code == 200, resp.json()
+        assert self._result_ids(resp) == {str(failed.id)}
+
+    def test_filter_by_keyword_and_status(self, api_client, bk_module, history_url):
+        """同时传关键字和状态时按 AND 组合过滤"""
+        self._create_online_operation(bk_module, description="fix login", status=JobStatus.FAILED.value)
+        target = self._create_online_operation(bk_module, description="add search", status=JobStatus.FAILED.value)
+        self._create_online_operation(bk_module, description="add search", status=JobStatus.SUCCESSFUL.value)
+
+        resp = api_client.get(history_url, data={"keyword": "search", "status": JobStatus.FAILED.value})
+
+        assert resp.status_code == 200, resp.json()
+        assert self._result_ids(resp) == {str(target.id)}
 
     @pytest.mark.parametrize("params", [{"operation_type": "invalid"}, {"status": "invalid"}])
-    def test_invalid_filter_value(self, api_client, history, params):
+    def test_invalid_filter_value(self, api_client, history_url, params):
         """非法筛选值返回参数校验错误"""
-        bk_app, bk_module = history
-        resp = api_client.get(self._history_url(bk_app, bk_module), data=params)
-
+        resp = api_client.get(history_url, data=params)
         assert resp.status_code == 400
 
 

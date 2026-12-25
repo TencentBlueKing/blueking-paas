@@ -20,7 +20,7 @@ import logging
 
 from bkpaas_auth.models import User, user_id_encoder
 from django.conf import settings
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, OuterRef
 from django.http import JsonResponse
 from django.utils.translation import gettext as _
 from drf_yasg.utils import swagger_auto_schema
@@ -231,51 +231,14 @@ class OperationsViewset(viewsets.ViewSet, ApplicationCodeInPathMixin):
         if status is not None:
             operations = operations.filter(status=status)
 
-        branch = params.get("branch")
-        revision = params.get("revision")
-        description = params.get("description")
         keyword = params.get("keyword")
-        if not any((branch, revision, description, keyword)):
+        if not keyword:
             return operations
 
-        deployment_filters = Q()
-        offline_filters = Q()
-
-        if branch:
-            deployment_filters &= Q(source_version_name__icontains=branch)
-            offline_filters &= Q(source_version_name__icontains=branch)
-
-        if revision:
-            deployment_filters &= Q(source_revision__icontains=revision)
-            offline_filters &= Q(source_revision__icontains=revision)
-
-        if description:
-            deployment_filters &= Q(description__icontains=description)
-
-        if keyword:
-            deployment_filters &= (
-                Q(source_version_name__icontains=keyword)
-                | Q(source_revision__icontains=keyword)
-                | Q(description__icontains=keyword)
-            )
-            offline_filters &= Q(source_version_name__icontains=keyword) | Q(source_revision__icontains=keyword)
-
-        aliases = {}
-        matched_filter = Q()
-        if operation_type != OperationTypes.OFFLINE.value:
-            aliases["matched_deployment"] = Exists(
-                Deployment.objects.filter(deployment_filters, pk=OuterRef("object_uid"))
-            )
-            matched_filter |= Q(operation_type=OperationTypes.ONLINE.value, matched_deployment=True)
-        if not description and any((branch, revision, keyword)) and operation_type != OperationTypes.ONLINE.value:
-            aliases["matched_offline"] = Exists(
-                OfflineOperation.objects.filter(offline_filters, pk=OuterRef("object_uid"))
-            )
-            matched_filter |= Q(operation_type=OperationTypes.OFFLINE.value, matched_offline=True)
-
-        if not matched_filter:
-            return operations.none()
-        return operations.alias(**aliases).filter(matched_filter)
+        return operations.filter(
+            Exists(Deployment.objects.filter(pk=OuterRef("object_uid"), description__icontains=keyword)),
+            operation_type=OperationTypes.ONLINE.value,
+        )
 
 
 class ProcessResourceMetricsViewset(viewsets.ViewSet, ApplicationCodeInPathMixin):

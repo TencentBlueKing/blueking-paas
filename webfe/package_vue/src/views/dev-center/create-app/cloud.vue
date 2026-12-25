@@ -6,13 +6,13 @@
     >
       <bk-alert
         class="mb20 mt20"
-        :type="isAllowCreateApp ? 'info' : 'warning'"
+        :type="isAllowCreateApp && canCreateCloudNativeApp ? 'info' : 'warning'"
         :title="
-          isAllowCreateApp
+          isAllowCreateApp && canCreateCloudNativeApp
             ? $t(
               '基于容器镜像来部署应用，支持用 YAML 格式文件描述应用模型，可使用进程管理、云 API 权限及各类增强服务等平台基础能力'
             )
-            : notAllowCreateAppMessage
+            : disableCreateTips.content
         "
       ></bk-alert>
 
@@ -685,7 +685,7 @@
             <!-- 代码仓库-未授权不能创建应用、租户下集群未配置时，不允许创建应用 -->
             <bk-button
               theme="primary"
-              :disabled="isNextStepAllowed || !isAllowCreateApp"
+              :disabled="isNextStepAllowed || !isAllowCreateApp || !canCreateCloudNativeApp"
               @click="handleNext"
             >
               {{ $t('下一步') }}
@@ -698,14 +698,17 @@
             >
               {{ $t('上一步') }}
             </bk-button>
-            <bk-button
-              theme="primary"
-              class="mr10"
-              :loading="formLoading"
-              @click="handleCreateApp"
-            >
-              {{ $t('创建应用') }}
-            </bk-button>
+            <span v-bk-tooltips="disableCreateTips">
+              <bk-button
+                theme="primary"
+                class="mr10"
+                :disabled="!isAllowCreateApp || !canCreateCloudNativeApp"
+                :loading="formLoading"
+                @click="handleCreateApp"
+              >
+                {{ $t('创建应用') }}
+              </bk-button>
+            </span>
           </div>
           <bk-button @click="handleCancel">
             {{ $t('取消') }}
@@ -720,7 +723,7 @@
             <bk-button
               theme="primary"
               class="mr10"
-              :disabled="!isAllowCreateApp"
+              :disabled="!isAllowCreateApp || !canCreateCloudNativeApp"
               :loading="formLoading"
               @click="handleCreateApp"
             >
@@ -737,8 +740,8 @@
       <create-smart-app
         v-if="curCodeSource === 'smart'"
         key="smart"
-        :is-allow-create-app="isAllowCreateApp"
-        :not-allow-create-message="notAllowCreateAppMessage"
+        :is-allow-create-app="isAllowCreateApp && canCreateCloudNativeApp"
+        :not-allow-create-message="disableCreateTips.content"
       />
     </div>
   </section>
@@ -1001,6 +1004,10 @@ export default {
   computed: {
     ...mapState(['userFeature', 'platformFeature']),
     ...mapGetters(['tenantId', 'isShowTenant']),
+    // 当前用户是否有权限创建云原生应用（部署级限制开启后需通过用户特性白名单放行）
+    canCreateCloudNativeApp() {
+      return this.userFeature.ALLOW_CREATE_CLOUD_NATIVE_APP !== false;
+    },
     isCodePrefixMatched() {
       if (!this.formData.code || !this.reservedPrefixes.length) return false;
       return this.reservedPrefixes.some(prefix => this.formData.code.startsWith(prefix));
@@ -1076,6 +1083,13 @@ export default {
     },
     // 创建应用禁用 tips
     disableCreateTips() {
+      if (!this.canCreateCloudNativeApp) {
+        return {
+          content: this.$t('当前环境不允许创建云原生应用，请联系平台管理员协助创建。'),
+          disabled: false,
+          width: 285,
+        };
+      }
       return {
         content: this.notAllowCreateAppMessage,
         disabled: this.isAllowCreateApp,
@@ -1084,6 +1098,9 @@ export default {
     },
     // 下一步禁用 tips
     nextStepDisabledTips() {
+      if (!this.canCreateCloudNativeApp) {
+        return this.disableCreateTips;
+      }
       if (this.isAllowCreateApp) {
         return { content: this.$t('请先授权代码源，然后选代码仓库'), disabled: !this.isNextStepAllowed };
       }
@@ -1412,6 +1429,9 @@ export default {
 
     // 下一步按钮
     async handleNext() {
+      if (!this.canCreateCloudNativeApp) {
+        return;
+      }
       try {
         await this.$refs.formBaseRef.validate();
         // 校验保留前缀
@@ -1505,6 +1525,9 @@ export default {
 
     // 创建应用
     async handleCreateApp() {
+      if (!this.canCreateCloudNativeApp) {
+        return;
+      }
       if (this.cloudAppData.spec?.hooks) {
         const isVerificationPassed = await this.handleHookValidator();
         if (!isVerificationPassed) {

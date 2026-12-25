@@ -8,7 +8,12 @@
     </div>
     <div class="tab-box">
       <li
-        :class="['tab-item', { active: appType === 'cloud' }]"
+        v-bk-tooltips="{
+          content: $t('当前环境不允许创建云原生应用，请联系平台管理员协助创建。'),
+          disabled: canCreateCloudNativeApp,
+          width: 285,
+        }"
+        :class="['tab-item', { active: appType === 'cloud', disabled: !canCreateCloudNativeApp }]"
         @click="handleToggleType('cloud')"
       >
         {{ $t('云原生应用') }}
@@ -38,6 +43,7 @@
 <script>
 import createExternalApp from './external';
 import createCloudApp from './cloud';
+import { mapState } from 'vuex';
 
 const queryMap = {
   default: 'app',
@@ -58,8 +64,23 @@ export default {
     };
   },
   computed: {
+    ...mapState(['userFeature']),
     searchQuery() {
       return this.$route.query;
+    },
+    canCreateCloudNativeApp() {
+      return this.userFeature.ALLOW_CREATE_CLOUD_NATIVE_APP !== false;
+    },
+  },
+  watch: {
+    canCreateCloudNativeApp: {
+      handler(val) {
+        // 无权限时默认切到外链应用, 云原生应用 tab 保持置灰不可用
+        if (!val && this.appType === 'cloud' && !this.searchQuery.type) {
+          this.appType = 'external';
+        }
+      },
+      immediate: true,
     },
   },
   created() {
@@ -68,6 +89,9 @@ export default {
   },
   methods: {
     async handleToggleType(type) {
+      if (type === 'cloud' && !this.canCreateCloudNativeApp) {
+        return;
+      }
       // 内容变更弹窗提示
       const isSwitching = await this.$refs[this.appType]?.handleBeforeFunction();
       // 存在undefined情况，直接判断是否为false
@@ -141,6 +165,12 @@ export default {
 
     &:last-of-type {
       margin-right: 0 !important;
+    }
+
+    &.disabled {
+      color: #c4c6cc;
+      background: #f5f6fa;
+      cursor: not-allowed;
     }
 
     &.active {

@@ -3366,4 +3366,5 @@ export default {
   '文件不能超过 128B': 'The file cannot exceed 128B',
   '确定删除校验文件？': 'Delete this verification file?',
   '删除后，依赖该文件的第三方域名校验可能失败。': 'Third-party domain verification that uses this file may fail after deletion.',
+  '当前环境不允许创建云原生应用，请联系平台管理员协助创建。': 'Creating cloud-native applications is not allowed in the current environment. Please contact the platform administrator for assistance.',
 };

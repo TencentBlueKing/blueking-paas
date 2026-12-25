@@ -45,7 +45,7 @@ class BkPluginTagInputSLZ(serializers.Serializer):
             UniqueValidator(queryset=BkPluginTag.objects.all(), message=_("分类英文名称已存在，请使用其他名称"))
         ],
     )
-    priority = serializers.IntegerField(help_text="优先级")
+    priority = serializers.IntegerField(help_text="优先级，数字越大优先级越高", min_value=0)
 
 
 class BkPluginDistributorOutputSLZ(serializers.ModelSerializer):

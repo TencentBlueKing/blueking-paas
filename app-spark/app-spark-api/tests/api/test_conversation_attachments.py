@@ -366,7 +366,7 @@ async def test_only_the_conversations_current_runtime_reads_its_attachments(
         "filename": "data.csv",
         "mime_type": "text/csv",
         "size": len(CSV_BYTES),
-        "source": {"url": f"attachments/{body['id']}/content", "authenticated": True},
+        "source": {"url": f"state/attachments/{body['id']}/content", "authenticated": True},
     }
     own = await read(conversation, own_token, f"{body['id']}/content")
     assert (own.status_code, own.content, own["Content-Type"]) == (HTTPStatus.OK, CSV_BYTES, "text/csv")

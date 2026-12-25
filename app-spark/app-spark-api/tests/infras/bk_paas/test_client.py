@@ -174,7 +174,11 @@ async def test_a_refused_ensure_keeps_the_developer_center_code():
 
 async def test_getting_a_standalone_instance_reads_its_credentials():
     requests: list[httpx2.Request] = []
-    answer = httpx2.Response(200, json={"instance_id": "i-1", "credentials": {"MYSQL_HOST": "10.0.0.1"}})
+    config = {"admin_url": "https://mysql-svc.example.com/authenticate?token=preview-jwt"}
+    answer = httpx2.Response(
+        200,
+        json={"instance_id": "i-1", "credentials": {"MYSQL_HOST": "10.0.0.1"}, "config": config},
+    )
 
     async with make_client(answer, requests) as client:
         instance = await client.get_standalone_instance("i-1")
@@ -185,6 +189,18 @@ async def test_getting_a_standalone_instance_reads_its_credentials():
     )
     assert instance is not None
     assert instance.credentials == {"MYSQL_HOST": "10.0.0.1"}
+    assert instance.config == config
+    assert "preview-jwt" not in repr(instance)
+
+
+async def test_getting_a_standalone_instance_without_config_defaults_to_empty_dict():
+    answer = httpx2.Response(200, json={"instance_id": "i-1", "credentials": {"MYSQL_HOST": "10.0.0.1"}})
+
+    async with make_client(answer, []) as client:
+        instance = await client.get_standalone_instance("i-1")
+
+    assert instance is not None
+    assert instance.config == {}
 
 
 async def test_an_instance_the_developer_center_no_longer_has_is_none():
@@ -225,6 +241,63 @@ async def test_binding_a_service_posts_to_the_module_and_accepts_an_empty_body()
         "POST",
         "/api/bkpaas3/prod/system/bkapps/applications/demo/modules/default/service_bindings/mysql/",
     )
+
+
+async def test_getting_service_credentials_reads_the_environment_bindings():
+    requests: list[httpx2.Request] = []
+    credentials = {"MYSQL_HOST": "10.0.0.1", "MYSQL_PASSWORD": "s3cret"}
+    config = {"admin_url": "https://mysql-svc.example.com/authenticate?token=secret-jwt"}
+    answer = httpx2.Response(200, json={"credentials": credentials, "config": config})
+
+    async with make_client(answer, requests) as client:
+        result = await client.get_service_credentials("demo", "default", "mysql")
+
+    assert (requests[0].method, requests[0].url.path) == (
+        "GET",
+        "/api/bkpaas3/prod/system/bkapps/applications/demo/modules/default/envs/prod/service_bindings/mysql/",
+    )
+    assert result is not None
+    assert result.credentials == credentials
+    assert result.config == config
+    assert "s3cret" not in repr(result)
+    assert "secret-jwt" not in repr(result)
+
+
+async def test_getting_service_credentials_without_config_defaults_to_empty_dict():
+    credentials = {"MYSQL_HOST": "10.0.0.1"}
+    answer = httpx2.Response(200, json={"credentials": credentials})
+
+    async with make_client(answer, []) as client:
+        result = await client.get_service_credentials("demo", "default", "mysql")
+
+    assert result is not None
+    assert result.credentials == credentials
+    assert result.config == {}
+
+
+async def test_unbound_service_credentials_are_none():
+    answer = httpx2.Response(404, json={"detail": "Not found."})
+
+    async with make_client(answer, []) as client:
+        assert await client.get_service_credentials("demo", "default", "mysql") is None
+
+
+async def test_unprovisioned_service_credentials_are_an_empty_dict():
+    answer = httpx2.Response(400, json={"code": "CANNOT_READ_INSTANCE_INFO", "detail": "未分配实例"})
+
+    async with make_client(answer, []) as client:
+        result = await client.get_service_credentials("demo", "default", "mysql")
+        assert result is not None
+        assert result.credentials == {}
+        assert result.config == {}
+
+
+async def test_a_gateway_404_for_service_credentials_is_not_mistaken_for_unbound():
+    answer = httpx2.Response(404, json={"code": 1640401, "message": "resource not found"})
+
+    async with make_client(answer, []) as client:
+        with pytest.raises(BkPaaSApiError):
+            await client.get_service_credentials("demo", "default", "mysql")
 
 
 async def test_a_refused_service_binding_raises_the_developer_center_error():

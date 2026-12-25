@@ -32,6 +32,7 @@ from paasng.platform.applications.constants import ApplicationType
 from paasng.platform.applications.models import SMartAppExtraInfo
 from paasng.platform.bkapp_model.models import ModuleProcessSpec
 from paasng.platform.bkapp_model.services import upsert_proc_svc_by_spec_version
+from paasng.platform.declarative.constants import AppSpecVersion
 from paasng.platform.declarative.handlers import DeployHandleResult
 from paasng.platform.engine.configurations.image import ImageCredentialManager, RuntimeImageInfo, get_credential_refs
 from paasng.platform.engine.constants import JobStatus
@@ -108,10 +109,12 @@ class ImageReleaseMgr(DeployStep):
         module = self.module_environment.module
         app = module.application
         if is_smart_app := app.is_smart_app:
-            self._handle_smart_app_description()
+            parse_result = self._handle_smart_app_description()
             smart_app_extra = SMartAppExtraInfo.objects.get(app=app)
             artifact_metadata = BuildArtifactMetadata(
-                use_cnb=smart_app_extra.use_cnb, proc_entrypoints=smart_app_extra.get_proc_entrypoints(module.name)
+                # 兼容升级前已上传但未重新上传的存量云原生 S-Mart 包: 此时 SMartAppExtraInfo.use_cnb 为默认值 False
+                use_cnb=smart_app_extra.use_cnb or parse_result.spec_version == AppSpecVersion.VER_3,
+                proc_entrypoints=smart_app_extra.get_proc_entrypoints(module.name),
             )
         # 仅托管镜像的应用(包含云原生应用和旧镜像应用)部署操作
         else:

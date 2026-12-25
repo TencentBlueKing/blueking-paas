@@ -338,6 +338,114 @@ def test_a_single_oversized_turn_is_cut_rather_than_sent_whole(conversation, mon
     ]
 
 
+# --- Excluding an actively attached live run -------------------------------------------------
+
+
+def test_exclude_run_id_skips_oversized_active_run_and_aligns_cursor_and_last_seq(conversation, monkeypatch) -> None:
+    """附着到已超单页上限的长运行时，排除该轮 ui_event 后首屏仍显示之前轮次与本轮输入，且翻页不重复。"""
+    monkeypatch.setattr(history, "MAX_PAGE_EVENTS", 3)
+    add_turn(conversation, content="turn-1", events=2)
+    add_turn(conversation, content="turn-2", events=2)
+
+    active_run_id = "run-active"
+    ConversationUserMessage.objects.create_for_conversation(conversation, content="active", run_id=active_run_id)
+    state.append_records(
+        conversation.id,
+        state.UI_EVENT_CHANNEL,
+        [
+            {"seq": seq, "run_id": active_run_id, "timestamp": TIMESTAMP, "event": {"type": "CUSTOM", "n": seq}}
+            for seq in range(5, 13)
+        ],
+    )
+
+    page = history.read_page(conversation, runs=1, exclude_run_id=active_run_id)
+
+    assert [identify(record) for record in page.records] == [
+        ("input", "turn-2"),
+        ("event", 3),
+        ("event", 4),
+        ("input", "active"),
+    ]
+    assert page.last_seq == 4
+    assert page.next_cursor is not None
+    assert history.decode_cursor(page.next_cursor) == 3
+
+    earlier = history.read_page(conversation, before_seq=history.decode_cursor(page.next_cursor), runs=1)
+    assert [identify(record) for record in earlier.records] == [
+        ("input", "turn-1"),
+        ("event", 1),
+        ("event", 2),
+    ]
+    assert earlier.next_cursor is None
+
+
+def test_exclude_run_id_ignores_interleaved_non_run_events_after_run_started(conversation) -> None:
+    """本轮进行中插入的 app.launched 等异构 run_id 事件不得抬高本轮开始前的水位。"""
+    add_turn(conversation, content="turn-1", events=2)
+    active_run_id = "run-active"
+    ConversationUserMessage.objects.create_for_conversation(conversation, content="active", run_id=active_run_id)
+    state.append_records(
+        conversation.id,
+        state.UI_EVENT_CHANNEL,
+        [
+            {"seq": 3, "run_id": active_run_id, "timestamp": TIMESTAMP, "event": {"type": "RUN_STARTED"}},
+            {
+                "seq": 4,
+                "run_id": "app.launched",
+                "timestamp": TIMESTAMP,
+                "event": {"type": "CUSTOM", "name": "app.launched"},
+            },
+            {"seq": 5, "run_id": active_run_id, "timestamp": TIMESTAMP, "event": {"type": "TEXT_MESSAGE_START"}},
+        ],
+    )
+
+    page = history.read_page(conversation, exclude_run_id=active_run_id)
+
+    assert [identify(record) for record in page.records] == [
+        ("input", "turn-1"),
+        ("event", 1),
+        ("event", 2),
+        ("input", "active"),
+    ]
+    assert page.last_seq == 2
+
+
+def test_exclude_run_id_for_first_oversized_run_returns_user_message_only(conversation, monkeypatch) -> None:
+    monkeypatch.setattr(history, "MAX_PAGE_EVENTS", 3)
+    active_run_id = "run-first"
+    ConversationUserMessage.objects.create_for_conversation(conversation, content="huge-first", run_id=active_run_id)
+    state.append_records(
+        conversation.id,
+        state.UI_EVENT_CHANNEL,
+        [
+            {"seq": seq, "run_id": active_run_id, "timestamp": TIMESTAMP, "event": {"type": "CUSTOM", "n": seq}}
+            for seq in range(1, 9)
+        ],
+    )
+
+    page = history.read_page(conversation, exclude_run_id=active_run_id)
+
+    assert [identify(record) for record in page.records] == [("input", "huge-first")]
+    assert page.next_cursor is None
+    assert page.last_seq == 0
+
+
+def test_exclude_run_id_before_any_events_replicated_keeps_prior_last_seq(conversation) -> None:
+    add_turn(conversation, content="turn-1", events=3)
+    ConversationUserMessage.objects.create_for_conversation(conversation, content="pending", run_id="run-pending")
+
+    page = history.read_page(conversation, exclude_run_id="run-pending")
+
+    assert [identify(record) for record in page.records] == [
+        ("input", "turn-1"),
+        ("event", 1),
+        ("event", 2),
+        ("event", 3),
+        ("input", "pending"),
+    ]
+    assert page.last_seq == 3
+
+
 # --- What a page reports about the channel ---------------------------------------------------
 
 

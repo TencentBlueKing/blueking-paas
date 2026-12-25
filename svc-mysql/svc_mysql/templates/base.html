@@ -465,8 +465,10 @@
                 <div class="header-breadcrumb">
                     {% block breadcrumb %}
                     <ul class="paas-breadcrumb">
+                        {% if app_info %}
                         <li><a href="{{ app_info | to_v3_url }}">{{ app_info.app_code }}</a></li>
                         <li><a href="{{ app_info | to_v3_url }}">{{ app_info.module }}</a></li>
+                        {% endif %}
                         <li class="active">Database: {{ instance.credentials.name }}</li>
                     </ul>
                     {% endblock %}

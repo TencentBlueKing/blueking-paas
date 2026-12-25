@@ -60,6 +60,7 @@ dependencies = [
     { name = "marshmallow" },
     { name = "pydantic-ai-harness" },
     { name = "pydantic-ai-slim", extra = ["ag-ui", "openai"] },
+    { name = "tomlkit" },
     { name = "uvicorn" },
 ]
 
@@ -69,6 +70,7 @@ dev = [
     { name = "django-environ" },
     { name = "gunicorn" },
     { name = "mypy" },
+    { name = "pymysql" },
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -84,6 +86,7 @@ requires-dist = [
     { name = "marshmallow", specifier = ">=4.0.0,<5.0.0" },
     { name = "pydantic-ai-harness", specifier = ">=0.66.0,<0.67.0" },
     { name = "pydantic-ai-slim", extras = ["ag-ui", "openai"], specifier = ">=2.66.0,<2.67.0" },
+    { name = "tomlkit", specifier = ">=0.13.0,<1.0.0" },
     { name = "uvicorn", specifier = ">=0.52.1,<0.53.0" },
 ]
 
@@ -93,6 +96,7 @@ dev = [
     { name = "django-environ", specifier = ">=0.14.0,<1" },
     { name = "gunicorn", specifier = "==27.0.1" },
     { name = "mypy", specifier = ">=2.3.0,<3.0.0" },
+    { name = "pymysql", specifier = ">=1.2.0,<2.0.0" },
     { name = "pyright", specifier = ">=1.1.411" },
     { name = "pytest", specifier = ">=9.1.1" },
     { name = "pytest-asyncio", specifier = ">=1.3.0" },
@@ -836,6 +840,15 @@ wheels = [
 ]
 
 [[package]]
+name = "pymysql"
+version = "1.2.4"
+source = { registry = "https://mirrors.cloud.tencent.com/pypi/simple" }
+sdist = { url = "https://mirrors.cloud.tencent.com/yun/pypi/packages/c8/69/808dc3d9bcc7d2841cdc2909b978c64eb1c450b7cd7b42d5907f7de7567d/pymysql-1.2.4.tar.gz", hash = "sha256:491558165b8e11f3644c5f9cfb30cc9c9111ffd54e53d3aa91b9a0a20be2294f" }
+wheels = [
+    { url = "https://mirrors.cloud.tencent.com/yun/pypi/packages/a3/60/acffa1e7261fdc68fadf6f196b66058e03dcb3df239f2c0acbfd11165845/pymysql-1.2.4-py3-none-any.whl", hash = "sha256:e169bed906168fffd0088925f45b3df024c2775c6fd128da0df773d47c458840" },
+]
+
+[[package]]
 name = "pyright"
 version = "1.1.411"
 source = { registry = "https://mirrors.cloud.tencent.com/pypi/simple" }
@@ -1033,6 +1046,15 @@ wheels = [
     { url = "https://mirrors.cloud.tencent.com/yun/pypi/packages/4e/f6/80760e98a08e6649d2d68afb6035af713121dfb615acce8c4f73810ec438/tiktoken-0.14.0-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:86f66c85e796f5d05d5c4a60ec1d40cbfebc47a32464053528c797163fa9ab89" },
     { url = "https://mirrors.cloud.tencent.com/yun/pypi/packages/c5/84/50966fb6918a0fb9b32721277e5342bf729a2d74350074d662fbedf9772e/tiktoken-0.14.0-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:149d97453c4c98c04b081d64a85e635921269b532710d6faf81e9e82b790e7d3" },
     { url = "https://mirrors.cloud.tencent.com/yun/pypi/packages/35/5e/9b01afd037bfa22a0033963fa091e0f75b6fb15cd85bffb42ff86e697323/tiktoken-0.14.0-cp315-cp315t-win_amd64.whl", hash = "sha256:561e7580f84a79859af1ef6f676968e9030fcc3fe195700b15235bca64f009c9" },
+]
+
+[[package]]
+name = "tomlkit"
+version = "0.15.3"
+source = { registry = "https://mirrors.cloud.tencent.com/pypi/simple" }
+sdist = { url = "https://mirrors.cloud.tencent.com/yun/pypi/packages/c9/85/4a7c68111c057a6498f5bc721ef93b388b420bb31d7020759f18a5f0c2ec/tomlkit-0.15.3.tar.gz", hash = "sha256:b3c3020ec1a4bd469d12e31fb4da938e7f6ba758cdbec3fd9047db63120eaf81" }
+wheels = [
+    { url = "https://mirrors.cloud.tencent.com/yun/pypi/packages/c3/49/6b0a22e69c844c0b18cb66c206bdd791693d0cf845badc5f84e6448f2192/tomlkit-0.15.3-py3-none-any.whl", hash = "sha256:a83ce6de3b648e68dd9b50aabadad749ba823eb58b1d026f3c0a283c4767a9c1" },
 ]
 
 [[package]]

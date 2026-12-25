@@ -20,6 +20,8 @@ Only turns count as activity, so the end of every turn renews the Runtime; looki
 conversation must neither renew nor rebuild one, and has to say truthfully when there is none.
 """
 
+from contextlib import aclosing
+
 import attrs
 import pytest
 from django.utils import timezone
@@ -29,6 +31,7 @@ from app_spark_api.agent.conversations.exceptions import RunNotFoundError, RunNo
 from app_spark_api.agent.conversations.models import Conversation, ConversationUiEvent, ConversationUserMessage
 from app_spark_api.agent.runtime import AgentUnavailableError, AskUserOption, AskUserQuestion, PendingQuestion
 from app_spark_api.core.projects.models import Project
+from app_spark_api.utils.http import ClosingStreamingHttpResponse
 from tests.agent.conversations.support import HEALTH, FakeClient, FakeProvider, FakeRun, install_fake_provider
 
 pytestmark = pytest.mark.django_db
@@ -214,6 +217,63 @@ async def test_a_finished_resumed_ask_user_run_reports_not_in_progress(provider,
         await services.stop_run(conversation, "run-answer-done")
 
 
+# --- 附着到正在进行的 run 事件流 ---------------------------------------------------------------
+
+
+@STOP_TESTS
+async def test_attach_run_streams_from_the_runtime_running_the_turn(provider, conversation):
+    await accepted_run(conversation, "run-1")
+
+    run = await services.attach_run(conversation, "run-1")
+
+    assert run is FakeClient.attached_run
+    assert FakeClient.attached == ["run-1"]
+
+
+@STOP_TESTS
+async def test_attach_run_rejects_a_run_of_another_conversation(provider, conversation):
+    with pytest.raises(RunNotFoundError):
+        await services.attach_run(conversation, "run-of-someone-else")
+
+    assert FakeClient.attached == []
+
+
+@STOP_TESTS
+async def test_attach_run_for_unknown_run_with_no_runtime_is_not_found(provider, conversation):
+    provider.handle = None
+
+    with pytest.raises(RunNotFoundError):
+        await services.attach_run(conversation, "run-never-existed")
+
+
+@STOP_TESTS
+async def test_attach_run_with_no_runtime_left_is_not_in_progress(provider, conversation):
+    await accepted_run(conversation, "run-1")
+    provider.handle = None
+
+    with pytest.raises(RunNotInProgressError):
+        await services.attach_run(conversation, "run-1")
+
+
+@STOP_TESTS
+async def test_attach_run_when_runtime_already_finished_is_not_in_progress(provider, conversation):
+    await accepted_run(conversation, "run-1")
+    FakeClient.attached_run = None
+
+    with pytest.raises(RunNotInProgressError):
+        await services.attach_run(conversation, "run-1")
+
+
+@STOP_TESTS
+async def test_attach_run_supports_resumed_ask_user_run_via_runtime_health(provider, conversation):
+    FakeClient.answer = attrs.evolve(HEALTH, run_id="run-answer-1")
+
+    run = await services.attach_run(conversation, "run-answer-1")
+
+    assert run is FakeClient.attached_run
+    assert FakeClient.attached == ["run-answer-1"]
+
+
 # --- 一轮结束时续期 ----------------------------------------------------------------------------
 
 
@@ -238,3 +298,31 @@ async def test_a_failed_renewal_does_not_break_the_finished_turn(provider, conve
 
     assert chunks == [b"data: {}\n\n"]
     assert any("Could not extend" in r.message for r in caplog.records if r.levelname == "WARNING")
+
+
+async def test_stream_run_closes_underlying_run_when_closed_mid_stream(provider, conversation):
+    run = FakeRun([b"data: 1\n\n", b"data: 2\n\n"])
+    stream = services.stream_run(run, conversation.id)  # type: ignore[arg-type]
+
+    assert await anext(stream) == b"data: 1\n\n"
+    await stream.aclose()
+
+    assert run.closed is True
+    assert run.close_count >= 1
+    assert provider.extended == [str(conversation.id)]
+
+
+async def test_closing_streaming_response_closes_inner_stream_on_mid_stream_disconnect(provider, conversation):
+    """客户端在 chunk 之间断连时，ASGIHandler 经 aclosing(aiter(response)) 立即关闭内层 stream_run。"""
+    run = FakeRun([b"data: 1\n\n", b"data: 2\n\n"])
+    response = ClosingStreamingHttpResponse(
+        services.stream_run(run, conversation.id),  # type: ignore[arg-type]
+        content_type="text/event-stream",
+    )
+
+    async with aclosing(aiter(response)) as content:
+        assert await anext(content) == b"data: 1\n\n"
+
+    assert run.closed is True
+    assert run.close_count >= 1
+    assert provider.extended == [str(conversation.id)]

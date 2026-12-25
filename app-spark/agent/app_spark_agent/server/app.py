@@ -12,7 +12,8 @@ from pydantic_ai import Agent
 
 from app_spark_agent import VERSION, settings
 from app_spark_agent.control_plane import ControlPlaneClient
-from app_spark_agent.git import Checkpoint, CheckpointReporter, GitWorkspace, WorkspaceSaver
+from app_spark_agent.git import GitWorkspace, WorkspaceSaver
+from app_spark_agent.server.checkpoints import CheckpointPublisher
 from app_spark_agent.server.errors import install_error_handlers
 from app_spark_agent.server.lifecycle import RuntimeLifecycle
 from app_spark_agent.server.routes import attach_runtime, router
@@ -58,8 +59,10 @@ def create_runtime_app(
         control_plane=control_plane,
         saver=saver,
     )
+    publisher = None
     if saver is not None and control_plane is not None:
-        saver.bind_reporter(_checkpoint_reporter(control_plane))
+        publisher = CheckpointPublisher(control_plane, saver.workspace, runtime.context_store, runtime.agent.model)
+        saver.bind_reporter(publisher.report)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -105,6 +108,11 @@ def create_runtime_app(
             finally:
                 if runtime.saver is not None:
                     await runtime.saver.aclose()
+
+                # 保存任务停止后不会再产生新版本，先取消摘要再释放共用的控制面连接。
+                if publisher is not None:
+                    await publisher.aclose()
+
                 if runtime.replicator is not None:
                     await runtime.replicator.aclose()
                 await asyncio.to_thread(runtime.lifecycle.shutdown)
@@ -143,29 +151,6 @@ def create_app_from_settings() -> FastAPI:
         control_plane=_control_plane_from_settings(),
         saver=_saver_from_settings(workspace),
     )
-
-
-def _checkpoint_reporter(control_plane: ControlPlaneClient) -> CheckpointReporter:
-    """Build the callback that tells the control plane about a saved checkpoint.
-
-    The version travelling in the checkpoint was taken at commit time, not read here: by the
-    time a push lands, the conversation may have moved on to the next turn, and the record is
-    meant to say which turn wrote these files. The control plane does not pair it with a context
-    version on restore -- files follow the Project, the conversation is always the newest one.
-    """
-
-    async def report(checkpoint: Checkpoint) -> None:
-        await control_plane.put_checkpoint(
-            {
-                "commit": checkpoint.commit,
-                "tag": checkpoint.tag,
-                "run_id": checkpoint.run_id,
-                "context_version": checkpoint.context_version,
-                "completed": checkpoint.completed,
-            }
-        )
-
-    return report
 
 
 def _saver_from_settings(workspace: Path) -> WorkspaceSaver | None:

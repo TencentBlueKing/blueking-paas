@@ -14,19 +14,16 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-"""发布流程对版本和打包的依赖。
+"""按项目选择可发布的检查点，用真实标签打包源码。"""
 
-还没有面向用户的版本列表，发布默认发最新版本。版本暂时就是会话检查点的 tag（形如 app-spark/checkpoint/<run_id>）：
-每轮对话结束 Agent 推送一个不可移动的 tag，钉住那一轮的提交。打包用 repository.git.source_packages，
-把 tag 对应的提交打成源码包存进制品库，再签一个带有效期的下载链接给开发者中心。
-"""
-
+from datetime import timedelta
 from typing import TYPE_CHECKING
 
 import attrs
 from django.core.exceptions import ImproperlyConfigured
+from django.utils import timezone
 
-from app_spark_api.agent.conversations.state_models import ConversationCheckpoint
+from app_spark_api.agent.conversations.state_models import ConversationCheckpoint, SummaryStatus
 from app_spark_api.infras.forgejo.exceptions import ForgejoError
 from app_spark_api.repository.git.exceptions import (
     GitRepositoryNotReadyError,
@@ -45,6 +42,8 @@ BUILD_METHOD = "buildpack"
 PACKAGE_URL_EXPIRES_IN = 30 * 60
 # 版本号的长度上限。上传接口允许 128，但部署记录（Deployment.source_version_name）只存得下 64。
 _MAX_ARTIFACT_VERSION_LENGTH = 64
+# Agent 生成摘要限时 60 秒。再留出回写时间；超过后仍显示生成中，发布页会一直轮询。
+SUMMARY_WAIT_TIMEOUT = timedelta(minutes=2)
 
 
 class SourcePackagingError(Exception):
@@ -63,17 +62,56 @@ class PackagedSource:
     package_url: str
 
 
+@attrs.frozen
+class VersionSummary:
+    """一个版本的变更说明和生成状态。"""
+
+    summary: str = ""
+    status: SummaryStatus = SummaryStatus.UNAVAILABLE
+
+
+def display_summary_status(checkpoint: ConversationCheckpoint) -> SummaryStatus:
+    """返回发布页要展示的摘要状态。"""
+
+    status = SummaryStatus(checkpoint.summary_status)
+    if status != SummaryStatus.GENERATING:
+        return status
+
+    # 沙箱可能在回写前被回收，库里的 generating 不会自己结束。
+    if timezone.now() - checkpoint.created_at < SUMMARY_WAIT_TIMEOUT:
+        return status
+
+    return SummaryStatus.UNAVAILABLE
+
+
+async def aget_version_summaries(project: Project, version_ids: set[str]) -> dict[str, VersionSummary]:
+    """一次取出指定版本的摘要，不请求模型或代码仓库。"""
+
+    # 线上版本的检查点可能已经回收，仍需明确返回无摘要。
+    summaries = dict.fromkeys(version_ids, VersionSummary())
+    checkpoints = ConversationCheckpoint.objects.filter(
+        conversation__project=project, completed=True, tag__in=version_ids
+    )
+
+    # 线上版本和任务可能已经移出可选范围，仍按原标签展示其变更说明。
+    async for checkpoint in checkpoints:
+        summaries[checkpoint.tag] = VersionSummary(checkpoint.summary, display_summary_status(checkpoint))
+
+    return summaries
+
+
 async def aversion_exists(project: Project, version_id: str) -> bool:
-    """Return whether the version belongs to the project and can be published."""
-    # 只认本项目会话留下的检查点：tag 名字可以猜，但别的项目的检查点不能拿来发布。
-    return await ConversationCheckpoint.objects.filter(conversation__project=project, tag=version_id).aexists()
+    """判断指定标签是否在当前项目的可选列表中。"""
+
+    versions = await ConversationCheckpoint.objects.alist_publishable(project.pk)
+    return any(checkpoint.tag == version_id for checkpoint in versions)
 
 
 async def alatest_version(project: Project) -> str | None:
-    """Return the project's newest version, or None when no conversation has left one yet."""
-    # 按登记先后而不是上下文版本排，理由见 ConversationCheckpointQuerySet.newest_first。
-    checkpoints = ConversationCheckpoint.objects.filter(conversation__project=project).order_by("-created_at", "-pk")
-    return await checkpoints.values_list("tag", flat=True).afirst()
+    """返回最后登记的可发布检查点标签，没有可发布版本时返回 None。"""
+
+    versions = await ConversationCheckpoint.objects.alist_publishable(project.pk)
+    return versions[0].tag if versions else None
 
 
 async def apackage_version(project: Project, version_id: str) -> PackagedSource:
@@ -96,7 +134,7 @@ async def apackage_version(project: Project, version_id: str) -> PackagedSource:
     except (SourcePackageError, ForgejoError, ImproperlyConfigured) as exc:
         raise SourcePackagingError("打包源码失败，请稍后重试") from exc
 
-    # tag 带斜杠（app-spark/checkpoint/<run_id>），版本号会出现在部署记录里，只留最后一段。
+    # 制品版本号会出现在部署记录里，标签中的路径只留最后一段。
     name = version_id.rsplit("/", 1)[-1]
     version = f"{name}-{package.commit_sha[:7]}"[-_MAX_ARTIFACT_VERSION_LENGTH:]
     return PackagedSource(version=version, package_url=package_url)

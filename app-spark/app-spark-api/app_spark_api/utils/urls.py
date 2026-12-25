@@ -62,8 +62,8 @@ def to_path_info(path: str) -> str:
 
     Example::
 
-        to_path_info("/api-svc/api/internal/conversations/<uuid>/state/")
-        # '/api/internal/conversations/<uuid>/state/'
+        to_path_info("/api-svc/api/internal/conversations/<uuid>/")
+        # '/api/internal/conversations/<uuid>/'
         # when FORCE_SCRIPT_NAME is ``/api-svc``.
     """
     path = _strip_prefix(path, _force_script_prefix())

@@ -36,6 +36,7 @@ from app_spark_api.infras.bk_paas.entities import (
     Deployment,
     DeploymentResult,
     DeploymentStatus,
+    ServiceCredentials,
     StandaloneServiceInstance,
 )
 from app_spark_api.infras.bk_paas.exceptions import (
@@ -70,6 +71,7 @@ __all__ = [
     "Deployment",
     "DeploymentResult",
     "DeploymentStatus",
+    "ServiceCredentials",
     "StandaloneServiceInstance",
     "build_console_links",
     "build_deployment_detail_url",

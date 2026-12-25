@@ -286,6 +286,18 @@ class TestGet:
     def test_invalid_instance_id(self, mgr):
         assert mgr.get("invalid-uuid") is None
 
+    def test_config(self, stub_remote_client, mgr):
+        """远程服务返回的 config 原样透传，未提供时返回空字典。"""
+        info = mgr.ensure("mysql", PLAN, KEY, TENANT_ID)
+        assert info.config == {}
+
+        stub_remote_client.instances[info.instance_id]["config"] = {
+            "admin_url": "https://mysql-svc.example.com/authenticate?token=abc"
+        }
+        retrieved = mgr.get(info.instance_id)
+        assert retrieved is not None
+        assert retrieved.config == {"admin_url": "https://mysql-svc.example.com/authenticate?token=abc"}
+
     def test_other_owner(self, mgr, settings):
         """其他归属方的实例视为不存在。"""
         settings.STANDALONE_SERVICE_PLANS["mysql"][0]["owners"].append("other")

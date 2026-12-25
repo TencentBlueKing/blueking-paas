@@ -1,4 +1,4 @@
-export type WorkspaceView = 'preview' | 'code';
+export type WorkspaceView = 'preview' | 'database';
 export type WorkspaceDevice = 'mobile' | 'desktop';
 
 /**

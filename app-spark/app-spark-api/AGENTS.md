@@ -52,3 +52,7 @@ You are in the ap-spark repo, helping implement features, fix bugs, and refactor
   `APP_SPARK_FORGEJO_LIVE=1`. That job starts the sibling `repo-server/forgejo` test
   instance (`just test-up`) the way conversation tests spawn the Agent. Missing Forgejo
   fails the job, it does not skip. `just` and Docker must be on PATH.
+* Changes touching `../app-spark-ui` or UI-facing API/SSE behavior should proactively run
+  real-browser acceptance via `agent-browser`: follow docs/dev_guide.md's 「真实浏览器验收」
+  (always use an isolated session, temp ports, and SQLite before `django.setup()`, and clean up
+  processes/temp files afterwards).

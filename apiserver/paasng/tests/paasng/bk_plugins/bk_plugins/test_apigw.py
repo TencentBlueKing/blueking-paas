@@ -26,6 +26,7 @@ from paasng.bk_plugins.bk_plugins.apigw import (
     safe_remove_apigw_maintainers,
     safe_sync_apigw,
     safe_sync_apigw_maintainers,
+    safe_update_gateway_status,
     set_distributors,
 )
 from paasng.bk_plugins.bk_plugins.exceptions import PluginApiGatewayServiceError
@@ -159,6 +160,40 @@ class TestSafeSyncApigwMaintainers:
             return_value=fake_bad_client,
         ):
             safe_sync_apigw_maintainers(bk_plugin_app)
+
+
+class TestSafeUpdateGatewayStatus:
+    """更新插件网关启用状态的安全封装"""
+
+    @pytest.fixture()
+    def synced_app(self, bk_plugin_app):
+        """网关已创建 (已首次部署) 的插件应用"""
+        bk_plugin_app.bk_plugin_profile.api_gw_id = 1
+        bk_plugin_app.bk_plugin_profile.api_gw_name = "bp-foo"
+        bk_plugin_app.bk_plugin_profile.save()
+        return bk_plugin_app
+
+    def test_skip_when_not_synced(self, bk_plugin_app, fake_good_client):
+        # 网关尚未创建时应跳过, 不调用网关接口, 也不新建网关
+        with patch(
+            "paasng.bk_plugins.bk_plugins.apigw.PluginDefaultAPIGateway._make_api_client",
+            return_value=fake_good_client,
+        ):
+            safe_update_gateway_status(bk_plugin_app, enabled=False)
+
+        fake_good_client.update_gateway_status.assert_not_called()
+
+    @pytest.mark.parametrize(("enabled", "expected_status"), [(False, 0), (True, 1)])
+    def test_update_when_synced(self, synced_app, fake_good_client, enabled, expected_status):
+        with patch(
+            "paasng.bk_plugins.bk_plugins.apigw.PluginDefaultAPIGateway._make_api_client",
+            return_value=fake_good_client,
+        ):
+            safe_update_gateway_status(synced_app, enabled=enabled)
+
+        fake_good_client.update_gateway_status.assert_called_once_with(
+            path_params={"api_name": "bp-foo"}, data={"status": expected_status}
+        )
 
 
 class TestSafeRemoveApigwMaintainers:

@@ -3196,8 +3196,8 @@ export default {
   申请成为管理员: 'Apply to become an administrator',
   '请输入 3-20 字符的小写字母、数字、连字符(-)和下划线(_)，以小写字母开头': 'Please enter 3-20 lowercase letters, numbers, hyphens (-), and underscores (_), starting with a lowercase letter',
   // Agent Sandbox
-  '兼容 E2B，为 Agent 提供隔离的代码与浏览器运行环境。':
-    'Compatible with E2B, providing isolated code and browser environments for Agents.',
+  '原生支持 E2B，为 Agent 提供隔离的代码与浏览器运行环境。':
+    'Native E2B support, providing isolated code and browser runtime environments for Agents.',
   用于创建和管理沙箱实例的唯一凭证: 'The sole credential for creating and managing sandbox instances',
   接入示例: 'Integration examples',
   代码沙箱: 'Code sandbox',
@@ -3241,6 +3241,44 @@ export default {
     'This cannot be undone. Requests using this API Key will be rejected immediately.',
   'Agent 沙箱': 'Agent Sandbox',
   沙箱实例: 'Sandbox instances',
+  'E2B 沙箱': 'E2B Sandboxes',
+  'AIDEV 沙箱': 'AIDEV Sandboxes',
+  '当前应用关联的 AIDEV 智能体使用的沙箱。': 'Sandboxes used by the AIDEV agent linked to this app.',
+  '搜索沙箱名称、沙箱 ID、镜像': 'Search by sandbox name, ID or image',
+  '沙箱名称 / ID': 'Sandbox name / ID',
+  沙箱名称: 'Sandbox name',
+  运行时: 'Runtime',
+  '普通 Pod': 'Standard Pod',
+  '{cpu} 核 / {memory} GB': '{cpu} CPU / {memory} GB',
+  启动中: 'Starting',
+  已删除: 'Deleted',
+  回收策略: 'Reclaim policy',
+  闲置回收: 'Idle timeout',
+  '固定 TTL': 'Fixed TTL',
+  '{n} 天': '{n} d',
+  '{n} 小时': '{n} h',
+  '{n} 分钟': '{n} min',
+  '{n} 秒': '{n} s',
+  '闲置 {duration} 回收': 'Idle for {duration}',
+  '最后一次活跃后超过 {duration} 无调用将自动回收；有新操作时，过期时间会自动顺延':
+    'Reclaimed automatically after {duration} without an API call. New operations extend the expiration time.',
+  '自创建起达到过期时间后将自动回收；过期时间固定不变':
+    'Reclaimed automatically when the TTL set at creation expires. The expiration time stays fixed.',
+  最后活跃: 'Last active',
+  目标区域: 'Target region',
+  资源与生命周期: 'Resources and lifecycle',
+  资源规格: 'Resources',
+  共享挂载: 'Shared mounts',
+  挂载路径: 'Mount path',
+  '存储卷 ID': 'Volume ID',
+  只读: 'Read-only',
+  读写: 'Read/write',
+  '仅运行中的沙箱支持打开 WebConsole': 'WebConsole is only available for running sandboxes',
+  '该沙箱当前未处于运行中状态，无法打开 WebConsole，已为您刷新列表':
+    'This sandbox is not running, so WebConsole cannot be opened. The list has been refreshed.',
+  暂无智能体沙箱: 'No agent sandboxes',
+  '与当前应用关联的 AIDEV 智能体使用沙箱后，可在此查看。':
+    'Sandboxes used by the AIDEV agent associated with this application can be viewed here.',
   沙箱模板: 'Sandbox templates',
   '沙箱需通过 SDK 或 HTTP API 创建，请参考「沙箱模板」的「接入示例」。':
     'Create sandboxes using the SDK or HTTP API. See "Integration examples" under "Sandbox templates".',
@@ -3308,4 +3346,24 @@ export default {
   '应用标识与模板 ID 组合后的资源名不能超过 61 个字符': 'The resource name combined from the application code and template ID must not exceed 61 characters',
   '应用 ID 过长，无法创建自定义模板': 'The application ID is too long to create custom templates',
   '保存后会异步下发到应用可用的 e2b 集群，下发完成前无法用它创建沙箱。已有的预热实例保持旧配置，直到被消耗完。': 'After saving, the template is distributed asynchronously to the e2b clusters available to this application. Sandboxes cannot be created with it until distribution completes. Existing prewarmed instances keep the previous configuration until they are used up.',
+  域名验证: 'Verify domain',
+  '蓝鲸 SaaS 接入太湖时验证该域名的归属权':
+    'Verify domain ownership when connecting a BlueKing SaaS to Taihu',
+  清理校验文件: 'Clean up verification files',
+  '域名尚未生效，请稍后刷新页面': 'The domain is not active yet. Refresh the page in a moment.',
+  上传文件: 'Upload file',
+  '支持扩展名：.txt、无后缀、.html，文件不超过 128B':
+    'Supported extensions: .txt, no extension, .html. Files cannot exceed 128B.',
+  上传失败: 'Upload failed',
+  已上传文件: 'Uploaded files',
+  域名不可用: 'Domain unavailable',
+  '请上传太湖平台提供的认证 TXT 文件，完成域名归属权验证后即可接入太湖服务。':
+    'Upload the authentication TXT file provided by the Taihu platform. After domain ownership is verified, you can access Taihu services.',
+  操作指引: 'Operation guide',
+  '文件名只能包含字母、数字和 -._~，扩展名仅支持 .txt、.html 或无后缀，访问路径最长 128 个字符。':
+    'Use only letters, numbers, and -._~ in the file name. The extension must be .txt, .html, or omitted, and the path can be up to 128 characters.',
+  文件不能为空: 'The file cannot be empty',
+  '文件不能超过 128B': 'The file cannot exceed 128B',
+  '确定删除校验文件？': 'Delete this verification file?',
+  '删除后，依赖该文件的第三方域名校验可能失败。': 'Third-party domain verification that uses this file may fail after deletion.',
 };

@@ -9,14 +9,23 @@ only meaningful against the errors git actually emits.
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from unittest.mock import AsyncMock, call, patch
 
 import pytest
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.models.test import TestModel
 
-from app_spark_agent.git.errors import GitError, GitPolicyError
+from app_spark_agent.control_plane import ControlPlaneClient
+from app_spark_agent.fake_model import last_user_prompt
+from app_spark_agent.git.errors import GitCommandError, GitError, GitPolicyError, GitTimeoutError
 from app_spark_agent.git.policy import WorkspacePolicy
+from app_spark_agent.git.runner import GitResult
 from app_spark_agent.git.saver import (
     Checkpoint,
     CheckpointReporter,
@@ -26,6 +35,8 @@ from app_spark_agent.git.saver import (
     WorkspaceSaver,
 )
 from app_spark_agent.git.workspace import GitWorkspace
+from app_spark_agent.server.checkpoints import CheckpointPublisher, generate_summary
+from app_spark_agent.state import ContextStore
 from tests.git.conftest import clone_to, make_workspace, plain_git
 
 
@@ -188,7 +199,8 @@ class TestCommitTurn:
         assert len(reported) == 1
         assert reported[0].commit == sha
         assert reported[0].completed is False
-        pinned = plain_git("rev-parse", "app-spark/checkpoint/run-interrupted^{commit}", cwd=bare_remote)
+        assert re.fullmatch(r"v\d{8}-\d{6}-\d{3}", reported[0].tag)
+        pinned = plain_git("rev-parse", f"refs/tags/{reported[0].tag}", cwd=bare_remote)
         assert pinned.strip() == sha
         await saver.aclose()
 
@@ -369,35 +381,170 @@ class TestPolicyReporting:
 class TestCheckpointReporting:
     """What a saved turn tells the control plane, and when it is allowed to call itself saved."""
 
-    async def test_a_pushed_turn_is_reported_with_its_tag_and_context_version(
-        self, saver: WorkspaceSaver, workspace_dir: Path
+    async def test_summaries_follow_their_commits_without_holding_up_the_next_turn(
+        self, saver: WorkspaceSaver, workspace: GitWorkspace, bare_remote: Path, tmp_path: Path
     ) -> None:
+        # 第一轮摘要故意不返回。保存和第二轮摘要都应先完成，且两份说明仍写回各自的 commit。
+        release_first = asyncio.Event()
+        context = ContextStore(tmp_path / "context.json")
+        first_prompt = "麻烦帮我加宽提交按钮，谢谢"
+        second_prompt = "新增预览入口"
+
+        async def summarize(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            # 摘要请求只能包含对应轮次的用户输入，不能混入历史消息或仓库内容。
+            payload = json.loads(last_user_prompt(messages))
+            if payload == {"user_message": first_prompt}:
+                await release_first.wait()
+                return ModelResponse(parts=[TextPart("fix(button): 加宽提交按钮")])
+
+            assert payload == {"user_message": second_prompt}
+            return ModelResponse(parts=[TextPart("feat(preview): 新增预览入口")])
+
+        control = AsyncMock(spec=ControlPlaneClient)
+        publisher = CheckpointPublisher(control, workspace, context, FunctionModel(summarize))
+        saver.bind_reporter(publisher.report)
+        workspace.ensure_ready()
+
+        history = [ModelRequest(parts=[UserPromptPart(first_prompt)], run_id="first")]
+        await context.commit(history, conversation_id="conv-1")
+        (workspace.path / "button.css").write_text("button {width: 200px;}\n")
+        first = await commit_turn(saver, run_id="first")
+        assert first is not None
+        # 摘要还卡着时，推送和检查点登记必须已经结束。
+        assert await asyncio.wait_for(saver.push_now(), 5)
+        assert not saver.status.outstanding
+
+        history.append(ModelRequest(parts=[UserPromptPart(second_prompt)], run_id="second"))
+        await context.commit(history, conversation_id="conv-1")
+        (workspace.path / "preview.py").write_text("show_preview()\n")
+        second = await commit_turn(saver, run_id="second", context_version=2)
+        assert second is not None
+        assert await saver.push_now()
+
+        def get_note(commit: str) -> str:
+            return plain_git("notes", "show", commit, cwd=bare_remote).strip()
+
+        # 后一轮先写出 notes，再放行第一轮。
+        await wait_until(lambda: workspace.runner.run("notes", "show", second, cwd=bare_remote, check=False).ok)
+        release_first.set()
+        await wait_until(lambda: workspace.runner.run("notes", "show", first, cwd=bare_remote, check=False).ok)
+        await publisher.aclose()
+
+        assert control.put_checkpoint_summary.await_args_list == [
+            call(second, "feat(preview): 新增预览入口"),
+            call(first, "fix(button): 加宽提交按钮"),
+        ]
+        assert get_note(first) == "fix(button): 加宽提交按钮"
+        assert get_note(second) == "feat(preview): 新增预览入口"
+        # 写 notes 不能移动分支。
+        assert plain_git("rev-parse", "HEAD", cwd=bare_remote).strip() == second
+
+    @pytest.mark.parametrize("prompt_run", ["old", "current"])
+    async def test_missing_prompt_or_timeout_reports_no_summary_only_for_completed_turns(
+        self, workspace: GitWorkspace, tmp_path: Path, prompt_run: str
+    ) -> None:
+        control = AsyncMock(spec=ControlPlaneClient)
+        context = ContextStore(tmp_path / "context.json")
+        message = ModelRequest(parts=[UserPromptPart("加宽按钮")], run_id=prompt_run)
+        await context.commit([message], conversation_id="conv")
+        model = TestModel()
+        publisher = CheckpointPublisher(control, workspace, context, model)
+        checkpoint = Checkpoint("current", "conv", "a" * 40, "v1", 1, True)
+
+        # 只有历史提示词时不能调用模型；本轮有输入但模型超时时也要结束生成，不能影响保存。
+        with patch.object(model, "request", side_effect=TimeoutError) as request:
+            await publisher.report(Checkpoint("stop", "conv", "b" * 40, "v2", 2, False))
+            await publisher.report(checkpoint)
+            await wait_until(lambda: control.put_checkpoint_summary.await_count > 0)
+            await publisher.aclose()
+            assert request.await_count == (1 if prompt_run == "current" else 0)
+
+        control.put_checkpoint_summary.assert_awaited_once_with(checkpoint.commit, None)
+        assert control.put_checkpoint.await_count == 2
+
+    @pytest.mark.parametrize(
+        "output",
+        [
+            "请加宽按钮",
+            "(button): 加宽按钮",
+            "fix(): 加宽按钮",
+            "update: 加宽按钮",
+            "fix(button): ...",
+            "fix(button): 加宽提交按钮\n缺少空行",
+            "feat(button): " + "长" * 120,
+            "NONE",
+        ],
+    )
+    async def test_unusable_summaries_are_not_published(self, output: str) -> None:
+        assert await generate_summary(TestModel(custom_output_text=output), "请加宽按钮") is None
+
+    @pytest.mark.parametrize(
+        ("prompt", "output"),
+        [
+            ("帮我修一下偶尔闪退的问题", "fix: 修复偶发闪退"),
+            ("Please fix occasional crashes", "fix: Prevent intermittent crashes"),
+            ("请优化 dashboard 的 loading 效果", "style(dashboard): 优化加载效果"),
+            ("Widen the submit button on desktop only", "style(button): Widen submit button\n\n- Keep mobile width"),
+            ("请加宽提交按钮，手机上不要改", "style(button): 加宽提交按钮\n\n- 保持移动端宽度不变"),
+        ],
+    )
+    async def test_summary_allows_optional_scope_and_body(self, prompt: str, output: str) -> None:
+        assert await generate_summary(TestModel(custom_output_text=output), prompt) == output
+
+    async def test_each_turn_gets_a_millisecond_timestamp_tag(
+        self, saver: WorkspaceSaver, workspace: GitWorkspace, bare_remote: Path
+    ) -> None:
+        workspace.ensure_ready()
         reported: list[Checkpoint] = []
         saver.bind_reporter(_collect(reported))
-        await saver.start()
-        (workspace_dir / "app.py").write_text("print('hi')\n")
+        (workspace.path / "app.py").write_text("first\n")
+        first = await commit_turn(saver, run_id="run-1")
+        assert await saver.push_now()
+        (workspace.path / "app.py").write_text("second\n")
+        second = await commit_turn(saver, run_id="run-2", context_version=2)
+        assert second is not None
+        assert await saver.push_now()
 
-        sha = await commit_turn(saver, run_id="run-1", context_version=4)
-        await wait_for_saved(saver)
+        assert [point.commit for point in reported] == [first, second]
+        assert reported[0].tag != reported[1].tag
+        for point in reported:
+            assert re.fullmatch(r"v\d{8}-\d{6}-\d{3}", point.tag)
+            assert plain_git("rev-parse", f"refs/tags/{point.tag}", cwd=bare_remote).strip() == point.commit
 
-        assert [(point.commit, point.tag, point.context_version) for point in reported] == [
-            (sha, "app-spark/checkpoint/run-1", 4)
-        ]
-        await saver.aclose()
+        assert workspace.tag_checkpoint(second) == reported[1].tag
+        assert plain_git("rev-list", "--count", "HEAD", cwd=bare_remote).strip() == "2"
 
-    async def test_the_tag_is_on_the_remote_so_the_commit_cannot_be_collected(
-        self, saver: WorkspaceSaver, workspace_dir: Path, bare_remote: Path
+    def test_a_lost_acknowledgement_reuses_the_remote_tag(
+        self, workspace: GitWorkspace, bare_remote: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # The reason a checkpoint stores a tag at all: a bare SHA that nothing points at is
-        # something the remote may reclaim, and then the "restore point" restores nothing.
-        await saver.start()
-        (workspace_dir / "app.py").write_text("print('hi')\n")
+        workspace.ensure_ready()
+        (workspace.path / "app.py").write_text("first\n")
+        workspace.commit("first")
+        commit = workspace.push()
+        run = workspace.runner.run
+        attempts: list[str] = []
 
-        sha = await commit_turn(saver, run_id="run-1")
-        await wait_for_saved(saver)
+        def push_with_failures(*args: str, **kwargs) -> GitResult:
+            if args[0] != "push" or ":refs/tags/" not in args[-1]:
+                return run(*args, **kwargs)
 
-        pinned = plain_git("rev-parse", "app-spark/checkpoint/run-1^{commit}", cwd=bare_remote)
-        assert pinned.strip() == sha
+            attempts.append(args[-1].split(":refs/tags/")[1])
+            # 首次推送没有到达远端，网络故障应原样失败，留给下次重试。
+            if len(attempts) == 1:
+                raise GitCommandError("push failed")
+
+            # 第二次推送已成功，只是回执丢失，应根据远端标签确认结果。
+            run(*args, **kwargs)
+            raise GitTimeoutError("lost acknowledgement")
+
+        monkeypatch.setattr(workspace.runner, "run", push_with_failures)
+        with pytest.raises(GitCommandError, match="push failed"):
+            workspace.tag_checkpoint(commit)
+
+        tag = workspace.tag_checkpoint(commit)
+        assert attempts[-1] == tag
+        assert workspace.tag_checkpoint(commit) == tag
+        assert plain_git("tag", "--points-at", commit, cwd=bare_remote).split() == [tag]
 
     async def test_a_turn_is_not_saved_until_its_checkpoint_has_been_taken(
         self, saver: WorkspaceSaver, workspace_dir: Path

@@ -127,16 +127,21 @@ class TestHandleProcessesAndDummyBuild:
 
     @pytest.mark.usefixtures("_with_wl_apps")
     @pytest.mark.parametrize(
-        "init_artifact_metadata",
+        ("init_artifact_metadata", "spec_version", "expected_use_cnb"),
         [
-            {},
-            {"use_cnb": True},
-            {"use_cnb": False},
-            {"use_cnb": True, "proc_entrypoints": {"web": ["frontend-web"]}},
-            {"use_cnb": False, "proc_entrypoints": {"web": ["web"]}},
+            ({}, AppSpecVersion.VER_3, True),
+            ({"use_cnb": False}, AppSpecVersion.VER_3, True),
+            ({"use_cnb": True}, AppSpecVersion.VER_3, True),
+            ({"use_cnb": True, "proc_entrypoints": {"web": ["frontend-web"]}}, AppSpecVersion.VER_3, True),
+            ({}, AppSpecVersion.VER_2, False),
+            ({"use_cnb": False}, AppSpecVersion.VER_2, False),
+            ({"use_cnb": False, "proc_entrypoints": {"web": ["web"]}}, AppSpecVersion.VER_2, False),
+            ({"use_cnb": True}, AppSpecVersion.VER_2, True),
         ],
     )
-    def test_for_smart_app(self, bk_app, bk_module, simple_deployment, init_artifact_metadata):
+    def test_for_smart_app(
+        self, bk_app, bk_module, simple_deployment, init_artifact_metadata, spec_version, expected_use_cnb
+    ):
         """test ImageReleaseMgr._handle_smart_app_description"""
         app = Application.objects.get(id=bk_app.id)
         app.is_smart_app = True
@@ -151,13 +156,13 @@ class TestHandleProcessesAndDummyBuild:
 
         with mock.patch(
             "paasng.platform.engine.deploy.image_release.ImageReleaseMgr._handle_smart_app_description",
-            return_value=DeployHandleResult(spec_version=AppSpecVersion.VER_3),
+            return_value=DeployHandleResult(spec_version=spec_version),
         ):
             ImageReleaseMgr.from_deployment_id(simple_deployment.id)._handle_app_processes_and_dummy_build()
             deployment = Deployment.objects.get(id=simple_deployment.id)
             build = Build.objects.get(uuid=deployment.build_id)
 
-            assert build.artifact_metadata.use_cnb == bool(init_artifact_metadata.get("use_cnb"))
+            assert build.artifact_metadata.use_cnb is expected_use_cnb
             assert build.artifact_metadata.proc_entrypoints == init_artifact_metadata.get("proc_entrypoints")
 
     @pytest.mark.usefixtures("_with_wl_apps")

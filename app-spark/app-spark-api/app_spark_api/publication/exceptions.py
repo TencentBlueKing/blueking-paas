@@ -54,6 +54,10 @@ class PublicationVersionNotFoundError(PublicationError):
     """The version does not belong to the Project, or cannot be published."""
 
 
+class PublicationVersionAlreadyOnlineError(PublicationError):
+    """The selected version is already serving in the developer center."""
+
+
 class PublicationNoVersionError(PublicationError):
     """No conversation of the Project has left a version to publish yet."""
 

@@ -2533,6 +2533,29 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn: Bind a named add-on service to a module of an application managed by the caller, succeed directly if already bound
+  /system/bkapps/applications/{app_code}/modules/{module}/envs/{env}/service_bindings/{service_name}/:
+    get:
+      operationId: sys_get_managed_module_service_credentials
+      description: 应用态查询调用方管理的应用模块在指定环境已绑定增强服务的连接凭据
+      tags:
+      - 增强服务
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /{env.BKPAAS_SUB_PATH}backend/sys/api/bkapps/applications/{app_code}/modules/{module}/envs/{env}/service_bindings/{service_name}/
+          matchSubpath: false
+          timeout: 30
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Get credentials of a bound add-on service for a managed application module environment
   /accounts/user_profile/:
     post:
       operationId: register_user_profile

@@ -175,6 +175,28 @@ APP_SPARK_FORGEJO_LIVE=1 uv run pytest --reuse-db tests/api/live_forgejo
 一旦设置了这个变量，缺少 Forgejo 就会失败而不是跳过。除了 API 流程，它还检查推送的提交和 tag 打出来的源码包
 内容。
 
+### 真实浏览器验收
+
+改动涉及 `../app-spark-ui` 或前端可感知的 API / SSE 行为（历史分页、活跃流附着与重连、预览、错误态等）时，
+用 `agent-browser` 驱动真实 headless Chrome 走一遍端到端交互。验收全程与本地正在运行的服务和数据库隔离，
+不动开发者现有端口和 MySQL：
+
+1. **隔离浏览器会话**：始终指定独立命名会话（`--session <name>` 或 `AGENT_BROWSER_SESSION`），不要使用默认未命名会话。
+2. **启动临时前端 devServer**（选空闲端口，禁止自动弹浏览器）：
+   ```bash
+   cd ../app-spark-ui
+   BROWSER=none BK_APP_HOST=127.0.0.1 BK_APP_PORT=<ui_port> \
+     BK_API_URL=http://127.0.0.1:<api_port> BK_API_PROXY_STRIP_PREFIX=1 \
+     npm run dev
+   ```
+   前端业务接口走 `/api-svc/api/...`（由 `bk.config.js` 去掉 `/api-svc` 后转发到 `BK_API_URL`），不是 `/api/...`。
+3. **启动临时隔离后端**（在 `/tmp` 下写最小 harness 跑 `uvicorn`）：
+   - **数据库隔离**：必须在 `django.setup()` **之前**通过独立 `DJANGO_SETTINGS_MODULE` 覆写 `DATABASES` 为 `/tmp` SQLite（并 `assert connections["default"].vendor == "sqlite"`）。在 `django.setup()` 之后修改 `settings.DATABASES` 会沿用 `settings_local.yaml` 的 MySQL。
+   - **模块路径**：`PYTHONPATH` 需同时包含 `/tmp` harness 目录与 `app-spark-api`。
+   - **绕过蓝鲸 SSO Cookie**：替换 `bkpaas_auth` / `AuthenticationMiddleware`，用 `bkpaas_auth.models.User` 构造测试用户时，`token` 必须传 `LoginToken(login_token=..., expires_in=86400)`（不能传裸字符串），并补齐非空 `tenant_id`、`nickname` 和 `display_name`（`/api/accounts/userinfo/` 强校验）。
+4. **验收要点**：用 `open` / `snapshot -i` / `get text` / `fill` / `click` 走完整交互；检查 `console` 和 `errors` 无未捕获异常；`screenshot` 目视核对排版；在临时后端记录请求序列，确认接口顺序与查询参数符合预期。
+5. **收尾清理**：执行 `agent-browser close`，终止临时前后端进程，确认临时端口已释放并删除 `/tmp` 下的临时目录。
+
 ## 部署
 
 ### 镜像构建

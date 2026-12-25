@@ -320,3 +320,22 @@ class StandaloneServiceInstanceOutputSLZ(serializers.Serializer):
         help_text="连接信息；包含明文敏感信息",
         child=serializers.CharField(),
     )
+    config = serializers.JSONField(
+        help_text="增强服务实例配置信息（如部分增强服务动态签发的 admin_url 等）",
+        required=False,
+        default=dict,
+    )
+
+
+class ManagedModuleServiceCredentialsOutputSLZ(serializers.Serializer):
+    """所管理应用模块增强服务的连接凭据与配置信息"""
+
+    credentials = serializers.DictField(
+        help_text="连接信息；包含明文敏感信息",
+        child=serializers.CharField(),
+    )
+    config = serializers.JSONField(
+        help_text="增强服务实例配置信息（如部分增强服务动态签发的 admin_url 等）",
+        required=False,
+        default=dict,
+    )

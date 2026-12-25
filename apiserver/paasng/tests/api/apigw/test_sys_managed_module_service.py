@@ -26,7 +26,7 @@ from rest_framework import status
 from paasng.accessories.servicehub.binding_policy.manager import SvcBindingPolicyManager
 from paasng.accessories.servicehub.exceptions import BindServicePlanError, ServiceDisallowedError, ServiceObjNotFound
 from paasng.accessories.servicehub.manager import mixed_service_mgr
-from paasng.accessories.servicehub.services import ServiceObj
+from paasng.accessories.servicehub.services import ServiceInstanceObj, ServiceObj
 from paasng.accessories.services.models import Plan, Service, ServiceCategory
 from paasng.platform.applications.models import Application
 from paasng.platform.modules.constants import SourceOrigin
@@ -38,6 +38,13 @@ pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
 
 def _url(app_code: str, module_name: str, service_name: str) -> str:
     return f"/sys/api/bkapps/applications/{app_code}/modules/{module_name}/service_bindings/{service_name}/"
+
+
+def _credentials_url(app_code: str, module_name: str, service_name: str, environment: str = "prod") -> str:
+    return (
+        f"/sys/api/bkapps/applications/{app_code}/modules/{module_name}"
+        f"/envs/{environment}/service_bindings/{service_name}/"
+    )
 
 
 @pytest.fixture()
@@ -136,3 +143,81 @@ class TestBindManagedModuleService:
 
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
         assert resp.json()["code"] == "CANNOT_BIND_SERVICE"
+
+
+class TestRetrieveManagedModuleServiceCredentials:
+    @staticmethod
+    def _make_rel(credentials: dict, config: dict | None = None):
+        rel = mock.MagicMock()
+        rel.get_instance.return_value = ServiceInstanceObj(
+            uuid="inst-1",
+            credentials=credentials,
+            config=config or {},
+            tenant_id="default",
+        )
+        return rel
+
+    def test_retrieve(self, sys_app_spark_api_client, app_spark_app, bk_module: Module, local_service):
+        mixed_service_mgr.bind_service_use_first_plan(service=local_service, module=bk_module)
+        credentials = {
+            "MYSQL_HOST": "10.0.0.1",
+            "MYSQL_PORT": "3306",
+            "MYSQL_NAME": "db-demo",
+            "MYSQL_USER": "user-demo",
+            "MYSQL_PASSWORD": "s3cret",
+        }
+        config = {"admin_url": "https://mysql-svc.example.com/authenticate?token=abc"}
+        rel = self._make_rel(credentials, config=config)
+
+        with mock.patch.object(mixed_service_mgr, "list_provisioned_rels", return_value=[rel]) as list_rels:
+            resp = sys_app_spark_api_client.get(
+                _credentials_url(app_spark_app.code, bk_module.name, local_service.name)
+            )
+
+        assert resp.status_code == status.HTTP_200_OK
+        assert resp.json() == {"credentials": credentials, "config": config}
+        list_rels.assert_called_once()
+
+    def test_retrieve_without_config(self, sys_app_spark_api_client, app_spark_app, bk_module: Module, local_service):
+        mixed_service_mgr.bind_service_use_first_plan(service=local_service, module=bk_module)
+        credentials = {"MYSQL_HOST": "10.0.0.1"}
+        rel = self._make_rel(credentials)
+
+        with mock.patch.object(mixed_service_mgr, "list_provisioned_rels", return_value=[rel]):
+            resp = sys_app_spark_api_client.get(
+                _credentials_url(app_spark_app.code, bk_module.name, local_service.name)
+            )
+
+        assert resp.status_code == status.HTTP_200_OK
+        assert resp.json() == {"credentials": credentials, "config": {}}
+
+    def test_unbound_returns_404(self, sys_app_spark_api_client, app_spark_app, bk_module: Module, local_service):
+        resp = sys_app_spark_api_client.get(_credentials_url(app_spark_app.code, bk_module.name, local_service.name))
+
+        assert resp.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_empty_credentials(self, sys_app_spark_api_client, app_spark_app, bk_module: Module, local_service):
+        mixed_service_mgr.bind_service_use_first_plan(service=local_service, module=bk_module)
+
+        with mock.patch.object(mixed_service_mgr, "list_provisioned_rels", return_value=[]):
+            resp = sys_app_spark_api_client.get(
+                _credentials_url(app_spark_app.code, bk_module.name, local_service.name)
+            )
+
+        assert resp.status_code == status.HTTP_400_BAD_REQUEST
+        assert resp.json()["code"] == "CANNOT_READ_INSTANCE_INFO"
+
+    def test_not_app_spark_app_denied(self, sys_app_spark_api_client, bk_app, bk_module: Module, local_service):
+        resp = sys_app_spark_api_client.get(_credentials_url(bk_app.code, bk_module.name, local_service.name))
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.json()["code"] == "APP_SPARK_APP_REQUIRED"
+
+    @pytest.mark.parametrize("client_fixture", ["sys_lesscode_api_client", "sys_aidev_api_client"])
+    def test_other_roles_denied(self, request, client_fixture, app_spark_app, bk_module: Module, local_service):
+        client = request.getfixturevalue(client_fixture)
+
+        resp = client.get(_credentials_url(app_spark_app.code, bk_module.name, local_service.name))
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.json()["code"] == "SYSAPI_CLIENT_PERM_DENIED"

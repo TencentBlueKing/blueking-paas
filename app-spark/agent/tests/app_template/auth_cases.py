@@ -16,7 +16,6 @@
 
 """在渲染后的 Django 模板独立 venv 内运行的认证冒烟测试，由 test_auth.py 驱动。"""
 
-import unittest
 from http import HTTPStatus
 from unittest.mock import patch
 
@@ -26,8 +25,12 @@ django.setup()
 
 import config.urls as root_urls
 from bkpaas_auth.core.token import TokenRequestBackend, UserAccount
+from bkpaas_auth.models import BasicUser
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.db import connection, models
 from django.http import HttpRequest, JsonResponse
-from django.test import Client
+from django.test import Client, SimpleTestCase
 from django.urls import path
 
 _BROWSER_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
@@ -46,10 +49,11 @@ def _whoami(request: HttpRequest) -> JsonResponse:
 root_urls.urlpatterns = [path("whoami", _whoami), *root_urls.urlpatterns]
 
 
-class PreviewModeTests(unittest.TestCase):
+class PreviewModeTests(SimpleTestCase):
     def test_injects_static_user(self) -> None:
         resp = Client().get("/whoami")
         assert resp.status_code == HTTPStatus.OK
+        assert isinstance(resp.wsgi_request.user, BasicUser)
         assert resp.json() == {"username": "dev_user", "display_name": "dev_user", "tenant_id": "default"}
 
     def test_prefers_bk_uid_cookie_in_preview_mode(self) -> None:
@@ -68,7 +72,7 @@ class PreviewModeTests(unittest.TestCase):
             assert resp.json() == {"username": "dev_user", "display_name": "dev_user", "tenant_id": "default"}
 
 
-class PaasModeTests(unittest.TestCase):
+class PaasModeTests(SimpleTestCase):
     def test_auth_backbone(self) -> None:
         client = Client()
         ping = client.get("/ping")
@@ -96,3 +100,47 @@ class PaasModeTests(unittest.TestCase):
                 assert resp.status_code == HTTPStatus.OK
                 assert resp.json() == {"username": "alice", "display_name": "Alice", "tenant_id": "tenant-1"}
             assert mock_req.call_count == 1
+
+    def test_reauthentication_uses_blueking_string_ids(self) -> None:
+        client = Client()
+        for token, username in (("first", "alice"), ("renewed", "alice"), ("other", "bob")):
+            account = UserAccount(bk_username=username, display_name=username, tenant_id="tenant-1")
+            with patch.object(TokenRequestBackend, "request_user_account", return_value=account):
+                client.cookies["bk_token"] = token
+                resp = client.get("/whoami")
+                assert resp.status_code == HTTPStatus.OK
+                assert resp.json()["username"] == username
+
+
+class MySQLModeTests(SimpleTestCase):
+    def test_request_user_can_be_assigned_to_foreign_key(self) -> None:
+        class Task(models.Model):
+            owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+
+            class Meta:
+                app_label = "config"
+
+        assert connection.vendor == "mysql"
+        user_model = get_user_model()
+        assert user_model._meta.label == "auth.User"
+        client = Client()
+        if settings.BKPAAS_ENVIRONMENT:
+            client.cookies["bk_token"] = "valid-token"
+            username, display_name, tenant_id = "alice", "Alice", "tenant-1"
+        else:
+            username, display_name, tenant_id = "dev_user", "dev_user", "default"
+
+        # 仅替代外部验票、数据库读写；中间件、会话恢复和外键赋值使用真实 Django 逻辑。
+        account = UserAccount(bk_username=username, display_name=display_name, tenant_id=tenant_id)
+        user = user_model(pk=7, username=username)
+        with (
+            patch.object(TokenRequestBackend, "request_user_account", return_value=account),
+            patch.object(user_model._default_manager, "get_or_create", return_value=(user, False)) as lookup,
+            patch.object(user_model, "save"),
+        ):
+            for _ in range(2):
+                resp = client.get("/whoami")
+                assert resp.status_code == HTTPStatus.OK
+                assert resp.json() == {"username": username, "display_name": display_name, "tenant_id": tenant_id}
+                assert Task(owner=resp.wsgi_request.user).owner_id == user.pk
+            lookup.assert_called_with(username=username)

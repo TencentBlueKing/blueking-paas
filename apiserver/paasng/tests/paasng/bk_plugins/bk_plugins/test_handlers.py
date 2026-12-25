@@ -19,17 +19,120 @@ from unittest.mock import patch
 
 import pytest
 
-from paasng.bk_plugins.bk_plugins.handlers import on_plugin_member_updated, on_pre_deployment
+from paasng.bk_plugins.bk_plugins.handlers import (
+    on_offline_succeeded,
+    on_plugin_member_updated,
+    on_pre_deployment,
+    on_pre_offline,
+)
+from paasng.platform.engine.constants import JobStatus
+from paasng.platform.engine.models import OfflineOperation
 from tests.paasng.platform.engine.setup_utils import create_fake_deployment
 
 pytestmark = pytest.mark.django_db
 
 
+@pytest.fixture()
+def synced_plugin_app(bk_plugin_app):
+    bk_plugin_app.bk_plugin_profile.api_gw_id = 1
+    bk_plugin_app.bk_plugin_profile.save()
+    return bk_plugin_app
+
+
+@patch("paasng.bk_plugins.bk_plugins.handlers.safe_update_gateway_status")
 @patch("paasng.bk_plugins.bk_plugins.handlers.safe_sync_apigw")
-def test_on_pre_deployment(safe_sync_apigw, bk_plugin_app):
+def test_on_pre_deployment_sync_when_not_synced(safe_sync_apigw, safe_update_gateway_status, bk_plugin_app):
     deployment = create_fake_deployment(bk_plugin_app.default_module)
     on_pre_deployment(None, deployment=deployment)
-    assert safe_sync_apigw.called is True
+    safe_sync_apigw.assert_called_once_with(bk_plugin_app)
+    safe_update_gateway_status.assert_not_called()
+
+
+@pytest.mark.parametrize("app_env", ["prod", "stag"])
+@patch("paasng.bk_plugins.bk_plugins.handlers.safe_update_gateway_status")
+@patch("paasng.bk_plugins.bk_plugins.handlers.safe_sync_apigw")
+def test_on_pre_deployment_enable_when_synced(safe_sync_apigw, safe_update_gateway_status, synced_plugin_app, app_env):
+    # 网关已同步过时 (含预发布部署) 将其设为启用, 而不是重新创建
+    deployment = create_fake_deployment(synced_plugin_app.default_module, app_environment=app_env)
+    on_pre_deployment(None, deployment=deployment)
+
+    safe_sync_apigw.assert_not_called()
+    safe_update_gateway_status.assert_called_once_with(synced_plugin_app, enabled=True)
+
+
+@patch("paasng.bk_plugins.bk_plugins.handlers.safe_update_gateway_status")
+@patch("paasng.bk_plugins.bk_plugins.handlers.safe_sync_apigw")
+def test_on_pre_deployment_non_plugin(safe_sync_apigw, safe_update_gateway_status, bk_app):
+    deployment = create_fake_deployment(bk_app.default_module)
+
+    on_pre_deployment(None, deployment=deployment)
+
+    safe_sync_apigw.assert_not_called()
+    safe_update_gateway_status.assert_not_called()
+
+
+@patch("paasng.bk_plugins.bk_plugins.handlers.safe_update_gateway_status")
+def test_on_pre_offline_disable_prod(safe_update_gateway_status, synced_plugin_app, bk_prod_env):
+    on_pre_offline(None, env=bk_prod_env)
+
+    safe_update_gateway_status.assert_called_once_with(synced_plugin_app, enabled=False)
+
+
+@patch("paasng.bk_plugins.bk_plugins.handlers.safe_update_gateway_status")
+def test_on_pre_offline_skip_stag(safe_update_gateway_status, synced_plugin_app, bk_stag_env):
+    on_pre_offline(None, env=bk_stag_env)
+
+    safe_update_gateway_status.assert_not_called()
+
+
+@patch("paasng.bk_plugins.bk_plugins.handlers.safe_update_gateway_status")
+def test_on_pre_offline_skip_other_running_prod_env(
+    safe_update_gateway_status, synced_plugin_app, bk_prod_env, bk_module_2
+):
+    # 应用还有另一个模块的正式环境在运行, 下架其中一个正式环境时不能停用网关
+    create_fake_deployment(bk_module_2, app_environment="prod", status=JobStatus.SUCCESSFUL.value)
+
+    on_pre_offline(None, env=bk_prod_env)
+
+    safe_update_gateway_status.assert_not_called()
+
+
+@pytest.fixture()
+def succeeded_offline_op(bk_prod_env):
+    """成功下架默认模块正式环境的记录"""
+    offline_op = OfflineOperation.objects.create(app_environment=bk_prod_env)
+    offline_op.set_successful()
+    return offline_op
+
+
+@patch("paasng.bk_plugins.bk_plugins.handlers.safe_update_gateway_status")
+def test_on_offline_succeeded_disable_prod(safe_update_gateway_status, synced_plugin_app, succeeded_offline_op):
+    on_offline_succeeded(None, offline_instance=succeeded_offline_op)
+
+    safe_update_gateway_status.assert_called_once_with(synced_plugin_app, enabled=False)
+
+
+@patch("paasng.bk_plugins.bk_plugins.handlers.safe_update_gateway_status")
+def test_on_offline_succeeded_skip_failed(safe_update_gateway_status, synced_plugin_app, bk_prod_env):
+    # 下架失败时模块环境下架信号同样会发送, 但不应停用网关
+    offline_op = OfflineOperation.objects.create(app_environment=bk_prod_env)
+    offline_op.set_failed("failed")
+
+    on_offline_succeeded(None, offline_instance=offline_op)
+
+    safe_update_gateway_status.assert_not_called()
+
+
+@patch("paasng.bk_plugins.bk_plugins.handlers.safe_update_gateway_status")
+def test_on_offline_succeeded_skip_other_running_prod_env(
+    safe_update_gateway_status, synced_plugin_app, succeeded_offline_op, bk_module_2
+):
+    # 另一个模块的正式环境仍在运行时, 下架成功后也不停用网关
+    create_fake_deployment(bk_module_2, app_environment="prod", status=JobStatus.SUCCESSFUL.value)
+
+    on_offline_succeeded(None, offline_instance=succeeded_offline_op)
+
+    safe_update_gateway_status.assert_not_called()
 
 
 @patch("paasng.bk_plugins.bk_plugins.handlers.sync_plugin_apigw_maintainers")

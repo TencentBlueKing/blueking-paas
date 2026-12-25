@@ -11,6 +11,7 @@ import type {
   ListHistoryQuery,
   ListUiEventsQuery,
   ModelCatalogResponse,
+  MysqlAddonResponse,
   PagedConversationResponse,
   PagedProjectResponse,
   PageQuery,
@@ -53,6 +54,11 @@ export type {
   ModelCatalogItem,
   ModelCatalogResponse,
   ModelCatalogSource,
+  MysqlAddonResponse,
+  MysqlConnectionResponse,
+  MysqlConnectionStatus,
+  MysqlPreviewStatus,
+  MysqlProdStatus,
   PagedConversationResponse,
   PagedProjectResponse,
   PagedResponse,
@@ -206,6 +212,16 @@ export const getGitRepository = (projectId: string): Promise<GitRepositoryRespon
   http.get(`${apiPrefix}/projects/${projectId}/git-repository/`, {}, { globalError: false })
 );
 
+/**
+ * 查询项目 MySQL 增强服务的开通状态与预览 / 正式环境连接信息。
+ *
+ * 只读接口，不会申请或释放实例。由数据库页签在打开时查询，并在 `preview.status === 'requesting'`
+ * 时轮询，因此关闭全局报错，错误交给页签自行展示重试入口。
+ */
+export const getProjectMysqlAddon = (projectId: string): Promise<MysqlAddonResponse> => (
+  http.get(`${apiPrefix}/projects/${projectId}/addons/mysql/`, {}, { globalError: false })
+);
+
 export const listConversations = (
   projectId: string,
   query: ListConversationsQuery = {},
@@ -334,6 +350,36 @@ export const stopConversationRun = (
     { globalError: false },
   )
 );
+
+/**
+ * 附着到正在跑的那一轮对话，返回从本轮首条事件起的 AG-UI SSE Response。
+ *
+ * 用于刷新页面或重新打开会话时接回实时流；这一轮已结束时回 409 `RUN_NOT_RUNNING`，
+ * 由调用方回退到历史与轮询补齐。
+ */
+export const streamConversationRun = async (
+  projectId: string,
+  number: number,
+  runId: string,
+  signal?: AbortSignal,
+): Promise<Response> => {
+  const response = await fetch(resolveApiUrl(
+    `${apiPrefix}/projects/${projectId}/conversations/${number}/runs/${encodeURIComponent(runId)}/stream/`,
+  ), {
+    method: 'GET',
+    credentials: 'include',
+    headers: {
+      Accept: 'text/event-stream',
+    },
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await createRequestError(response, '连接对话事件流失败');
+  }
+
+  return response;
+};
 
 /** 发起一轮对话，返回 AG-UI SSE Response，调用方自行读流 */
 export const startConversationRun = async (

@@ -468,6 +468,65 @@ async def test_a_stop_that_cannot_reach_the_runtime_is_a_runtime_failure(dead_ha
         await AgentRuntimeClient(dead_handle).stop_run("run-1")
 
 
+# --- Attaching to a run stream -----------------------------------------------------------------
+
+
+async def test_attaching_to_a_run_streams_its_events() -> None:
+    sent: list[httpx2.Request] = []
+    payload = b'data: {"type":"RUN_STARTED","runId":"run-1"}\n\ndata: {"type":"RUN_FINISHED"}\n\n'
+    client = runtime_answering({"/runs/run-1/stream": (200, payload)}, sent)
+
+    run = await client.attach_run("run-1")
+    assert run is not None
+    assert run.run_id == "run-1"
+    chunks = [chunk async for chunk in run.aiter_bytes()]
+    assert b"".join(chunks) == payload
+    assert [(request.method, request.url.path) for request in sent] == [("GET", "/runs/run-1/stream")]
+    assert sent[0].headers["Authorization"] == f"Bearer {RUNTIME_TOKEN}"
+    assert sent[0].headers["Accept"] == "text/event-stream"
+
+
+async def test_attaching_to_a_run_not_in_progress_returns_none() -> None:
+    client = runtime_answering({"/runs/run-1/stream": (404, b'{"detail":"No such run in progress."}')})
+
+    assert await client.attach_run("run-1") is None
+
+
+async def test_any_other_answer_to_attaching_is_a_runtime_failure() -> None:
+    client = runtime_answering({"/runs/run-1/stream": (500, b'{"detail":"boom"}')})
+
+    with pytest.raises(AgentUnavailableError, match="500"):
+        await client.attach_run("run-1")
+
+
+async def test_attaching_that_cannot_reach_the_runtime_is_a_runtime_failure(
+    dead_handle: AgentRuntimeHandle,
+) -> None:
+    with pytest.raises(AgentUnavailableError, match="attach to run run-1"):
+        await AgentRuntimeClient(dead_handle).attach_run("run-1")
+
+
+async def test_agent_run_aclose_still_closes_client_when_response_close_fails() -> None:
+    closed_client = False
+
+    class FailingResponse:
+        async def aclose(self) -> None:
+            raise RuntimeError("response close failed")
+
+    class RecordingClient:
+        async def aclose(self) -> None:
+            nonlocal closed_client
+            closed_client = True
+
+    from app_spark_api.agent.runtime.client import AgentRun
+
+    run = AgentRun("run-1", RecordingClient(), FailingResponse())  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match="response close failed"):
+        await run.aclose()
+
+    assert closed_client is True
+
+
 # --- Starting the preview ----------------------------------------------------------------------
 
 

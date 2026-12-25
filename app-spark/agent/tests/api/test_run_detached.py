@@ -257,3 +257,78 @@ async def test_shutting_down_stops_the_run_in_progress(tmp_path: Path, save_call
         late = await post_run(client, run_id=str(uuid4()), context_version=1)
         assert late.status_code == 503, late.text
         assert runtime.run_guard.busy is False
+
+
+async def test_stream_attaches_to_run_in_progress_from_first_event(tmp_path: Path) -> None:
+    gate = asyncio.Event()
+    test_client = build_test_client(tmp_path, model=gated_model(gate, reply="reattached"))
+    run_id = str(uuid4())
+    body = run_body(conversation_id=CONVERSATION_ID, run_id=run_id, context_version=0)
+
+    async with http_client(test_client) as client:
+        # Original subscriber disconnects after the first chunk; the run stays alive.
+        await hang_up_after_first_chunk(test_client.app, body)
+        await wait_until_running(client, run_id)
+
+        attached = asyncio.create_task(client.get(f"/runs/{run_id}/stream", headers={"Accept": "text/event-stream"}))
+        # Let the attachment subscribe before unblocking the model.
+        await asyncio.sleep(0.05)
+        gate.set()
+
+        response = await asyncio.wait_for(attached, timeout=BUSY_TIMEOUT_SECONDS)
+        assert response.status_code == 200, response.text
+        assert response.headers["content-type"].startswith("text/event-stream")
+        events = sse_events(response.text)
+        types = [event["type"] for event in events]
+        assert types[0] == "RUN_STARTED"
+        assert types[-1] == "RUN_FINISHED"
+        text = "".join(event.get("delta", "") for event in events if event["type"] == "TEXT_MESSAGE_CONTENT")
+        assert text == "reattached"
+
+        # Once the run is over, attaching to the same run_id returns 404.
+        assert (await client.get(f"/runs/{run_id}/stream")).status_code == 404
+
+
+async def test_stream_supports_concurrent_subscribers(tmp_path: Path) -> None:
+    gate = asyncio.Event()
+    test_client = build_test_client(tmp_path, model=gated_model(gate, reply="broadcast"))
+    run_id = str(uuid4())
+
+    async with http_client(test_client) as client:
+        origin = asyncio.create_task(post_run(client, run_id=run_id))
+        await wait_until_running(client, run_id)
+
+        attached_1 = asyncio.create_task(client.get(f"/runs/{run_id}/stream"))
+        attached_2 = asyncio.create_task(client.get(f"/runs/{run_id}/stream"))
+        await asyncio.sleep(0.05)
+        gate.set()
+
+        origin_resp, resp_1, resp_2 = await asyncio.wait_for(
+            asyncio.gather(origin, attached_1, attached_2),
+            timeout=BUSY_TIMEOUT_SECONDS,
+        )
+        assert origin_resp.status_code == 200
+        assert resp_1.status_code == 200
+        assert resp_2.status_code == 200
+        assert sse_events(resp_1.text) == sse_events(origin_resp.text)
+        assert sse_events(resp_2.text) == sse_events(origin_resp.text)
+
+
+async def test_stream_for_another_run_returns_404(tmp_path: Path) -> None:
+    gate = asyncio.Event()
+    test_client = build_test_client(tmp_path, model=gated_model(gate))
+    run_id = str(uuid4())
+
+    async with http_client(test_client) as client:
+        streaming = asyncio.create_task(post_run(client, run_id=run_id))
+        await wait_until_running(client, run_id)
+
+        assert (await client.get(f"/runs/{uuid4()}/stream")).status_code == 404
+
+        gate.set()
+        await streaming
+
+
+def test_streaming_needs_the_runtime_token(tmp_path: Path) -> None:
+    test_client = build_test_client(tmp_path, model=gated_model(asyncio.Event()))
+    assert test_client.get(f"/runs/{uuid4()}/stream", headers={"Authorization": "Bearer wrong"}).status_code == 401

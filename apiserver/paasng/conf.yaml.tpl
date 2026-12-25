@@ -152,7 +152,7 @@ BK_CMSI_ENABLED_METHODS: ["send_mail", "send_sms", "send_weixin"]
 
 ## 网关访问 IAM 地址
 # BK_IAM_APIGATEWAY_URL: ''
-## 蓝鲸 ESB 是否可用
+## 蓝鲸 ESB 是否可用，同时决定是否展示组件 API 权限页签，启用 ESB 的环境需显式配置为 true
 # BK_ESB_ENABLED: false
 ## 蓝鲸 ESB 服务地址
 # BK_COMPONENT_API_URL: ''

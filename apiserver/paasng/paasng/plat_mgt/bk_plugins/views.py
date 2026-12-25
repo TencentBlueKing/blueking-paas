@@ -17,11 +17,13 @@
 
 from django.conf import settings
 from django.shortcuts import get_object_or_404
-from rest_framework import status
+from drf_yasg.utils import swagger_auto_schema
+from rest_framework import status, viewsets
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.viewsets import ViewSet
 
+from paasng.bk_plugins.bk_plugins.models import BkPluginDistributor, BkPluginTag
 from paasng.bk_plugins.pluginscenter import constants as plugin_constants
 from paasng.bk_plugins.pluginscenter.iam_adaptor.management import shim as members_api
 from paasng.bk_plugins.pluginscenter.models import PluginInstance
@@ -30,6 +32,213 @@ from paasng.infras.accounts.permissions.plat_mgt import plat_mgt_perm_class
 from paasng.misc.audit.constants import OperationEnum, OperationTarget
 from paasng.misc.audit.service import DataDetail, add_plat_mgt_audit_record
 from paasng.utils.error_codes import error_codes
+
+from .serializers import (
+    BkPluginDistributorInputSLZ,
+    BkPluginDistributorOutputSLZ,
+    BkPluginTagInputSLZ,
+    BkPluginTagOutputSLZ,
+)
+
+
+class BkPluginTagViewSet(viewsets.GenericViewSet):
+    """平台管理-插件分类配置"""
+
+    queryset = BkPluginTag.objects.all()
+    permission_classes = [IsAuthenticated, plat_mgt_perm_class(PlatMgtAction.ALL)]
+
+    @swagger_auto_schema(
+        tags=["plat_mgt.bk_plugins"],
+        operation_description="获取插件分类列表",
+        responses={status.HTTP_200_OK: BkPluginTagOutputSLZ(many=True)},
+    )
+    def list(self, request):
+        tags = self.get_queryset()
+        return Response(BkPluginTagOutputSLZ(tags, many=True).data)
+
+    @swagger_auto_schema(
+        tags=["plat_mgt.bk_plugins"],
+        operation_description="获取插件分类详情",
+        responses={status.HTTP_200_OK: BkPluginTagOutputSLZ()},
+    )
+    def retrieve(self, request, pk):
+        tag = get_object_or_404(BkPluginTag, pk=pk)
+        return Response(BkPluginTagOutputSLZ(tag).data)
+
+    @swagger_auto_schema(
+        tags=["plat_mgt.bk_plugins"],
+        operation_description="创建插件分类",
+        request_body=BkPluginTagInputSLZ,
+        responses={status.HTTP_201_CREATED: ""},
+    )
+    def create(self, request):
+        slz = BkPluginTagInputSLZ(data=request.data)
+        slz.is_valid(raise_exception=True)
+        data = slz.validated_data
+
+        tag = BkPluginTag.objects.create(
+            name=data["name"],
+            code_name=data["code_name"],
+            priority=data["priority"],
+        )
+
+        add_plat_mgt_audit_record(
+            user=request.user.pk,
+            operation=OperationEnum.CREATE,
+            target=OperationTarget.BKPLUGIN_TAG,
+            attribute=tag.name,
+            data_after=DataDetail(data=BkPluginTagOutputSLZ(tag).data),
+        )
+        return Response(status=status.HTTP_201_CREATED)
+
+    @swagger_auto_schema(
+        tags=["plat_mgt.bk_plugins"],
+        operation_description="更新插件分类",
+        request_body=BkPluginTagInputSLZ,
+        responses={status.HTTP_204_NO_CONTENT: ""},
+    )
+    def update(self, request, pk):
+        tag = get_object_or_404(BkPluginTag, pk=pk)
+        data_before = DataDetail(data=BkPluginTagOutputSLZ(tag).data)
+
+        slz = BkPluginTagInputSLZ(data=request.data, instance=tag)
+        slz.is_valid(raise_exception=True)
+        data = slz.validated_data
+
+        tag.name = data["name"]
+        tag.code_name = data["code_name"]
+        tag.priority = data["priority"]
+        tag.save()
+
+        add_plat_mgt_audit_record(
+            user=request.user.pk,
+            operation=OperationEnum.MODIFY,
+            target=OperationTarget.BKPLUGIN_TAG,
+            attribute=tag.name,
+            data_before=data_before,
+            data_after=DataDetail(data=BkPluginTagOutputSLZ(tag).data),
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @swagger_auto_schema(
+        tags=["plat_mgt.bk_plugins"],
+        operation_description="删除插件分类",
+        responses={status.HTTP_204_NO_CONTENT: ""},
+    )
+    def destroy(self, request, pk):
+        tag = get_object_or_404(BkPluginTag, pk=pk)
+        data_before = DataDetail(data=BkPluginTagOutputSLZ(tag).data)
+        tag.delete()
+
+        add_plat_mgt_audit_record(
+            user=request.user.pk,
+            operation=OperationEnum.DELETE,
+            target=OperationTarget.BKPLUGIN_TAG,
+            attribute=tag.name,
+            data_before=data_before,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class BkPluginDistributorViewSet(viewsets.GenericViewSet):
+    """平台管理-插件使用方配置"""
+
+    queryset = BkPluginDistributor.objects.all().order_by("created", "id")
+    permission_classes = [IsAuthenticated, plat_mgt_perm_class(PlatMgtAction.ALL)]
+
+    @swagger_auto_schema(
+        tags=["plat_mgt.bk_plugins"],
+        operation_description="获取插件使用方列表",
+        responses={status.HTTP_200_OK: BkPluginDistributorOutputSLZ(many=True)},
+    )
+    def list(self, request):
+        distributors = self.get_queryset()
+        return Response(BkPluginDistributorOutputSLZ(distributors, many=True).data)
+
+    @swagger_auto_schema(
+        tags=["plat_mgt.bk_plugins"],
+        operation_description="获取插件使用方详情",
+        responses={status.HTTP_200_OK: BkPluginDistributorOutputSLZ()},
+    )
+    def retrieve(self, request, pk):
+        distributor = get_object_or_404(BkPluginDistributor, pk=pk)
+        return Response(BkPluginDistributorOutputSLZ(distributor).data)
+
+    @swagger_auto_schema(
+        tags=["plat_mgt.bk_plugins"],
+        operation_description="创建插件使用方",
+        request_body=BkPluginDistributorInputSLZ,
+        responses={status.HTTP_201_CREATED: ""},
+    )
+    def create(self, request):
+        slz = BkPluginDistributorInputSLZ(data=request.data)
+        slz.is_valid(raise_exception=True)
+        data = slz.validated_data
+
+        distributor = BkPluginDistributor.objects.create(
+            name=data["name"],
+            code_name=data["code_name"],
+            bk_app_code=data["bk_app_code"],
+            introduction=data["introduction"],
+        )
+
+        add_plat_mgt_audit_record(
+            user=request.user.pk,
+            operation=OperationEnum.CREATE,
+            target=OperationTarget.BKPLUGIN_DISTRIBUTOR,
+            attribute=distributor.name,
+            data_after=DataDetail(data=BkPluginDistributorOutputSLZ(distributor).data),
+        )
+        return Response(status=status.HTTP_201_CREATED)
+
+    @swagger_auto_schema(
+        tags=["plat_mgt.bk_plugins"],
+        operation_description="更新插件使用方",
+        request_body=BkPluginDistributorInputSLZ,
+        responses={status.HTTP_204_NO_CONTENT: ""},
+    )
+    def update(self, request, pk):
+        distributor = get_object_or_404(BkPluginDistributor, pk=pk)
+        data_before = DataDetail(data=BkPluginDistributorOutputSLZ(distributor).data)
+
+        slz = BkPluginDistributorInputSLZ(data=request.data, instance=distributor)
+        slz.is_valid(raise_exception=True)
+        data = slz.validated_data
+
+        distributor.name = data["name"]
+        distributor.code_name = data["code_name"]
+        distributor.bk_app_code = data["bk_app_code"]
+        distributor.introduction = data["introduction"]
+        distributor.save()
+
+        add_plat_mgt_audit_record(
+            user=request.user.pk,
+            operation=OperationEnum.MODIFY,
+            target=OperationTarget.BKPLUGIN_DISTRIBUTOR,
+            attribute=distributor.name,
+            data_before=data_before,
+            data_after=DataDetail(data=BkPluginDistributorOutputSLZ(distributor).data),
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @swagger_auto_schema(
+        tags=["plat_mgt.bk_plugins"],
+        operation_description="删除插件使用方",
+        responses={status.HTTP_204_NO_CONTENT: ""},
+    )
+    def destroy(self, request, pk):
+        distributor = get_object_or_404(BkPluginDistributor, pk=pk)
+        data_before = DataDetail(data=BkPluginDistributorOutputSLZ(distributor).data)
+        distributor.delete()
+
+        add_plat_mgt_audit_record(
+            user=request.user.pk,
+            operation=OperationEnum.DELETE,
+            target=OperationTarget.BKPLUGIN_DISTRIBUTOR,
+            attribute=distributor.name,
+            data_before=data_before,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class BKPluginMembersManageViewSet(ViewSet):

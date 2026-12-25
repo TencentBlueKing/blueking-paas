@@ -8,7 +8,10 @@
       "
     ></bk-alert>
     <div class="mt-16 top-box flex-row justify-content-between">
-      <div class="tenants">
+      <div
+        v-if="platformFeature?.MULTI_TENANT_MODE"
+        class="tenants"
+      >
         <TenantSelect
           class="tenant-select-cls"
           v-model="curTenantId"

@@ -118,6 +118,16 @@ class TestSysDeploy:
             settings.USER_TYPE, deploy_data["operator"]
         )
 
+    def test_deploy_with_description(
+        self, sys_aidev_api_client, ai_agent_app, bk_module: Module, deploy_data: dict, deployment, initialize
+    ):
+        """应用态部署同样支持传入部署备注并透传给 initialize_deployment"""
+        deploy_data["description"] = "fix login bug"
+        resp = sys_aidev_api_client.post(_deploy_url(ai_agent_app.code, bk_module.name), data=deploy_data)
+
+        assert resp.status_code == status.HTTP_201_CREATED, resp.json()
+        assert initialize.call_args.kwargs["description"] == "fix login bug"
+
     def test_debug_not_allowed(self, sys_aidev_api_client, ai_agent_app, bk_module: Module, deploy_data: dict):
         """应用态部署不支持构建调试。"""
         deploy_data["advanced_options"] = {"debug_enabled": True}

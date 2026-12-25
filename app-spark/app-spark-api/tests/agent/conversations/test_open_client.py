@@ -16,13 +16,11 @@
 
 """open_client leaves resolving model access to the provider, bound to the caller's login."""
 
-from typing import Any
-
 import pytest
 
 from app_spark_api.agent.conversations import services
 from app_spark_api.agent.conversations.models import Conversation
-from app_spark_api.agent.runtime import AgentRuntimeHandle, BkAidevModelAccess, GitRemote
+from app_spark_api.agent.runtime import BkAidevModelAccess, GitRemote
 from app_spark_api.infras.bk_access_token import UserCredential, UserCredentialType
 
 CREDENTIAL = UserCredential(
@@ -35,19 +33,6 @@ MODEL_ACCESS = BkAidevModelAccess(
     tenant_id=CREDENTIAL.tenant_id,
 )
 REMOTE = GitRemote(clone_url="http://git.example/p.git", branch="main", username="bot", token="repo-token")
-
-
-class RecordingProvider:
-    """A provider that remembers what ensure was given, and never starts anything."""
-
-    def __init__(self) -> None:
-        self.ensure_calls: list[dict[str, Any]] = []
-
-    async def ensure(self, **kwargs: Any) -> AgentRuntimeHandle:
-        self.ensure_calls.append(kwargs)
-        return AgentRuntimeHandle(
-            conversation_id=kwargs["conversation_id"], base_url="http://127.0.0.1:1", runtime_token="t"
-        )
 
 
 @pytest.fixture()
@@ -68,15 +53,7 @@ def resolved_credentials(monkeypatch) -> list[UserCredential | None]:
     return calls
 
 
-@pytest.fixture()
-def provider(monkeypatch) -> RecordingProvider:
-    """Make open_client drive a RecordingProvider."""
-    recording = RecordingProvider()
-    monkeypatch.setattr(services, "get_agent_runtime_provider", lambda: recording)
-    return recording
-
-
-async def test_opening_a_client_does_not_resolve_model_access_itself(provider, resolved_credentials):
+async def test_opening_a_client_does_not_resolve_model_access_itself(fake_agent_runtime, resolved_credentials):
     # Every turn goes through open_client. Resolving here would cost a token exchange per message
     # even when the Runtime is already up; only the provider knows whether it is starting one.
     await services.open_client(Conversation(project_id="p"), credential=CREDENTIAL)
@@ -84,10 +61,10 @@ async def test_opening_a_client_does_not_resolve_model_access_itself(provider, r
     assert resolved_credentials == []
 
 
-async def test_the_provider_resolves_model_access_with_the_callers_login(provider, resolved_credentials):
+async def test_the_provider_resolves_model_access_with_the_callers_login(fake_agent_runtime, resolved_credentials):
     await services.open_client(Conversation(project_id="p"), credential=CREDENTIAL)
 
-    access = await provider.ensure_calls[0]["model_access"]()
+    access = await fake_agent_runtime.provider.ensure_calls[0]["model_access"]()
 
     assert access == MODEL_ACCESS
     assert resolved_credentials == [CREDENTIAL]

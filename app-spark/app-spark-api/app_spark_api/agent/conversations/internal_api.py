@@ -50,6 +50,7 @@ from app_spark_api.agent.runtime.lifetime import extend_lifetime_quietly
 from app_spark_api.core.projects.models import Project
 from app_spark_api.entities import ERROR_RESPONSES
 from app_spark_api.utils.api_errors.error_codes import error_codes
+from app_spark_api.utils.api_errors.translator import ErrorTranslator
 from app_spark_api.utils.urls import reverse_public
 
 if TYPE_CHECKING:
@@ -93,6 +94,10 @@ async def runtime_token_required(request: HttpRequest) -> StateTokenClaims | Non
 
 
 router = Router(tags=["internal"], auth=runtime_token_required)
+
+# Runtime 回写路径上 ConversationStateError 表示对方推了非法状态（422），与用户读路径的 500 区分开；
+# 只局部翻译这一类，其他领域/基础设施异常继续冒泡到全局处理器并记录 5xx 日志。
+_STATE_WRITE_ERRORS = ErrorTranslator({state.ConversationStateError: error_codes.INVALID_CONVERSATION_STATE})
 
 
 def control_plane_path(conversation_id: UUID) -> str:
@@ -254,11 +259,9 @@ async def put_context(
     一道必须同步修改的枷锁。
     """
     await _authorized_conversation(request, conversation_id)
-    try:
+    with _STATE_WRITE_ERRORS.translate():
         document = _json_object(await _read_json(request))
         version = await state.asave_context(conversation_id, document)
-    except state.ConversationStateError as exc:
-        raise error_codes.INVALID_CONVERSATION_STATE from exc
     return ContextResponse(context_version=version)
 
 
@@ -392,10 +395,8 @@ async def _append(
     """Store one batch on behalf of the two append endpoints."""
     await _authorized_conversation(request, conversation_id)
     records = [record.dict() for record in payload.records]
-    try:
+    with _STATE_WRITE_ERRORS.translate():
         stored_through = await state.aappend_records(conversation_id, channel, records)
-    except state.ConversationStateError as exc:
-        raise error_codes.INVALID_CONVERSATION_STATE from exc
     return AppendResponse(last_seq=stored_through)
 
 

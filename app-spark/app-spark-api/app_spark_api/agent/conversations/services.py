@@ -27,6 +27,7 @@ only to *advance* a conversation, never to look at one.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -41,6 +42,7 @@ from django.db.models import F
 from django.utils import timezone
 
 from app_spark_api.agent.conversations import state
+from app_spark_api.agent.conversations.delivery.hint import resolve_delivery_hint
 from app_spark_api.agent.conversations.exceptions import (
     ConversationClosedError,
     RunNotFoundError,
@@ -66,6 +68,7 @@ from app_spark_api.agent.runtime import (
 )
 from app_spark_api.agent.runtime.factory import get_agent_runtime_provider
 from app_spark_api.agent.runtime.lifetime import extend_lifetime_quietly
+from app_spark_api.error_mappings import capture_safe_error
 from app_spark_api.repository.git.factory import get_repo_server_config
 from app_spark_api.repository.git.services import arequire_project_git_ready
 
@@ -73,7 +76,13 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
     from uuid import UUID
 
-    from app_spark_api.agent.runtime import AgentRun, PendingQuestion, PreviewTarget
+    from app_spark_api.agent.conversations.entities import DeliveryHint
+    from app_spark_api.agent.runtime import (
+        AgentRun,
+        PendingQuestion,
+        PreviewTarget,
+        RuntimeHealth,
+    )
     from app_spark_api.core.projects.models import Project
     from app_spark_api.infras.bk_access_token import UserCredential
     from app_spark_api.repository.git.models import ProjectGitRepository
@@ -84,6 +93,11 @@ logger = logging.getLogger(__name__)
 # Runtime's own default, because this read no longer goes anywhere near a Runtime.
 DEFAULT_UI_EVENT_PAGE_SIZE = 200
 MAX_UI_EVENT_PAGE_SIZE = 1_000
+
+STREAM_BROKEN_MESSAGE = "The Agent Runtime stopped responding."
+
+# `/health` 瞬时网络抖动（如 E2B 代理偶发 502）时的单次短重试间隔；连续失败则按不可读降级。
+HEALTH_INSPECT_RETRY_DELAY_SECONDS = 0.25
 
 
 @attrs.frozen
@@ -110,6 +124,8 @@ class ConversationState:
     :param run_id: The turn the live Runtime is running, which is what :func:`stop_run` takes.
         ``None`` when nothing is running, and also briefly at the start of a turn that is
         ``running`` but not under way yet.
+    :param delivery_hint: Read-only delivery hint for the latest pre-persisted user message
+        (``sending`` while within ``DELIVERY_TIMEOUT``, ``unconfirmed`` afterwards, or ``None``).
     """
 
     context_version: int
@@ -122,6 +138,7 @@ class ConversationState:
     runtime_ready: bool = False
     run_id: str | None = None
     pending_questions: tuple[PendingQuestion, ...] = ()
+    delivery_hint: DeliveryHint | None = None
 
 
 async def get_dev_server_status(conversation: Conversation) -> str | None:
@@ -278,7 +295,11 @@ async def close_conversation(conversation: Conversation) -> None:
     await terminate_runtime(conversation)
 
 
-async def open_client(conversation: Conversation, *, credential: UserCredential | None = None) -> AgentRuntimeClient:
+async def open_client(
+    conversation: Conversation,
+    *,
+    credential: UserCredential | None = None,
+) -> AgentRuntimeClient:
     """Bring up the conversation's Agent Runtime if needed and return a client for it.
 
     :param conversation: Conversation to be served.
@@ -363,17 +384,25 @@ async def revoke_state_access(conversation: Conversation) -> None:
 
     Incrementing in the database rather than from a value read into Python, so two concurrent
     revocations cannot both write the same epoch and leave one of the two token generations
-    still valid.
+    still valid. If the conversation row has already been deleted (for instance, by a concurrent
+    project deletion in another worker), this becomes a no-op so :func:`terminate_runtime` still
+    reclaims the Runtime.
 
-    :param conversation: Conversation to cut off. Refreshed in place, so the caller can mint a
-        replacement token from it straight afterwards.
+    :param conversation: Conversation to cut off. Refreshed in place when still present, so the
+        caller can mint a replacement token from it straight afterwards.
     """
-    await Conversation.objects.filter(pk=conversation.pk).aupdate(state_epoch=F("state_epoch") + 1)
-    await conversation.arefresh_from_db(fields=["state_epoch"])
+    changed = await Conversation.objects.filter(pk=conversation.pk).aupdate(state_epoch=F("state_epoch") + 1)
+    if not changed:
+        return
+    try:
+        await conversation.arefresh_from_db(fields=["state_epoch"])
+    except Conversation.DoesNotExist:
+        # 并发删项目在 UPDATE 与刷新之间删掉了会话行：旧 token 已随行失效，不阻断后续回收 Runtime。
+        return
 
 
 async def get_state(conversation: Conversation) -> ConversationState:
-    """Report where a conversation stands, without starting a Runtime for it.
+    """Report where a conversation stands, without starting a Runtime or writing to the database.
 
     Not starting one is the point. Opening a conversation to look at it used to provision an
     agent, which is expensive for a question that the stored state can answer on its own.
@@ -381,7 +410,21 @@ async def get_state(conversation: Conversation) -> ConversationState:
     :param conversation: Conversation to describe.
     :return: The cursors this service holds, plus whatever a live Runtime adds.
     """
+    # 先读最新用户消息，再查 Runtime。反过来会把启动前的 running=False 和启动后已清掉
+    # pending_delivery 的状态拼成「已经结束」，客户端就会过早停止轮询。先读最多多轮询一次。
+    latest_message = (
+        await ConversationUserMessage.objects.latest_first(conversation.id).afirst() if conversation.is_live else None
+    )
+
+    provider = get_agent_runtime_provider()
+    health = await inspect_runtime(conversation)
     context_version, log_seq, ui_event_seq = await sync_to_async(_stored_cursors)(conversation.id)
+    delivery_hint = await resolve_delivery_hint(
+        conversation,
+        latest_message,
+        health=health,
+        now=timezone.now(),
+    )
 
     stored = ConversationState(
         context_version=context_version,
@@ -390,20 +433,10 @@ async def get_state(conversation: Conversation) -> ConversationState:
         running=False,
         replication_pending=False,
         model=None,
+        delivery_hint=delivery_hint,
     )
 
-    provider = get_agent_runtime_provider()
-    handle = await provider.peek(str(conversation.id))
-    if handle is None:
-        return stored
-
-    try:
-        health = await AgentRuntimeClient(handle).health()
-    except AgentUnavailableError:
-        # Agent 空闲退出或崩溃、而沙箱还没被回收的那段时间里，前端每轮询一次都会走到这里。
-        # 如实报「没有可用的运行环境」，不重建也不回收：那是下一轮对话 ensure 的事，查询不写数据。
-        # 同 get_dev_server_status，按 info 打、不带 traceback，免得轮询把日志刷满。
-        logger.info("Conversation %s has a Runtime that cannot be read, reporting none", conversation.id)
+    if health is None:
         return stored
 
     return attrs.evolve(
@@ -417,6 +450,36 @@ async def get_state(conversation: Conversation) -> ConversationState:
         # 有一轮在跑时 ensure 不会换掉它（超龄也一样），下一轮要么复用、要么因忙被拒，都不用准备。
         runtime_ready=health.running or not await provider.needs_replacement(str(conversation.id)),
     )
+
+
+async def inspect_runtime(conversation: Conversation) -> RuntimeHealth | None:
+    """Peek at ``conversation``'s Runtime and read ``/health`` without provisioning or mutating state.
+
+    Retries once after a short delay on ``AgentUnavailableError`` so a transient proxy glitch
+    does not look like an idle Runtime to callers.
+
+    :param conversation: Conversation whose live Runtime should be probed.
+    :return: The Runtime's health snapshot, or ``None`` if none is up or it cannot be read.
+    """
+    provider = get_agent_runtime_provider()
+    handle = await provider.peek(str(conversation.id))
+    if handle is None:
+        return None
+
+    client = AgentRuntimeClient(handle)
+    for attempt in range(2):
+        try:
+            return await client.health()
+        except AgentUnavailableError:
+            if attempt == 0:
+                await asyncio.sleep(HEALTH_INSPECT_RETRY_DELAY_SECONDS)
+                continue
+            # Agent 空闲退出或崩溃、而沙箱还没被回收的那段时间里，前端每轮询一次都会走到这里。
+            # 如实报不可读，不重建也不回收：那是下一轮对话 ensure 的事，读接口不改动任何状态。
+            # 同 get_dev_server_status，按 info 打、不带 traceback，免得轮询把日志刷满。
+            logger.info("Conversation %s has a Runtime that cannot be read, reporting none", conversation.id)
+            return None
+    return None
 
 
 async def read_ui_events(
@@ -553,19 +616,20 @@ async def stream_run(run: AgentRun, conversation_id: UUID) -> AsyncGenerator[byt
     replicates what it produced as usual. Ending a turn early is :func:`stop_run`.
     """
     try:
-        async with aclosing(run.aiter_bytes()) as chunks:
-            async for chunk in chunks:
-                yield chunk
-    except Exception as exc:
-        logger.exception("The event stream of conversation %s broke mid-run", conversation_id)
-        yield _sse_frame(
-            {
-                "type": "RUN_ERROR",
-                "timestamp": int(time.time() * 1000),
-                "runId": run.run_id,
-                "message": f"The Agent Runtime stopped responding: {exc}",
-            }
-        )
+        with capture_safe_error(fallback=STREAM_BROKEN_MESSAGE) as captured:
+            async with aclosing(run.aiter_bytes()) as chunks:
+                async for chunk in chunks:
+                    yield chunk
+        if captured.failed:
+            logger.error("The event stream of conversation %s broke mid-run", conversation_id, exc_info=captured.exc)
+            yield _sse_frame(
+                {
+                    "type": "RUN_ERROR",
+                    "timestamp": int(time.time() * 1000),
+                    "runId": run.run_id,
+                    "message": captured.message,
+                }
+            )
     finally:
         try:
             await run.aclose()

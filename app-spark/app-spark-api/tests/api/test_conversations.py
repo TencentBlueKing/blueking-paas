@@ -945,6 +945,67 @@ async def test_a_client_can_attach_to_a_run_stream_in_progress(aapi_client, proj
     assert json.loads(unknown.content)["code"] == "RUN_NOT_FOUND"
 
 
+async def test_creating_from_prompt_delivers_first_message_in_background_and_allows_stream_attach(
+    aapi_client, git_remote_root, slow_agent, monkeypatch
+):
+    """POST /projects/-/create-from-prompt/ returns immediately and delivers turn #1 in background."""
+    from app_spark_api.agent.conversations.delivery import deliverer as delivery
+    from app_spark_api.core.projects import tasks as project_tasks
+    from app_spark_api.core.projects.creation import creators as project_creators
+
+    monkeypatch.setattr(project_creators, "generate_project_id", lambda: PROJECT_ID)
+
+    async def noop_int_renaming(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(project_tasks, "start_int_renaming", noop_int_renaming)
+
+    created = await aapi_client.post(
+        "/api/projects/-/create-from-prompt/",
+        data={"content": "build a pomodoro timer"},
+        content_type="application/json",
+    )
+    assert created.status_code == HTTPStatus.CREATED, created.content
+    body = created.json()
+    assert body["project"]["id"] == PROJECT_ID
+    number = body["conversation"]["number"]
+    assert number == 1
+
+    # Poll conversation state until the background task finishes spawning the Agent and starts turn #1.
+    deadline = time.monotonic() + REPLICATION_TIMEOUT_SECONDS
+    live_state: dict[str, Any] | None = None
+    while time.monotonic() < deadline:
+        current = await read_state(aapi_client, number)
+        if current["running"] and current["run_id"]:
+            live_state = current
+            break
+        await asyncio.sleep(REPLICATION_POLL_INTERVAL_SECONDS)
+
+    assert live_state is not None, "background delivery did not become running in time"
+    run_id = live_state["run_id"]
+    assert live_state["delivery_hint"] is None
+    assert "runtime_unreachable" not in live_state
+
+    # Attach to the live stream from chunk 0 and stop the slow run cleanly.
+    attached_resp = await aapi_client.get(f"/api/projects/{PROJECT_ID}/conversations/{number}/runs/{run_id}/stream/")
+    assert attached_resp.status_code == HTTPStatus.OK, getattr(attached_resp, "content", b"")
+    attached = BrowserReading(attached_resp)
+    assert await attached.started() == run_id
+
+    stopped = await aapi_client.post(f"/api/projects/{PROJECT_ID}/conversations/{number}/runs/{run_id}/stop/")
+    assert stopped.status_code == HTTPStatus.ACCEPTED
+    types = event_types(await attached.finished())
+    assert types[0] == "RUN_STARTED"
+    assert types[-1] == "RUN_FINISHED"
+
+    await delivery.drain_message_deliveries()
+    await wait_for_replication(aapi_client, number, after={"context_version": 0, "log_seq": 0, "ui_event_seq": 0})
+    history = await read_history(aapi_client, number)
+    user_messages = [rec["user_message"] for rec in history if rec["user_message"] is not None]
+    assert [msg["content"] for msg in user_messages] == ["build a pomodoro timer"]
+    assert [msg["delivery_error"] for msg in user_messages] == [""]
+
+
 async def test_a_turn_on_the_built_in_model_runs_like_one_without_a_model(aapi_client, project, chat_agent):
     # direct 下 AGENT_DIRECT_MODEL_CONFIG.model 是 fake:chat，内置模型的 ID 就是冒号后的 chat。
     state = await create_conversation(aapi_client)

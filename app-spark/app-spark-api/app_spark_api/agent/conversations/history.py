@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 
 import attrs
 from asgiref.sync import sync_to_async
-from django.db.models import Max, Min, Prefetch, Q
+from django.db.models import Min, Prefetch, Q
 
 from app_spark_api.agent.conversations import state
 from app_spark_api.agent.conversations.attachments import build_attachment_response
@@ -146,17 +146,19 @@ def read_page(
     events: QuerySet[ConversationUiEvent] = ConversationUiEvent.objects.filter(conversation=conversation)
     messages: QuerySet[ConversationUserMessage] = ConversationUserMessage.objects.filter(conversation=conversation)
 
+    # 先固定回写水位。分页边界、排除轮次和实际取数跨多条 SQL，期间新到的事件留给 ui-events 追赶，
+    # 否则同一条增量会既出现在 history 中，又出现在下一次 since=last_seq 的响应里。
+    channel_last_seq = state.last_seq(conversation.id, state.UI_EVENT_CHANNEL)
+    events = events.filter(seq__lte=channel_last_seq)
+    messages = messages.filter(after_seq__lte=channel_last_seq)
     if exclude_run_id:
         excluded_start_seq = events.filter(run_id=exclude_run_id).aggregate(first_seq=Min("seq"))["first_seq"]
         if excluded_start_seq is not None:
             events = events.filter(seq__lt=excluded_start_seq)
             # 保留 excluded run 自身的用户输入（位于其首条事件之前），同时排除其之后可能存在的输入。
             messages = messages.filter(Q(after_seq__lt=excluded_start_seq) | Q(run_id=exclude_run_id))
-            channel_last_seq = events.aggregate(last_seq=Max("seq"))["last_seq"] or 0
-        else:
-            channel_last_seq = state.last_seq(conversation.id, state.UI_EVENT_CHANNEL)
-    else:
-        channel_last_seq = state.last_seq(conversation.id, state.UI_EVENT_CHANNEL)
+            # state.append_records 只接受从 1 开始、连续的事件序号。
+            channel_last_seq = excluded_start_seq - 1
 
     if before_seq is not None:
         events = events.filter(seq__lt=before_seq)
@@ -298,6 +300,7 @@ def _record_for_user_message(
                 build_attachment_response(attachment, project_id=project_id, number=number)
                 for attachment in message.attachments.all()
             ],
+            delivery_error=message.delivery_error,
         )
     )
 

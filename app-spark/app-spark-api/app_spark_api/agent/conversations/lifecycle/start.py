@@ -17,15 +17,18 @@
 """Starting something on a conversation's Runtime: a turn, or the workspace application's preview.
 
 Both bring the Runtime up if needed and resume it the same way before asking it for anything;
-what they share is in :mod:`app_spark_api.agent.conversations.lifecycle.utils`.
+what they share is in :mod:`app_spark_api.agent.conversations.lifecycle.utils`. Interactive
+turns and background user-message delivery share :class:`RuntimeTurnSubmitter` and
+:func:`is_uncertain_submit_error`.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+import attrs
 from asgiref.sync import sync_to_async
 
 from app_spark_api.agent.conversations.attachments import (
@@ -33,6 +36,10 @@ from app_spark_api.agent.conversations.attachments import (
     ahas_sent_images,
     build_attachment_uri,
     is_image,
+)
+from app_spark_api.agent.conversations.delivery.state import (
+    is_awaiting_initial_workspace_delivery,
+    is_delivery_pending,
 )
 from app_spark_api.agent.conversations.exceptions import ConversationClosedError, ModelImageInputUnsupportedError
 from app_spark_api.agent.conversations.lifecycle.utils import (
@@ -43,8 +50,9 @@ from app_spark_api.agent.conversations.lifecycle.utils import (
 from app_spark_api.agent.conversations.models import ConversationUserMessage
 from app_spark_api.agent.conversations.services import open_client
 from app_spark_api.agent.model_catalog.services import list_models, resolve_run_model_id
-from app_spark_api.agent.runtime import AgentWorkspaceSavePendingError
+from app_spark_api.agent.runtime import AgentWorkspaceSavePendingError, PreviewStartOutcome
 from app_spark_api.agent.runtime.entities import AttachmentInput
+from app_spark_api.agent.runtime.exceptions import AgentBusyError, AgentRunSubmissionUncertainError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -56,12 +64,149 @@ if TYPE_CHECKING:
         AgentRun,
         AgentRuntimeClient,
         AskUserResponseInput,
-        PreviewStartOutcome,
         RuntimeHealth,
     )
     from app_spark_api.infras.bk_access_token import UserCredential
 
 logger = logging.getLogger(__name__)
+
+
+def is_uncertain_submit_error(exc: BaseException) -> bool:
+    """Return whether a submit error leaves it unknown whether the Runtime accepted ``POST /runs``.
+
+    Only transport failures raised before response headers arrive produce
+    :class:`~app_spark_api.agent.runtime.exceptions.AgentRunSubmissionUncertainError`. Once a
+    non-200 refusal status line has been received, even a mid-body read error is a definite
+    refusal and returns ``False``.
+
+    :param exc: Exception raised while submitting a run to the Runtime.
+    :return: ``True`` if the Runtime may already be executing the submitted ``run_id``.
+    """
+    return isinstance(exc, AgentRunSubmissionUncertainError)
+
+
+@attrs.frozen
+class RuntimeTurnSubmitter:
+    """An opened, resumed Runtime bound to a conversation that can accept runs.
+
+    Shared by interactive :func:`start_run` and background
+    :class:`~app_spark_api.agent.conversations.delivery.deliverer.UserMessageDeliverer`
+    so both paths reuse the same Runtime opening, context-version plumbing, attachment encoding,
+    and refusal/acceptance logging.
+
+    Example::
+
+        submitter = await RuntimeTurnSubmitter.open(conversation, credential=credential)
+        run = await submitter.submit_user_message(message, model_id=model_id)
+
+    :param conversation: Conversation bound to the Runtime.
+    :param client: Connected client pointing at the Runtime.
+    :param health: Health snapshot returned immediately after opening/resuming the Runtime.
+    """
+
+    conversation: Conversation
+    client: AgentRuntimeClient
+    health: RuntimeHealth
+
+    @classmethod
+    async def open(
+        cls,
+        conversation: Conversation,
+        *,
+        credential: UserCredential | None = None,
+    ) -> RuntimeTurnSubmitter:
+        """Bring the conversation's Runtime up, verify it stayed live, and resume if cold.
+
+        :param conversation: Conversation whose Runtime should be opened and resumed.
+        :param credential: Caller's BlueKing login.
+        :return: A submitter ready to send runs against the resumed Runtime.
+        """
+        client, health = await open_resumed_client(conversation, credential)
+        return cls(conversation=conversation, client=client, health=health)
+
+    async def submit_user_message(
+        self,
+        message: ConversationUserMessage,
+        *,
+        model_id: str | None = None,
+        run_attachments: Sequence[ConversationAttachment] = (),
+        image_input: bool = True,
+    ) -> AgentRun:
+        """Submit an already-persisted user message to the Runtime without mutating DB rows.
+
+        :param message: Persisted :class:`ConversationUserMessage` with a non-empty ``run_id``.
+        :param model_id: Model ID to forward to the Runtime, or ``None`` for its default.
+        :param run_attachments: Resolved attachment rows belonging to this turn.
+        :param image_input: Whether the chosen model may receive historical or attached images.
+        :return: The accepted run whose event stream is open.
+        """
+        if not message.run_id:
+            raise ValueError(f"User message {message.pk} must have a run_id before submission")
+
+        return await self._submit(
+            label="run",
+            content=message.content,
+            run_id=message.run_id,
+            model_id=model_id,
+            # 只传引用不传字节，Agent 在这一轮开始前自己把文件下载进工作区。
+            attachments=[
+                AttachmentInput(
+                    url=build_attachment_uri(attachment.id),
+                    mime_type=attachment.mime_type,
+                    is_image=is_image(attachment.mime_type),
+                )
+                for attachment in run_attachments
+            ],
+            image_input=image_input,
+        )
+
+    async def submit_ask_user_responses(
+        self,
+        *,
+        run_id: str,
+        ask_user_responses: Sequence[AskUserResponseInput],
+        model_id: str | None = None,
+        image_input: bool = True,
+    ) -> AgentRun:
+        """Resume a paused ``ask_user_question`` call without recording a user message row.
+
+        :param run_id: Run identifier assigned to this resume turn.
+        :param ask_user_responses: Structured answers for the paused question(s).
+        :param model_id: Model ID to forward to the Runtime, or ``None`` for its default.
+        :param image_input: Whether the chosen model may receive historical images.
+        :return: The accepted run whose event stream is open.
+        """
+        # 回答提问恢复的是一次挂起的工具调用，不写入 ConversationUserMessage，避免历史出现空白用户输入。
+        return await self._submit(
+            label="ask_user resume run",
+            run_id=run_id,
+            model_id=model_id,
+            image_input=image_input,
+            ask_user_responses=ask_user_responses,
+        )
+
+    async def _submit(self, *, label: str, **kwargs: Any) -> AgentRun:
+        try:
+            run = await self.client.start_run(context_version=self.health.context_version, **kwargs)
+        except AgentWorkspaceSavePendingError as exc:
+            # 409 不会进 API 的异常日志，而页面上的文案是固定的，沙箱地址和 Runtime 的说明只在这里。
+            logger.warning(
+                "Conversation %s at %s refused the %s because the previous turn is not saved yet: %s",
+                self.conversation.id,
+                self.client.handle.base_url,
+                label,
+                exc,
+            )
+            raise
+
+        logger.info(
+            "Conversation %s accepted %s %s at %s",
+            self.conversation.id,
+            label,
+            run.run_id,
+            self.client.handle.base_url,
+        )
+        return run
 
 
 async def start_run(
@@ -107,6 +252,10 @@ async def start_run(
     if not conversation.is_live:
         raise ConversationClosedError(CLOSED_MESSAGE.format(id=conversation.id))
 
+    # 后台消息还在启动 Runtime 准备发送时拒绝并发发起新轮次，防止第二条消息抢占同一工作区或打乱顺序。
+    if await is_delivery_pending(conversation):
+        raise AgentBusyError(f"Conversation {conversation.id} is still delivering a background message")
+
     # 附件归属、模型可用性和模型能力都在拉起沙箱、写入用户消息之前查：这一轮本来就不会发生，
     # 不该为它付启动成本，也不该在历史里留一条没有回答的输入。绑定时还会在锁下复查一次归属。
     run_attachments = () if ask_user_responses else await acheck_run_attachments(conversation, attachment_ids)
@@ -121,96 +270,17 @@ async def start_run(
     forwarded_model_id = await resolve_run_model_id(model_id, credential, catalog=catalog)
     image_input = _check_image_input(catalog, model_id, sends_images=sends_images, may_send_images=may_send_images)
 
-    client, health = await _open_resumed_client(conversation, credential)
-    logger.info(
-        "Conversation %s runtime health at %s: model_ready=%s model=%s context_version=%s "
-        "dev_server_status=%s running=%s",
-        conversation.id,
-        client.handle.base_url,
-        health.model_ready,
-        health.model,
-        health.context_version,
-        health.dev_server_status,
-        health.running,
-    )
-
+    submitter = await RuntimeTurnSubmitter.open(conversation, credential=credential)
     run_id = str(uuid4())
+
     if ask_user_responses:
-        return await _start_ask_user_run(
-            conversation,
-            client,
-            context_version=health.context_version,
+        return await submitter.submit_ask_user_responses(
             run_id=run_id,
+            ask_user_responses=ask_user_responses,
             model_id=forwarded_model_id,
             image_input=image_input,
-            ask_user_responses=ask_user_responses,
         )
 
-    return await _start_user_message_run(
-        conversation,
-        client,
-        content=content,
-        context_version=health.context_version,
-        run_id=run_id,
-        model_id=forwarded_model_id,
-        attachment_ids=attachment_ids,
-        run_attachments=run_attachments,
-        image_input=image_input,
-    )
-
-
-async def _start_ask_user_run(
-    conversation: Conversation,
-    client: AgentRuntimeClient,
-    *,
-    context_version: int,
-    run_id: str,
-    model_id: str | None,
-    image_input: bool,
-    ask_user_responses: Sequence[AskUserResponseInput],
-) -> AgentRun:
-    """Resume a paused ``ask_user_question`` call without recording a user message row."""
-    # 回答提问恢复的是一次挂起的工具调用，不写入 ConversationUserMessage，避免历史出现空白用户输入。
-    try:
-        run = await client.start_run(
-            context_version=context_version,
-            run_id=run_id,
-            model_id=model_id,
-            image_input=image_input,
-            ask_user_responses=ask_user_responses,
-        )
-    except AgentWorkspaceSavePendingError as exc:
-        # 409 不会进 API 的异常日志，而页面上的文案是固定的，沙箱地址和 Runtime 的说明只在这里。
-        logger.warning(
-            "Conversation %s at %s refused the ask_user resume because the previous turn is not saved yet: %s",
-            conversation.id,
-            client.handle.base_url,
-            exc,
-        )
-        raise
-
-    logger.info(
-        "Conversation %s accepted ask_user resume run %s at %s",
-        conversation.id,
-        run.run_id,
-        client.handle.base_url,
-    )
-    return run
-
-
-async def _start_user_message_run(
-    conversation: Conversation,
-    client: AgentRuntimeClient,
-    *,
-    content: str,
-    context_version: int,
-    run_id: str,
-    model_id: str | None,
-    attachment_ids: Sequence[UUID],
-    run_attachments: Sequence[ConversationAttachment],
-    image_input: bool,
-) -> AgentRun:
-    """Record a user message row and submit a normal turn to the Runtime."""
     # run_id 在请求 Runtime 之前就随消息落库。Runtime 一接受，/health 就会报出这个 run_id，前端随即可以
     # 拿它来停；要是等 Runtime 应答后再补写，这中间 stop_run 的归属校验会把一个真实的 run 当成不存在。
     # 落库在前，也就不会因为浏览器断开或任务取消而丢掉用户输入与 run 的关联。
@@ -218,44 +288,17 @@ async def _start_user_message_run(
         conversation, content=content, run_id=run_id, attachment_ids=attachment_ids
     )
     try:
-        run = await client.start_run(
-            content=content,
-            context_version=context_version,
-            run_id=run_id,
-            model_id=model_id,
-            # 只传引用不传字节，Agent 在这一轮开始前自己把文件下载进工作区。
-            attachments=[
-                AttachmentInput(
-                    url=build_attachment_uri(attachment.id),
-                    mime_type=attachment.mime_type,
-                    is_image=is_image(attachment.mime_type),
-                )
-                for attachment in run_attachments
-            ],
+        return await submitter.submit_user_message(
+            message,
+            model_id=forwarded_model_id,
+            run_attachments=run_attachments,
             image_input=image_input,
         )
-    except AgentWorkspaceSavePendingError as exc:
-        # 409 不会进 API 的异常日志，而页面上的文案是固定的，沙箱地址和 Runtime 的说明只在这里。
-        logger.warning(
-            "Conversation %s at %s refused the run because the previous turn is not saved yet: %s",
-            conversation.id,
-            client.handle.base_url,
-            exc,
-        )
-        await message.adelete()
+    except BaseException as exc:
+        if not is_uncertain_submit_error(exc):
+            # Runtime 明确拒绝的普通请求不应留在历史里；输入必须先于调用创建，才不会把本轮新事件算入游标。
+            await message.adelete()
         raise
-    except BaseException:
-        # Runtime 拒绝的请求不应留在历史里；输入必须先于调用创建，才不会把本轮新事件算入游标。
-        await message.adelete()
-        raise
-
-    logger.info(
-        "Conversation %s accepted run %s at %s",
-        conversation.id,
-        run.run_id,
-        client.handle.base_url,
-    )
-    return run
 
 
 async def start_preview(
@@ -292,7 +335,13 @@ async def start_preview(
     if not conversation.is_live:
         raise ConversationClosedError(CLOSED_MESSAGE.format(id=conversation.id))
 
-    client, _health = await _open_resumed_client(conversation, credential)
+    # 仅在新建项目尚无任何代码检查点、本会话尚无运行事件、且首条后台消息仍在发送中时直接返回
+    # no_project：此时工作区必然为空，跳过启动可避免与后台首轮拉起沙箱并发抢占（AGENT_WORKSPACE_BUSY）。
+    # 已有代码或历史轮次的项目即便存在其他后台投递任务，也不应被误判为 no_project。
+    if await is_awaiting_initial_workspace_delivery(conversation):
+        return PreviewStartOutcome.NO_PROJECT
+
+    client, _health = await open_resumed_client(conversation, credential)
 
     outcome = await client.start_preview()
     logger.info("Conversation %s asked its Agent Runtime to start the preview: %s", conversation.id, outcome)
@@ -330,11 +379,14 @@ def _check_image_input(
     return supports_vision
 
 
-async def _open_resumed_client(
-    conversation: Conversation, credential: UserCredential | None
+async def open_resumed_client(
+    conversation: Conversation,
+    credential: UserCredential | None,
 ) -> tuple[AgentRuntimeClient, RuntimeHealth]:
-    """Bring the conversation's Runtime up and resume it if cold, for :func:`start_run` and :func:`start_preview`.
+    """Bring the conversation's Runtime up and resume it if cold.
 
+    :param conversation: Conversation whose Runtime should be opened and resumed.
+    :param credential: Caller's BlueKing login.
     :return: The client, and the health to work against once any resume is done.
     """
     client = await open_client(conversation, credential=credential)
@@ -349,4 +401,15 @@ async def _open_resumed_client(
         client.handle.base_url,
     )
     health = await resume_if_cold(conversation, client, await client.health())
+    logger.info(
+        "Conversation %s runtime health at %s: model_ready=%s model=%s context_version=%s "
+        "dev_server_status=%s running=%s",
+        conversation.id,
+        client.handle.base_url,
+        health.model_ready,
+        health.model,
+        health.context_version,
+        health.dev_server_status,
+        health.running,
+    )
     return client, health

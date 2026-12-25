@@ -47,7 +47,7 @@ async def start_int_renaming(project: Project, *, credential: UserCredential | N
 
     Example::
 
-        created = await services.create_project_from_prompt(...)
+        created = await creation.PromptProjectCreator(...).create()
         await tasks.start_int_renaming(created.project, credential=get_user_credential(request))
 
     :param project: 要命名的项目，名称此时还是占位 ID。

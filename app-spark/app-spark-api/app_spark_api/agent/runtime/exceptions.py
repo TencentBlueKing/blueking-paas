@@ -61,6 +61,14 @@ class AgentUnavailableError(AgentRuntimeError):
     """The Agent Runtime could not be reached, or answered in a way it never should."""
 
 
+class AgentRunSubmissionUncertainError(AgentUnavailableError):
+    """A transport failure occurred before response headers arrived, so run acceptance is unknown."""
+
+
+class AgentRunStartTimeout(AgentRunSubmissionUncertainError):
+    """The Runtime may have accepted the run, but its response headers did not arrive in time."""
+
+
 class AgentBusyError(AgentRuntimeError):
     """The Agent Runtime is already executing a run for this conversation."""
 

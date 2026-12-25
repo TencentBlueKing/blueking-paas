@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+import httpx2
 import pytest
 
 from app_spark_api.agent.conversations import services
@@ -32,6 +33,12 @@ from app_spark_api.agent.conversations.lifecycle import start
 from app_spark_api.agent.conversations.models import Conversation, ConversationAttachment, ConversationUserMessage
 from app_spark_api.agent.model_catalog import services as model_catalog_services
 from app_spark_api.agent.runtime import AskUserResponseInput
+from app_spark_api.agent.runtime.exceptions import (
+    AgentBusyError,
+    AgentRunStartTimeout,
+    AgentRunSubmissionUncertainError,
+    AgentUnavailableError,
+)
 from app_spark_api.core.projects.models import Project
 from app_spark_api.infras.bkaidev import GatewayModel, GatewayModelProperty
 from tests.agent.conversations.support import HANDLE, FakeClient, FakeProvider, FakeRun, install_fake_provider
@@ -271,3 +278,66 @@ async def test_answering_questions_skips_user_message_but_keeps_vision_guard(con
     assert turn["image_input"] is False
     # Only the earlier fixture message exists; answering questions does not append an empty user message.
     assert await ConversationUserMessage.objects.filter(conversation=conversation).acount() == 1
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected_preserved"),
+    [
+        (AgentRunStartTimeout("headers timed out"), True),
+        (AgentRunSubmissionUncertainError("pre-header drop"), True),
+        (AgentBusyError("busy"), False),
+        (AgentUnavailableError("connect refused"), False),
+        (AgentUnavailableError("mid-refusal read drop"), False),
+    ],
+)
+async def test_start_run_preserves_user_message_only_on_uncertain_submit_errors(
+    provider, conversation, monkeypatch, exc, expected_preserved
+):
+    """Interactive turns share uncertain-error classification with background delivery."""
+    if isinstance(exc, AgentUnavailableError) and not isinstance(exc, AgentRunSubmissionUncertainError):
+        if str(exc) == "mid-refusal read drop":
+            exc.__cause__ = httpx2.ReadError("reset mid refusal body")
+        else:
+            exc.__cause__ = httpx2.ConnectError("refused")
+
+    class FailingClient(FakeClient):
+        async def start_run(self, **_kwargs: Any) -> FakeRun:
+            raise exc
+
+    async def open_client(_conversation: Conversation, **_kwargs: Any) -> FailingClient:
+        return FailingClient(HANDLE)
+
+    async def already_warm(_conversation: Conversation, _client: Any, health: RuntimeHealth) -> RuntimeHealth:
+        return health
+
+    monkeypatch.setattr(start, "open_client", open_client)
+    monkeypatch.setattr(start, "resume_if_cold", already_warm)
+
+    with pytest.raises(type(exc)):
+        await start.start_run(conversation, content="hello")
+
+    assert await ConversationUserMessage.objects.filter(conversation=conversation).aexists() is expected_preserved
+
+
+async def test_start_run_rejects_concurrent_turn_while_background_delivery_is_pending(
+    provider, conversation, monkeypatch
+):
+    """The pending-delivery guard lives in lifecycle.start.start_run, not only the HTTP view."""
+    await ConversationUserMessage.objects.acreate(
+        conversation=conversation,
+        content="first prompt",
+        run_id="run-bg",
+        after_seq=0,
+        pending_delivery=True,
+        owner=conversation.owner,
+        tenant_id=conversation.tenant_id,
+    )
+    provider.handle = None
+
+    async def unexpected_open(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("open_client must not be called while background delivery is pending")
+
+    monkeypatch.setattr(start, "open_client", unexpected_open)
+
+    with pytest.raises(AgentBusyError):
+        await start.start_run(conversation, content="second message")

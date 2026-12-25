@@ -33,12 +33,15 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from django.db import models
 
 from app_spark_api.repository.storage.blob_stores import BlobStore, make_blob_store
 from app_spark_api.utils.models import TimestampedModel
+
+if TYPE_CHECKING:
+    from uuid import UUID
 
 
 class ConversationChannelRecord(models.Model):
@@ -84,6 +87,18 @@ class ConversationMessage(ConversationChannelRecord):
         pass
 
 
+class ConversationUiEventQuerySet(models.QuerySet["ConversationUiEvent"]):
+    """Query the replicated history of a conversation or an individual Runtime turn."""
+
+    def for_conversation(self, conversation_id: UUID) -> ConversationUiEventQuerySet:
+        """Select every replicated UI event recorded for ``conversation_id``."""
+        return self.filter(conversation_id=conversation_id)
+
+    def for_run(self, conversation_id: UUID, run_id: str) -> ConversationUiEventQuerySet:
+        """Select the exact run, excluding events from retries and other conversations."""
+        return self.filter(conversation_id=conversation_id, run_id=run_id)
+
+
 class ConversationUiEvent(ConversationChannelRecord):
     """AG-UI 事件历史：客户端当时看到的那一串事件，delta 已经在 Runtime 侧合并过。
 
@@ -98,6 +113,8 @@ class ConversationUiEvent(ConversationChannelRecord):
         on_delete=models.CASCADE,
         related_name="ui_events",
     )
+
+    objects = ConversationUiEventQuerySet.as_manager()
 
     class Meta(ConversationChannelRecord.Meta):
         indexes = [
@@ -200,6 +217,10 @@ class ConversationCheckpointQuerySet(models.QuerySet["ConversationCheckpoint"]):
 
         # 中断的检查点也占名额，必须在数据库截取之后再排除，不能用更早的版本补位。
         return [checkpoint async for checkpoint in recent if checkpoint.completed]
+
+    def for_project(self, project_id: str) -> ConversationCheckpointQuerySet:
+        """Select every checkpoint recorded by any conversation of ``project_id``."""
+        return self.filter(conversation__project_id=project_id)
 
     def newest_first(self, conversation_id: Any) -> ConversationCheckpointQuerySet:
         """一个会话的检查点，最后登记的排在最前。

@@ -583,3 +583,30 @@ async def test_loop_detector_nudges_without_failing_the_run(tmp_path: Path, monk
     assert model_saw_nudge is True
     assert len(persisted_nudges) == 1
     assert result.output == "changed approach"
+
+
+async def test_edit_file_can_recover_after_multiple_retries(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    """Two failed edit_file attempts must not abort the run on pydantic-ai's default retries=1."""
+    monkeypatch.setattr(settings, "MODEL_API_KEY", "not-used-by-this-test")
+    target = tmp_path / "app.py"
+    target.write_text("value = 1\n")
+    attempts = [
+        {"path": "app.py", "old_text": "wrong-1", "new_text": "value = 2"},
+        {"path": "app.py", "old_text": "wrong-2", "new_text": "value = 2"},
+        {"path": "app.py", "old_text": "value = 1", "new_text": "value = 2"},
+    ]
+    step = 0
+
+    async def stream(_messages: list[ModelMessage], _info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        nonlocal step
+        if step < len(attempts):
+            payload = json.dumps(attempts[step])
+            step += 1
+            yield {0: DeltaToolCall(name="edit_file", json_args=payload, tool_call_id=f"edit-{step}")}
+            return
+        yield "updated"
+
+    result = await create_agent(tmp_path).run("update app.py", model=FunctionModel(stream_function=stream))
+
+    assert result.output == "updated"
+    assert target.read_text() == "value = 2\n"

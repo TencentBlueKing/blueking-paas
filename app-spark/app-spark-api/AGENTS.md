@@ -12,6 +12,9 @@ You are in the ap-spark repo, helping implement features, fix bugs, and refactor
   「为网关模型适配 thinking」. Probe the model with `scripts/probe_gateway_thinking.py` before writing an
   entry, and never list a `reasoning_effort` value the probe did not see the gateway accept: an
   unaccepted value fails the request with HTTP 400.
+* Django migrations: always generate or regenerate migrations with `uv run python manage.py makemigrations`
+  instead of hand-editing, manually renaming, or re-pointing `dependencies`—including when resolving
+  migration number/dependency conflicts after a rebase. Do not manually format generated migration files.
 
 ## Coding style
 

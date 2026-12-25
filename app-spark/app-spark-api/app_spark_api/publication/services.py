@@ -24,7 +24,7 @@
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import attrs
 import httpx2
@@ -66,9 +66,10 @@ from app_spark_api.publication.exceptions import (
     PublicationVersionNotFoundError,
 )
 from app_spark_api.publication.models import BkPaaSAppBinding, PublicationTask
+from app_spark_api.utils.concurrency import defer_cancellation
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine
+    from collections.abc import Callable
     from datetime import datetime
 
 logger = logging.getLogger(__name__)
@@ -177,12 +178,8 @@ async def start_publish(
 
         await ensure_app_creatable(project, factory, name)
 
-    task = await sync_to_async(_create_publish_task)(project, version_id, operator)
-
-    # 浏览器断开时 Django 会取消正在处理的请求。创建应用一旦开始就要做完，否则开发者中心里建好了应用，
-    # 这边却没记下绑定。应用 ID 就是项目 ID，规则由开发者中心校验。
-    await _complete_even_if_cancelled(_bind_and_queue(task, project, factory, project.id, name))
-    return task
+    # 建任务后必须继续绑定应用并投递，否则只能等任务超时。
+    return await defer_cancellation(_bind_and_queue(project, version_id, operator, factory, name))
 
 
 async def afail_pending_tasks(project: Project, error: str) -> None:
@@ -234,11 +231,13 @@ def _find_online_task(project: Project) -> PublicationTask | None:
 
 
 async def _bind_and_queue(
-    task: PublicationTask, project: Project, client_factory: Callable[[], BkPaaSClient], app_code: str, app_name: str
-) -> None:
+    project: Project, version_id: str, operator: str, client_factory: Callable[[], BkPaaSClient], app_name: str
+) -> PublicationTask:
+    task = await sync_to_async(_create_publish_task)(project, version_id, operator)
     try:
         async with client_factory() as client:
-            await steps.bind_app(task, project, client, app_code=app_code, app_name=app_name)
+            # 应用 ID 就是项目 ID，规则由开发者中心校验。
+            await steps.bind_app(task, project, client, app_code=project.id, app_name=app_name)
     except steps.AppNameTakenError as exc:
         # 发起前校验时名称还空着，创建时被别人抢先用了：任务照样当场结束，但按重名回答，让用户改名。
         await _fail_submission(task, exc)
@@ -255,6 +254,7 @@ async def _bind_and_queue(
         raise await _fail_submission(task, error) from exc
 
     await _queue_preparation(task)
+    return task
 
 
 async def _fail_submission(task: PublicationTask, error: steps.PublicationStepError) -> PublicationSubmitError:
@@ -293,6 +293,21 @@ async def interrupt_publish(project: Project, operator: str) -> None:
     # 先查好绑定再写中断标记，免得查询出错时标记留下、用户在部署结束前都没法再中断。
     binding = await BkPaaSAppBinding.objects.aget(project_id=task.project_id)
 
+    # 写下中断标记后必须发出请求，失败时清掉标记才能重试。
+    await defer_cancellation(_request_interruption(project, task, binding, operator))
+
+
+async def _get_running_publish(project: Project) -> PublicationTask:
+    task = await PublicationTask.objects.pending().filter(project=project).afirst()
+    if task is None or task.kind != PublicationTaskKind.PUBLISH:
+        raise PublicationNotInterruptibleError(f"Project {project.pk} has no running publish")
+
+    return task
+
+
+async def _request_interruption(
+    project: Project, task: PublicationTask, binding: BkPaaSAppBinding, operator: str
+) -> None:
     # 按「仍在进行中、还没人请求过中断」写入，并发的两次中断只有一次去调开发者中心。
     requested_at = timezone.now()
     claimed = (
@@ -305,21 +320,6 @@ async def interrupt_publish(project: Project, operator: str) -> None:
         await _get_running_publish(project)
         raise PublicationInterruptConflictError(steps.MSG_INTERRUPT_REQUESTED)
 
-    # 浏览器断开时也要做完：调用失败要把中断标记清掉，否则用户在部署结束前都没法再中断。
-    await _complete_even_if_cancelled(_request_interruption(task, binding, operator, requested_at))
-
-
-async def _get_running_publish(project: Project) -> PublicationTask:
-    task = await PublicationTask.objects.pending().filter(project=project).afirst()
-    if task is None or task.kind != PublicationTaskKind.PUBLISH:
-        raise PublicationNotInterruptibleError(f"Project {project.pk} has no running publish")
-
-    return task
-
-
-async def _request_interruption(
-    task: PublicationTask, binding: BkPaaSAppBinding, operator: str, requested_at: datetime
-) -> None:
     try:
         async with BkPaaSClient.from_settings() as client:
             await client.interrupt_deployment(
@@ -344,11 +344,8 @@ async def _request_interruption(
 
 async def start_unpublish(project: Project, operator: str) -> PublicationTask:
     """Archive the Project in the developer center and queue polling the result."""
-    task = await sync_to_async(_create_unpublish_task)(project, operator)
-
-    # 浏览器断开时也要做完：归档一旦发出，就要记下归档操作 ID 并开始轮询，否则只能等兜底超时。
-    await _complete_even_if_cancelled(_submit_and_poll_archive(task))
-    return task
+    # 下架任务落库后要提交归档、记下操作 ID 并启动轮询。
+    return await defer_cancellation(_submit_and_poll_archive(project, operator))
 
 
 def _create_unpublish_task(project: Project, operator: str) -> PublicationTask:
@@ -371,24 +368,26 @@ def _create_unpublish_task(project: Project, operator: str) -> PublicationTask:
         )
 
 
-async def _submit_and_poll_archive(task: PublicationTask) -> None:
+async def _submit_and_poll_archive(project: Project, operator: str) -> PublicationTask:
+    task = await sync_to_async(_create_unpublish_task)(project, operator)
     try:
         client = BkPaaSClient.from_settings()
     except BkPaaSConfigurationError as exc:
         await steps.afinish_task(task, PublicationTaskStatus.FAILED, error=steps.to_step_error(exc).message)
-        return
+        return task
 
     async with client:
         submitted = await steps.submit_archive(task, client)
 
     if not submitted:
-        return
+        return task
 
     # 归档已经发出，投递失败也不能撤回；轮询没起来时，查询发布状态的兜底会在下架超时后判失败。
     try:
         await asyncio.to_thread(tasks.schedule_unpublish_poll, task.pk)
     except Exception:
         logger.exception("Queueing the poll of unpublish task %s failed", task.pk)
+    return task
 
 
 async def _queue_preparation(task: PublicationTask) -> None:
@@ -543,16 +542,3 @@ def _build_failure(
 async def clear_unseen_result(project: Project) -> None:
     """Stop opening the latest result by itself once the owner has looked at it."""
     await PublicationTask.objects.filter(project=project, result_seen=False).finished().aupdate(result_seen=True)
-
-
-async def _complete_even_if_cancelled[T](coro: Coroutine[Any, Any, T]) -> T:
-    """Run coro to its end even if the caller is cancelled meanwhile, then let the cancellation through."""
-    inner = asyncio.ensure_future(coro)
-    try:
-        return await asyncio.shield(inner)
-    except asyncio.CancelledError:
-        await asyncio.wait({inner})
-        # 取出结果，避免它的异常在日志里报成「从没被取回」；调用方要的是取消，照常抛出取消。
-        if not inner.cancelled():
-            inner.exception()
-        raise

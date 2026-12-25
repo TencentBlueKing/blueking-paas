@@ -7,10 +7,13 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Never
 
-from pydantic_ai import Agent
+from pydantic_ai import Agent, ModelRetry, RetryModelRequest, RunContext
+from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.exceptions import UnexpectedModelBehavior, UsageLimitExceeded
 from pydantic_ai.messages import ToolCallPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.models import ModelRequestContext
 from pydantic_ai_harness.ask_user import TOOL_NAME as ASK_USER_TOOL_NAME
 
 from app_spark_agent.cap.ask_user.bypass import BYPASSED_BY_USER_MESSAGE
@@ -203,29 +206,29 @@ def extract_turn_text(context: ConversationContext, checkpoint: Checkpoint) -> t
     return "\n\n".join(sections), None
 
 
-def _validate_summary(summary: str) -> tuple[str | None, SummaryFailureReason | None]:
-    """校验摘要是否符合格式与长度上限，并返回拒绝原因。"""
+def _get_rejection_reason(summary: str) -> SummaryFailureReason | None:
+    """返回摘要未通过校验的原因，符合要求时返回 None。"""
 
     if not summary:
-        return None, SummaryFailureReason.EMPTY_OUTPUT
+        return SummaryFailureReason.EMPTY_OUTPUT
 
     # 模型按指令明确返回 NONE 时说明输入里没有具体需求，不视为格式错误。
     if summary == "NONE":
-        return None, SummaryFailureReason.MODEL_RETURNED_NONE
+        return SummaryFailureReason.MODEL_RETURNED_NONE
 
     if len(summary) > SUMMARY_MAX_LENGTH:
-        return None, SummaryFailureReason.TOO_LONG
+        return SummaryFailureReason.TOO_LONG
 
     # 允许换行分隔标题和正文，其余不可打印字符拒收。
     if any(char != "\n" and not char.isprintable() for char in summary):
-        return None, SummaryFailureReason.INVALID_CHARS
+        return SummaryFailureReason.INVALID_CHARS
 
     # type 和 scope 本来就是英文，只有 subject 里有中英文才算有实际内容。
     match = _SUMMARY_PATTERN.fullmatch(summary)
     if not match or not re.search(r"[A-Za-z\u4e00-\u9fff]", match["subject"]):
-        return None, SummaryFailureReason.INVALID_FORMAT
+        return SummaryFailureReason.INVALID_FORMAT
 
-    return summary, None
+    return None
 
 
 def _build_retry_instruction(reason: SummaryFailureReason, output_length: int) -> str:
@@ -251,6 +254,54 @@ def _build_retry_instruction(reason: SummaryFailureReason, output_length: int) -
     )
 
 
+@dataclass
+class _SummaryRetry(AbstractCapability[None]):
+    """管理一次摘要生成中的请求重试和输出纠错。"""
+
+    attempts: int = 0
+    last_reason: SummaryFailureReason | None = None
+    last_output_length: int = 0
+
+    async def prepare_model_request(
+        self, ctx: RunContext[None], request_context: ModelRequestContext
+    ) -> ModelRequestContext:
+        # 框架的请求计数不含网关抛错的尝试。每次发送前扣一次额度，让请求重试和输出纠错共用上限。
+        if self.attempts >= SUMMARY_MAX_ATTEMPTS:
+            raise UsageLimitExceeded("Summary request limit reached")
+
+        # 框架可能在进入校验器前就拒绝响应，不能沿用上次的原因。保留已知输出长度供超时排查。
+        self.last_reason = None
+        self.attempts += 1
+        return request_context
+
+    async def on_model_request_error(
+        self, ctx: RunContext[None], *, request_context: ModelRequestContext, error: Exception
+    ) -> Never:
+        # 请求失败时原样重发，保留已有的纠错上下文，不把网关异常正文发给模型或写进日志。
+        self.last_reason = (
+            SummaryFailureReason.TIMEOUT if isinstance(error, TimeoutError) else SummaryFailureReason.MODEL_ERROR
+        )
+        logger.warning(
+            "summary attempt %d/%d failed reason=%s error=%s",
+            self.attempts,
+            SUMMARY_MAX_ATTEMPTS,
+            self.last_reason,
+            type(error).__name__,
+        )
+        raise RetryModelRequest
+
+    def validate_summary(self, text: str) -> str:
+        candidate = mask_text(text.strip())
+        self.last_output_length = len(candidate)
+        self.last_reason = _get_rejection_reason(candidate)
+
+        # NONE 是正常的无摘要结果，其余不合规输出由框架带上原文和修正提示重问。
+        if self.last_reason is not None and self.last_reason != SummaryFailureReason.MODEL_RETURNED_NONE:
+            raise ModelRetry(_build_retry_instruction(self.last_reason, self.last_output_length))
+
+        return candidate
+
+
 async def generate_summary_result(
     model: Model | str | None,
     turn: str,
@@ -266,76 +317,32 @@ async def generate_summary_result(
     if model is None:
         return SummaryResult(summary=None, failure_reason=SummaryFailureReason.MISSING_MODEL, attempts=0)
 
-    agent = Agent(model, instructions=_INSTRUCTIONS, retries=0)
+    # 多个版本可能同时生成摘要，每次调用独立计数。
+    retry = _SummaryRetry()
+    agent = Agent(model, instructions=_INSTRUCTIONS, retries=SUMMARY_MAX_RETRIES, capabilities=[retry])
+    agent.output_validator(retry.validate_summary)
     prompt = json.dumps({"user_message": turn}, ensure_ascii=False)
-    message_history: list[ModelMessage] | None = None
-    attempts = 0
-    last_reason: SummaryFailureReason | None = None
-    last_output_length = 0
 
+    # 整次生成共用一个时限。外部取消仍交给调用方处理，不当成超时回写。
     try:
         async with asyncio.timeout(timeout_seconds):
-            for attempt in range(1, SUMMARY_MAX_ATTEMPTS + 1):
-                attempts = attempt
-
-                try:
-                    result = await agent.run(prompt, message_history=message_history)
-                except Exception as exc:  # noqa: BLE001
-                    # 单次调用失败可在总时限内重试；外层 asyncio.timeout 到点抛 CancelledError，不会进这里。
-                    last_reason = (
-                        SummaryFailureReason.TIMEOUT
-                        if isinstance(exc, TimeoutError)
-                        else SummaryFailureReason.MODEL_ERROR
-                    )
-                    last_output_length = 0
-
-                    # 只记录异常类型，不输出异常正文，避免网关回显的用户输入或凭据进日志。
-                    logger.warning(
-                        "summary attempt %d/%d failed reason=%s error=%s",
-                        attempt,
-                        SUMMARY_MAX_ATTEMPTS,
-                        last_reason,
-                        type(exc).__name__,
-                    )
-                    if attempt < SUMMARY_MAX_ATTEMPTS:
-                        continue
-
-                    return SummaryResult(summary=None, failure_reason=last_reason, attempts=attempts)
-
-                candidate = mask_text(result.output.strip())
-                accepted, failure_reason = _validate_summary(candidate)
-                if accepted is not None:
-                    return SummaryResult(summary=accepted, attempts=attempts)
-
-                last_reason = failure_reason
-                last_output_length = len(candidate)
-
-                # 模型明确判定无法提炼需求时不再追问。
-                if failure_reason == SummaryFailureReason.MODEL_RETURNED_NONE:
-                    return SummaryResult(
-                        summary=None,
-                        failure_reason=failure_reason,
-                        attempts=attempts,
-                        output_length=last_output_length,
-                    )
-
-                # 格式不符或超长时，把模型上一版输出和具体原因带回去，让它直接改一版。
-                if attempt < SUMMARY_MAX_ATTEMPTS and failure_reason is not None:
-                    message_history = result.all_messages()
-                    prompt = _build_retry_instruction(failure_reason, last_output_length)
+            result = await agent.run(prompt)
     except TimeoutError:
-        return SummaryResult(
-            summary=None,
-            failure_reason=SummaryFailureReason.TIMEOUT,
-            attempts=attempts,
-            output_length=last_output_length,
-        )
+        reason = SummaryFailureReason.TIMEOUT
+    except UnexpectedModelBehavior, UsageLimitExceeded:
+        # 连续纠错耗尽和混合重试耗尽抛出的异常不同，诊断时都保留最后一次的具体原因。
+        reason = retry.last_reason or SummaryFailureReason.MODEL_ERROR
+    else:
+        if retry.last_reason is None:
+            return SummaryResult(summary=result.output, attempts=retry.attempts)
+
+        reason = retry.last_reason
 
     return SummaryResult(
         summary=None,
-        failure_reason=last_reason,
-        attempts=attempts,
-        output_length=last_output_length,
+        failure_reason=reason,
+        attempts=retry.attempts,
+        output_length=retry.last_output_length,
     )
 
 

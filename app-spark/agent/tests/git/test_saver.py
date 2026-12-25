@@ -464,6 +464,7 @@ class TestCheckpointReporting:
             pytest.param("current", 1, "none", "model_returned_none", 1, id="model-none"),
             pytest.param("current", 1, "too_long", "too_long", 3, id="too-long-exhausted"),
             pytest.param("current", 1, "timeout", "timeout", 3, id="timeout-exhausted"),
+            pytest.param("current", 1, "mixed", "too_long", 3, id="shared-retry-limit"),
         ],
     )
     async def test_summary_failures_report_none_and_log_reason(
@@ -498,6 +499,10 @@ class TestCheckpointReporting:
             if model_behavior == "timeout":
                 raise TimeoutError
 
+            # 第一次和第三次输出超长，中间一次网关报错，不能再发第四次。
+            if model_behavior == "mixed" and calls == 2:
+                raise RuntimeError("gateway 502")
+
             text = "NONE" if model_behavior == "none" else "feat(button): " + "长" * 120
             return ModelResponse(parts=[TextPart(content=text)])
 
@@ -528,6 +533,8 @@ class TestCheckpointReporting:
         [
             pytest.param(["请加宽按钮"], "格式", id="invalid-format"),
             pytest.param(["feat(button): " + "长" * 120], "120", id="too-long"),
+            pytest.param(["  "], "为空", id="empty-output"),
+            pytest.param(["fix: 加宽\t按钮", TimeoutError()], "非法字符", id="retry-during-correction"),
             pytest.param(
                 [RuntimeError("gateway 502 secret-body"), RuntimeError("gateway 502 secret-body")],
                 None,
@@ -556,13 +563,14 @@ class TestCheckpointReporting:
             return ModelResponse(parts=[TextPart(content="style(button): 加宽提交按钮")])
 
         with caplog.at_level(logging.WARNING, logger="app_spark_agent.server.checkpoint_summary"):
-            assert await generate_summary(FunctionModel(respond), "请加宽提交按钮") == "style(button): 加宽提交按钮"
+            result = await generate_summary_result(FunctionModel(respond), "请加宽提交按钮")
 
-        assert len(seen_messages) == len(failures) + 1
+        assert result.summary == "style(button): 加宽提交按钮"
+        assert result.attempts == len(seen_messages) == len(failures) + 1
         if expected_hint is not None:
-            # 校验失败重试时应带上上一版输出和具体原因，让模型直接修正。
-            assert len(seen_messages[1]) == 3
-            assert expected_hint in last_user_prompt(seen_messages[1])
+            # 纠错请求超时后仍要保留上一版输出和修正提示。
+            assert len(seen_messages[-1]) == 3
+            assert expected_hint in last_user_prompt(seen_messages[-1])
         else:
             # 重试日志只记异常类型，不把异常正文里的请求内容或凭据写进日志。
             assert any("error=RuntimeError" in record.getMessage() for record in caplog.records)

@@ -431,23 +431,47 @@ class TestCreateCluster:
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
         assert "集群认证方式为证书时，CA 证书 + 证书 + 私钥 必须同时提供" in resp.json()["detail"]
 
-    def test_create_cluster_with_invalid_name(self, plat_mgt_api_client):
+    @pytest.mark.parametrize(
+        ("name", "expected_status"),
+        [
+            pytest.param("ab", status.HTTP_400_BAD_REQUEST, id="too_short"),
+            pytest.param("bad_name", status.HTTP_400_BAD_REQUEST, id="invalid_char"),
+            pytest.param("a" * 33, status.HTTP_400_BAD_REQUEST, id="too_long"),
+            pytest.param("valid-cluster-name", status.HTTP_201_CREATED, id="valid"),
+        ],
+    )
+    def test_create_cluster_name_validation(self, plat_mgt_api_client, name, expected_status):
         """集群名称需满足 3-32 位且仅包含字母、数字和连字符"""
         data = {
-            "name": "bad_name",
+            "name": name,
             "description": "test_bcs_cluster",
             "cluster_source": "bcs",
+            "bcs_project_id": "abcdef012345",
+            "bcs_cluster_id": "BCS-K8S-00000",
+            "bk_biz_id": "12345",
             "api_address_type": "bcs_gateway",
             "api_servers": ["http://bcs-api.example.com/clusters/BCS-K8S-00000"],
             "auth_type": "token",
             "token": generate_random_string(32),
             "container_log_dir": "/var/lib/docker/containers/",
+            "elastic_search_config": {
+                "scheme": "http",
+                "host": "127.0.0.1",
+                "port": "9300",
+                "username": "admin",
+                "password": "masked",
+            },
             "available_tenant_ids": [OP_TYPE_TENANT_ID],
         }
         resp = plat_mgt_api_client.post(reverse("plat_mgt.infras.cluster.list_create"), data=data)
 
-        assert resp.status_code == status.HTTP_400_BAD_REQUEST
-        assert "集群名称" in resp.json()["detail"]
+        assert resp.status_code == expected_status
+        if expected_status == status.HTTP_201_CREATED:
+            assert Cluster.objects.filter(name=name).exists()
+        else:
+            body = resp.json()
+            assert body["code"] == "VALIDATION_ERROR"
+            assert list(body["fields_detail"]) == ["name"]
 
 
 class TestUpdateCluster:

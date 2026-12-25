@@ -51,7 +51,7 @@ from app_spark_api.infras.accounts.auth import get_authenticated_user, login_req
 from app_spark_api.infras.accounts.credentials import get_user_credential
 from app_spark_api.infras.bk_paas.registration import aregister_user_profile
 from app_spark_api.utils.api_errors.error_codes import error_codes
-from app_spark_api.utils.concurrency import uninterruptible
+from app_spark_api.utils.concurrency import defer_cancellation
 
 if TYPE_CHECKING:
     from django.http import HttpRequest
@@ -70,7 +70,6 @@ PROJECT_ID = Path(
     url_name="projects-create",
     summary="创建一个 Project",
 )
-@uninterruptible
 async def create_project(request: HttpRequest, payload: ProjectCreateRequest):
     """创建一个 Project。"""
     user = get_authenticated_user(request)
@@ -79,13 +78,15 @@ async def create_project(request: HttpRequest, payload: ProjectCreateRequest):
     # 失败只记日志，不挡住这次创建；下次再建项目还会再试。
     await aregister_user_profile(request)
 
+    creator = creation.ManualProjectCreator(
+        project_id=payload.id,
+        name=payload.name,
+        owner=user.pk,
+        tenant_id=get_tenant(user).id,
+    )
     try:
-        project = await creation.ManualProjectCreator(
-            project_id=payload.id,
-            name=payload.name,
-            owner=user.pk,
-            tenant_id=get_tenant(user).id,
-        ).create()
+        # 建仓在项目事务提交之后，断连可能留下没有仓库的项目。
+        project = await defer_cancellation(creator.create())
     except ProjectIdTakenError as exc:
         raise error_codes.PROJECT_ID_TAKEN.f(project_id=payload.id) from exc
     return Status(HTTPStatus.CREATED, project)
@@ -97,7 +98,6 @@ async def create_project(request: HttpRequest, payload: ProjectCreateRequest):
     url_name="projects-create-from-prompt",
     summary="用第一句话创建一个 Project",
 )
-@uninterruptible
 async def create_project_from_prompt(request: HttpRequest, payload: ProjectFromPromptRequest):
     """用用户的第一句话创建一个 Project，开好第一个会话，并在后台自动发出第一条消息。
 
@@ -116,19 +116,23 @@ async def create_project_from_prompt(request: HttpRequest, payload: ProjectFromP
     # 和手动建项目一样：注册失败只记日志，不挡住这次创建。
     await aregister_user_profile(request)
 
-    created = await creation.PromptProjectCreator(
+    creator = creation.PromptProjectCreator(
         content=payload.content,
         owner=user.pk,
         tenant_id=get_tenant(user).id,
-    ).create()
-    # 换 access_token 需要用户登录态，只有这里拿得到，所以要赶在响应之前把后台任务都排好。
-    # 后台发消息排在自动命名之前；整条视图已由 @uninterruptible 整体防取消保护，避免建仓或派发任务期间断连漏投递。
-    await message_delivery.start_message_delivery(
-        created.user_message,
-        model_id=forwarded_model_id,
-        credential=credential,
     )
-    await tasks.start_int_renaming(created.project, credential=credential)
+
+    async def create_and_schedule() -> creation.PromptProjectCreation:
+        created = await creator.create()
+        # 先发消息再排自动命名，两者都需要当前用户的登录态换票。
+        await message_delivery.start_message_delivery(
+            created.user_message, model_id=forwarded_model_id, credential=credential
+        )
+        await tasks.start_int_renaming(created.project, credential=credential)
+        return created
+
+    # 首条消息随项目落库，建仓期间断连也要完成派发。
+    created = await defer_cancellation(create_and_schedule())
     return Status(HTTPStatus.CREATED, {"project": created.project, "conversation": created.conversation})
 
 
@@ -195,13 +199,13 @@ async def rename_project(request: HttpRequest, payload: ProjectRenameRequest, pr
     url_name="projects-delete",
     summary="删除一个 Project 及其资源",
 )
-@uninterruptible(grace_seconds=DELETE_PROJECT_TIMEOUT_SECONDS)
 async def delete_project(request: HttpRequest, project_id: str = PROJECT_ID):
     """Delete a Project visible to its owner, ending its live conversations and releasing its resources."""
     project = await aget_project_or_404(request, project_id)
 
     try:
-        await services.delete_project(project)
+        # 外部资源清理后还要软删除项目，避免留下仍可访问的空项目。
+        await defer_cancellation(services.delete_project(project), grace_seconds=DELETE_PROJECT_TIMEOUT_SECONDS)
     except ProjectAlreadyDeletedError as exc:
         # 并发删除已经完成后，该项目与请求开始前就已删除的项目保持相同的不可见响应。
         raise error_codes.RESOURCE_NOT_FOUND from exc

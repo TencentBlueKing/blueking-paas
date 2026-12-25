@@ -416,6 +416,27 @@ async def test_a_delivery_scheduling_failure_does_not_fail_creating_the_project(
     assert message.delivery_error != ""
 
 
+async def test_disconnect_during_model_validation_does_not_create_project(aapi_client, monkeypatch):
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def validate(model_id, credential):
+        entered.set()
+        await release.wait()
+        return model_id
+
+    monkeypatch.setattr("app_spark_api.core.projects.api.resolve_run_model_id", validate)
+    request = asyncio.create_task(create_from_prompt_via_api(aapi_client))
+    await entered.wait()
+    request.cancel()
+    await asyncio.sleep(0)
+    release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    assert not await Project.default_objects.aexists()
+
+
 async def test_cancelling_create_from_prompt_still_finishes_provisioning_and_schedules_background_tasks(
     aapi_client, local_direct_model, monkeypatch, stub_message_delivery
 ):
@@ -439,7 +460,7 @@ async def test_cancelling_create_from_prompt_still_finishes_provisioning_and_sch
     request_task = asyncio.create_task(create_from_prompt_via_api(aapi_client))
     await entered.wait()
     request_task.cancel()
-    # Give the cancellation a tick to hit @uninterruptible before releasing the inner step.
+    # 让请求先收到取消，再放行建仓。
     await asyncio.sleep(0)
     release.set()
 

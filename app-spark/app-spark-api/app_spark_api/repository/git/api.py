@@ -32,7 +32,6 @@ from app_spark_api.repository.git.factory import get_repo_server_config
 from app_spark_api.repository.git.models import ProjectGitRepository
 from app_spark_api.utils.api_errors.error_codes import error_codes
 from app_spark_api.utils.api_errors.translator import ErrorTranslator
-from app_spark_api.utils.concurrency import uninterruptible
 
 if TYPE_CHECKING:
     from django.http import HttpRequest
@@ -110,7 +109,6 @@ async def download_git_archive(request: HttpRequest, project_id: str = PROJECT_I
     url_name="git-repository-provision",
     summary="为 Project 补建或重试 Git 仓库",
 )
-@uninterruptible
 async def provision_git_repository(request: HttpRequest, project_id: str = PROJECT_ID):
     """已有 Project 的显式建仓入口，也用于上次失败后的重试。"""
     project = await aget_project_or_404(request, project_id)
@@ -127,7 +125,6 @@ async def provision_git_repository(request: HttpRequest, project_id: str = PROJE
     url_name="git-repository-revoke",
     summary="撤销 Project 的 Git 仓库 token（应急）",
 )
-@uninterruptible
 async def revoke_git_credentials(request: HttpRequest, project_id: str = PROJECT_ID):
     """生命周期与应急操作：凭据泄露、仓库归档。不在每轮对话里调用。"""
     project = await aget_project_or_404(request, project_id)

@@ -79,6 +79,13 @@ curl -s -b "bk_token=<浏览器里的值>" http://127.0.0.1:8000/api/projects/
 `loc` 是调用方发送时的位置：整个请求体就是一个 Schema 参数时，不含视图的参数名（ninja 默认会报
 `["body", "payload", "content"]`）。实现见 `utils/api_errors/hooks.py`。
 
+### 断连时的关键写操作
+
+Django ASGI 在客户端断连时会取消请求。若写入后还必须派发任务，把两步放进同一个协程，
+用 `await defer_cancellation(create_and_schedule())` 保护（见 [从首条消息创建项目](../app_spark_api/core/projects/api.py)）。
+校验、查询和响应组装留在外面。宽限期从取消时算起，业务超时由操作自己控制。
+超时清理未完成或再次取消时，请求可以先退出，后续代码不能依赖请求资源。
+
 ## 测试
 
 ```bash

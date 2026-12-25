@@ -37,13 +37,13 @@ Examples:
     python manage.py initial_default_cluster --dry_run
 """
 
-import re
 from typing import Dict, List
 from uuid import UUID
 
 from attr import define
 from blue_krill.data_types.enum import StrStructuredEnum
 from django.conf import settings
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from environ import Env
@@ -58,6 +58,7 @@ from paas_wl.infras.cluster.models import (
     ClusterComponent,
     ClusterElasticSearchConfig,
 )
+from paas_wl.infras.cluster.validators import validate_cluster_name
 from paas_wl.infras.resources.base.base import invalidate_global_configuration_pool
 from paasng.core.tenant.user import get_init_tenant_id
 from paasng.settings.kms import get_kms_credential
@@ -67,10 +68,6 @@ env = Env()
 # 未配置时沿用的默认集群标识, 保持存量部署的初始化行为不变
 DEFAULT_CLUSTER_UUID = "332d740b-03ed-40f2-aa6b-c90cc5f1e89c"
 DEFAULT_CLUSTER_NAME = "default-main"
-# 与后台 "集群名称" 校验规则保持一致: Cluster.name 最大 32 位且全局唯一
-CLUSTER_NAME_PATTERN = r"^[A-Za-z0-9-]+$"
-CLUSTER_NAME_MIN_LENGTH = 3
-CLUSTER_NAME_MAX_LENGTH = 32
 
 
 class EnvVarKey(StrStructuredEnum):
@@ -327,13 +324,12 @@ class Command(BaseCommand):
         if not name:
             return DEFAULT_CLUSTER_NAME
 
-        if not (CLUSTER_NAME_MIN_LENGTH <= len(name) <= CLUSTER_NAME_MAX_LENGTH) or not re.fullmatch(
-            CLUSTER_NAME_PATTERN, name
-        ):
+        try:
+            validate_cluster_name(name)
+        except DjangoValidationError as exc:
             raise CommandError(
-                f"{EnvVarKey.NAME} (or --cluster-name) must be {CLUSTER_NAME_MIN_LENGTH}-"
-                f"{CLUSTER_NAME_MAX_LENGTH} characters of {CLUSTER_NAME_PATTERN}: {name!r}"
-            )
+                f"{EnvVarKey.NAME} (or --cluster-name) is invalid: {name!r}: {'; '.join(exc.messages)}"
+            ) from None
         return name
 
     def _upsert_cluster_and_related_configs(self, data: InitialClusterData):

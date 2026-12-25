@@ -20,6 +20,7 @@ import logging
 
 from bkpaas_auth.models import User, user_id_encoder
 from django.conf import settings
+from django.db.models import Q
 from django.http import JsonResponse
 from django.utils.translation import gettext as _
 from drf_yasg.utils import swagger_auto_schema
@@ -39,6 +40,7 @@ from paasng.misc.monitoring.metrics.shim import list_app_proc_all_metrics, list_
 from paasng.misc.monitoring.metrics.utils import MetricSmartTimeRange
 from paasng.platform.applications.mixins import ApplicationCodeInPathMixin
 from paasng.platform.applications.models import ModuleEnvironment
+from paasng.platform.engine.constants import OperationTypes
 from paasng.platform.engine.deploy.archive import start_archive_step
 from paasng.platform.engine.exceptions import OfflineOperationExistError
 from paasng.platform.engine.models.deployment import Deployment
@@ -212,10 +214,57 @@ class OperationsViewset(viewsets.ViewSet, ApplicationCodeInPathMixin):
             operator = user_id_encoder.encode(settings.USER_TYPE, operator)
             operations = operations.filter(operator=operator)
 
+        operations = self._filter_operations(operations, params)
+
         # Paginator
         page = self.paginator.paginate_queryset(operations, self.request, view=self)
         serializer = OperationSLZ(page, many=True)
         return self.paginator.get_paginated_response(serializer.data)
+
+    @staticmethod
+    def _filter_operations(operations, params):
+        """根据搜索和筛选条件过滤部署历史"""
+        if operation_type := params.get("operation_type"):
+            operations = operations.filter(operation_type=operation_type)
+        if status := params.get("status"):
+            operations = operations.filter(status=status)
+
+        if branch := params.get("branch"):
+            online_ids = Deployment.objects.filter(source_version_name__icontains=branch).values("id")
+            offline_ids = OfflineOperation.objects.filter(source_version_name__icontains=branch).values("id")
+            operations = operations.filter(
+                Q(operation_type=OperationTypes.ONLINE.value, object_uid__in=online_ids)
+                | Q(operation_type=OperationTypes.OFFLINE.value, object_uid__in=offline_ids)
+            )
+
+        if revision := params.get("revision"):
+            online_ids = Deployment.objects.filter(source_revision__icontains=revision).values("id")
+            offline_ids = OfflineOperation.objects.filter(source_revision__icontains=revision).values("id")
+            operations = operations.filter(
+                Q(operation_type=OperationTypes.ONLINE.value, object_uid__in=online_ids)
+                | Q(operation_type=OperationTypes.OFFLINE.value, object_uid__in=offline_ids)
+            )
+
+        if description := params.get("description"):
+            operations = operations.filter(
+                operation_type=OperationTypes.ONLINE.value,
+                object_uid__in=Deployment.objects.filter(description__icontains=description).values("id"),
+            )
+
+        if keyword := params.get("keyword"):
+            online_ids = Deployment.objects.filter(
+                Q(source_version_name__icontains=keyword)
+                | Q(source_revision__icontains=keyword)
+                | Q(description__icontains=keyword)
+            ).values("id")
+            offline_ids = OfflineOperation.objects.filter(
+                Q(source_version_name__icontains=keyword) | Q(source_revision__icontains=keyword)
+            ).values("id")
+            operations = operations.filter(
+                Q(operation_type=OperationTypes.ONLINE.value, object_uid__in=online_ids)
+                | Q(operation_type=OperationTypes.OFFLINE.value, object_uid__in=offline_ids)
+            )
+        return operations
 
 
 class ProcessResourceMetricsViewset(viewsets.ViewSet, ApplicationCodeInPathMixin):

@@ -58,7 +58,12 @@ from paasng.platform.agent_sandbox.sandbox import (
     resolve_max_active_sandbox_count,
     resolve_sandbox_resources,
 )
-from paasng.platform.agent_sandbox.workload import get_workload_handler
+from paasng.platform.agent_sandbox.serializers import SandboxCreateOutputSLZ
+from paasng.platform.agent_sandbox.workload import (
+    PodWorkloadHandler,
+    SandboxInstanceWorkloadHandler,
+    get_workload_handler,
+)
 
 pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
 
@@ -120,27 +125,43 @@ class TestCreateSandbox:
         mock_sandbox_provision.assert_called_once()
         mock_image_validator.assert_not_called()
 
-    def test_create_injects_apm_otel_env_vars(self, bk_app, bk_user, mock_sandbox_provision, mock_image_validator):
-        """应用开启蓝鲸 APM 时，创建沙箱会内置对应 OTEL 环境变量，调用方同名变量优先。"""
+    @pytest.mark.parametrize("handler_cls", [PodWorkloadHandler, SandboxInstanceWorkloadHandler])
+    @pytest.mark.parametrize("env_vars", [None, {"FOO": "BAR", "OTEL_TRACE": "false"}])
+    def test_create_injects_apm_otel_env_vars(self, bk_app, bk_user, handler_cls, env_vars):
+        """APM 凭据只注入工作负载，数据库和 API 仅保留调用方传入的环境变量。"""
         otel_vars = {
             "OTEL_TRACE": "true",
             "OTEL_SAMPLER": "parentbased_always_on",
             "OTEL_BK_DATA_TOKEN": "prod-token",
             "OTEL_GRPC_URL": "http://bk-report.example.com:4317",
         }
-        with mock.patch(
-            "paasng.platform.agent_sandbox.sandbox.resolve_otel_env_vars",
-            return_value=otel_vars,
+        caller_vars = dict(env_vars or {})
+        with (
+            mock.patch(
+                "paasng.platform.agent_sandbox.sandbox.resolve_otel_env_vars", return_value=otel_vars
+            ) as resolve,
+            mock.patch.object(handler_cls.kmodel, "create") as create_workload,
+            mock.patch.object(handler_cls, "wait_until_ready"),
+            mock.patch.object(AgentSandboxResManager, "_wait_router_ready"),
+            mock.patch("paasng.platform.agent_sandbox.sandbox.NamespacesHandler"),
+            mock.patch("paasng.platform.agent_sandbox.sandbox.ensure_image_credential"),
+            mock.patch("paasng.platform.agent_sandbox.sandbox.agent_sandbox_svc_kmodel.create"),
+            mock.patch("paasng.platform.agent_sandbox.sandbox.get_router_endpoint", return_value="router.example.com"),
         ):
             sandbox = create_sandbox(
                 application=bk_app,
                 creator=bk_user.pk,
                 name="otel-demo",
-                env_vars={"FOO": "BAR", "OTEL_TRACE": "false"},
+                env_vars=env_vars,
+                workload_type=handler_cls.entity_cls.workload_type_key,
             )
 
+        resolve.assert_called_once_with(bk_app)
+        workload = create_workload.call_args.args[0]
+        assert {**otel_vars, **caller_vars}.items() <= workload.env.items()
+        assert SandboxCreateOutputSLZ(sandbox).data["env_vars"] == caller_vars
         sandbox.refresh_from_db()
-        assert sandbox.env_vars == {**otel_vars, "FOO": "BAR", "OTEL_TRACE": "false"}
+        assert sandbox.env_vars == caller_vars
 
     def test_create_sys_sandbox_creator_is_empty(self, bk_app, mock_sandbox_provision, mock_image_validator):
         """应用态创建时 creator 留空"""

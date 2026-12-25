@@ -140,7 +140,11 @@ export default {
     },
   },
   watch: {
-    $route() {
+    $route(to) {
+      const panel = this.panels.find(item => item.routeName === to.name);
+      if (panel) {
+        this.active = panel.name;
+      }
       this.routeIndex += 1;
     },
     appCode: {

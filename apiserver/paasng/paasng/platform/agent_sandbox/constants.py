@@ -135,3 +135,6 @@ PREVIEW_TOKEN_TYPE = "PREVIEW"
 # 需要传 base64 编码的源地址，本地仓库固定为 0
 PREVIEW_REPO_TYPE = "local"
 PREVIEW_EXTRA_PARAM = "0"
+
+# 蓝鲸 APM 增强服务在开发者中心的注册名，凭据会渲染成 OTEL_* 环境变量
+OTEL_ADDON_SERVICE_NAME = "otel"

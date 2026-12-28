@@ -22,7 +22,9 @@ from typing import Literal
 from pydantic import BaseModel
 
 from app_spark_agent.app_arch.addons import AddonKind
-from app_spark_agent.app_arch.stacks import AppStack, resolve_workspace_stack
+from app_spark_agent.app_arch.pyproject import WorkspacePyproject
+from app_spark_agent.app_arch.stacks import AppStack
+from app_spark_agent.app_supervisor.preview_addons import ADDON_DISPLAY_NAMES
 from app_spark_agent.control_plane import ControlPlaneClient, ControlPlaneError
 from app_spark_agent.workspace import DynamicEnvWorkspace
 
@@ -46,7 +48,7 @@ def build_provision_addon_tool(
 
         Leaves project files and the running application unchanged.
         """
-        if resolve_workspace_stack(workspace.path) is AppStack.FASTAPI:
+        if WorkspacePyproject(workspace.path).stack is AppStack.FASTAPI:
             return ProvisionAddonResult(
                 status="failed", detail="This add-on requires Django. The project uses FastAPI."
             )
@@ -66,6 +68,7 @@ def build_provision_addon_tool(
         if not workspace.has_addon_env(kind):
             return ProvisionAddonResult(status="failed", detail=f"No connection settings were returned for {kind}.")
 
-        return ProvisionAddonResult(status="ok", detail=f"Preview {kind} instance ready. Credentials cached.")
+        name = ADDON_DISPLAY_NAMES.get(kind, kind)
+        return ProvisionAddonResult(status="ok", detail=f"{name} has been provisioned for the preview environment.")
 
     return provision_addon

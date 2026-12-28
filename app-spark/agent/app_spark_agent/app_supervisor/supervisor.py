@@ -29,7 +29,6 @@ from app_spark_agent.app_arch.addons import AddonKind
 from app_spark_agent.app_arch.architecture import AppArchitecture
 from app_spark_agent.app_arch.files import FileSyncStatus
 from app_spark_agent.app_arch.pyproject import WorkspacePyproject
-from app_spark_agent.app_arch.stacks import AppStack, resolve_workspace_stack
 from app_spark_agent.app_supervisor.app_spec import build_app_spec
 from app_spark_agent.app_supervisor.preview_addons import (
     ADDON_DISPLAY_NAMES,
@@ -323,15 +322,12 @@ class AppSupervisor:
         """Write the platform configuration and install the dependencies, then describe the child."""
 
         # 先确认有项目，避免在还没有项目的 workspace 里留下平台配置文件。
-        require_project(self.workspace)
-
-        project = WorkspacePyproject(self.workspace)
-        stack = resolve_workspace_stack(self.workspace, pyproject=project)
+        project = require_project(self.workspace)
 
         # 平台配置要赶在 uv sync 之前写：.python-version 是 uv 选解释器的输入，残留的过期版本
         # 会让 uv sync 先失败（沙箱里禁止下载解释器），修复就永远轮不到。写不成则不启动，否则会
         # 产生「预览能跑、代码却因为缺平台必需文件而不能部署」的项目。
-        sync_result = await asyncio.to_thread(self._app_arch.sync, stack=stack, pyproject=project)
+        sync_result = await asyncio.to_thread(self._app_arch.sync, pyproject=project)
         if sync_result.status is FileSyncStatus.FAILED:
             raise AppLaunchFailed(
                 f"The platform configuration could not be saved ({sync_result.errcode}): {sync_result.detail}"
@@ -343,8 +339,8 @@ class AppSupervisor:
         # 多少时间，不值得为跳过它去自己判断锁文件变没变。
         await sync_project_environment(self.workspace, log_path)
 
-        extra_env, pre_start_args = await self._prepare_addons(stack, project)
-        spec = build_app_spec(self.workspace, self.port, stack=stack, extra_env=extra_env)
+        extra_env, pre_start_args = await self._prepare_addons(project)
+        spec = build_app_spec(self.workspace, self.port, stack=project.stack, extra_env=extra_env)
 
         if pre_start_args is not None:
             await run_pre_start_command(
@@ -356,16 +352,14 @@ class AppSupervisor:
 
         return spec
 
-    async def _prepare_addons(
-        self, stack: AppStack, project: WorkspacePyproject
-    ) -> tuple[dict[str, str], tuple[str, ...] | None]:
+    async def _prepare_addons(self, project: WorkspacePyproject) -> tuple[dict[str, str], tuple[str, ...] | None]:
         """Prepare preview add-on credentials and the required pre-start command."""
-        addons = get_preview_addons(project, stack)
+        addons = get_preview_addons(project)
         # 本次启动只使用刚获取的连接信息。工作区通过回调同步后续 Shell 命令所需的变量。
         env: dict[str, str] = {}
         for kind in sorted(addons):
             env.update(await self._refresh_addon_credentials(kind))
-        return env, get_addon_pre_start_args(stack, addons)
+        return env, get_addon_pre_start_args(project.stack, addons)
 
     async def _refresh_addon_credentials(self, kind: AddonKind) -> dict[str, str]:
         """Refresh one add-on's preview credentials or fail the launch."""

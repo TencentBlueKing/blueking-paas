@@ -16,9 +16,9 @@
 
 """Reusable definitions for the technical architecture of Agent-built applications.
 
-files defines the shared write/result protocol. stacks registers supported framework stacks and
-detects which stack a workspace uses. python owns the language runtime and Python project layout.
-pyproject owns pyproject.toml reads and edits. addons defines add-on kinds and their workspace
+files defines the shared write/result protocol. stacks registers supported framework stacks.
+python owns the language runtime and Python project layout. pyproject reads and edits pyproject.toml
+and determines the project's stack. addons defines add-on kinds and their workspace
 markers. app_desc owns the Developer Center deployment manifest. architecture exposes the
 AppArchitecture entry point used by model tools and the application supervisor.
 """

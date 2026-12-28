@@ -132,14 +132,16 @@ def uv_environ(source: Mapping[str, str]) -> dict[str, str]:
     return env
 
 
-def require_project(workspace: Path) -> None:
-    """Fail the launch when the workspace has no project yet.
+def require_project(workspace: Path) -> WorkspacePyproject:
+    """Return the workspace project required for launch.
 
     :raises AppLaunchFailed: The workspace has no pyproject.toml.
     """
     # uv 自己也会报找不到 pyproject.toml，但不会告诉模型该用哪个工具去建。
-    if not WorkspacePyproject(workspace).path.is_file():
+    project = WorkspacePyproject(workspace)
+    if not project.exists():
         raise AppLaunchFailed(NO_PROJECT_DETAIL)
+    return project
 
 
 async def sync_project_environment(workspace: Path, log_path: Path) -> None:

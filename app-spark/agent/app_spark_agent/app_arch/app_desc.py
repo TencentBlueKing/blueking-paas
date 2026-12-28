@@ -16,13 +16,11 @@
 
 """Developer Center deployment manifest for an Agent-built application."""
 
-from pathlib import Path
-
 from app_spark_agent.app_arch.addons import AddonKind
 from app_spark_agent.app_arch.files import FileSyncResult, sync_text_files
 from app_spark_agent.app_arch.pyproject import WorkspacePyproject
 from app_spark_agent.app_arch.python import build_proc_command
-from app_spark_agent.app_arch.stacks import DEFAULT_APP_STACK, AppStack, resolve_workspace_stack
+from app_spark_agent.app_arch.stacks import DEFAULT_APP_STACK, AppStack
 
 # Format references:
 # https://github.com/TencentBlueKing/blueking-paas/blob/main/apiserver/paasng/paasng/platform/bkapp_model/serializers/v1alpha2.py
@@ -68,14 +66,7 @@ module:
 {hooks}"""
 
 
-def sync_app_desc(
-    workspace: Path, *, stack: AppStack | None = None, pyproject: WorkspacePyproject | None = None
-) -> FileSyncResult:
-    """Create or repair the Developer Center application description for workspace."""
-    project = pyproject or WorkspacePyproject(workspace)
-    resolved = resolve_workspace_stack(workspace, pyproject=project) if stack is None else stack
-    mysql_enabled = AddonKind.MYSQL in project.addons
-    return sync_text_files(
-        workspace,
-        {APP_DESC_FILENAME: render_app_desc(stack=resolved, mysql_enabled=mysql_enabled)},
-    )
+def sync_app_desc(project: WorkspacePyproject) -> FileSyncResult:
+    """Create or repair the deployment manifest from the current project declarations."""
+    content = render_app_desc(stack=project.stack, mysql_enabled=AddonKind.MYSQL in project.addons)
+    return sync_text_files(project.workspace, {APP_DESC_FILENAME: content})

@@ -33,7 +33,6 @@ from pydantic_ai.workspaces import (
 
 from app_spark_agent.app_arch.addons import AddonKind
 from app_spark_agent.app_arch.pyproject import WorkspacePyproject
-from app_spark_agent.app_arch.stacks import resolve_workspace_stack
 from app_spark_agent.app_supervisor.preview_addons import filter_addon_env, get_preview_addons
 
 
@@ -68,9 +67,8 @@ class DynamicEnvWorkspace(LocalWorkspace[object]):
         if not self._addon_env:
             return {}
         project = WorkspacePyproject(self.path)
-        stack = resolve_workspace_stack(self.path, pyproject=project)
         env: dict[str, str] = {}
-        for kind in get_preview_addons(project, stack):
+        for kind in get_preview_addons(project):
             env.update(self._addon_env.get(kind, {}))
         return env
 

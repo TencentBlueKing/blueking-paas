@@ -28,9 +28,9 @@ from app_spark_agent.app_supervisor.project_env import ADDON_CONNECTION_KEYS
 ADDON_DISPLAY_NAMES: dict[AddonKind, str] = {AddonKind.MYSQL: "MySQL"}
 
 
-def get_preview_addons(project: WorkspacePyproject, stack: AppStack) -> frozenset[AddonKind]:
+def get_preview_addons(project: WorkspacePyproject) -> frozenset[AddonKind]:
     """Return the declared add-ons whose credentials this runtime can inject."""
-    if stack is not AppStack.DJANGO:
+    if project.stack is not AppStack.DJANGO:
         return frozenset()
     declared = project.addons
     return frozenset(kind for kind in ADDON_CONNECTION_KEYS if kind in declared)

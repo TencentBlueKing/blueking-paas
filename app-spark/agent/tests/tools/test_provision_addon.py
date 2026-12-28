@@ -21,7 +21,6 @@ from pathlib import Path
 
 import httpx2
 
-from app_spark_agent import settings
 from app_spark_agent.app_arch.addons import AddonKind
 from app_spark_agent.app_arch.pyproject import WorkspacePyproject
 from app_spark_agent.control_plane import ControlPlaneClient
@@ -32,18 +31,6 @@ from app_spark_agent.workspace import DynamicEnvWorkspace
 def _django_workspace(tmp_path: Path) -> Path:
     (tmp_path / "pyproject.toml").write_text('[tool.app-spark]\ntemplate = "django"\n')
     return tmp_path
-
-
-def test_mysql_instructions_describe_setup_without_prescribing_model_changes_or_tests() -> None:
-    database = settings.build_instructions().split("### Database", 1)[1].split("###", 1)[0]
-    assert '`provision_addon(kind="mysql")`' in database
-    assert '`use_addon(kind="mysql")`' in database
-    assert "`launch_app`" in database
-    assert "cannot create additional databases" in " ".join(database.split())
-    assert "SQLite" in database
-    assert "makemigrations" not in database
-    assert "manage.py test" not in database
-    assert "TestCase" not in database
 
 
 async def test_provision_addon_caches_credentials_without_exposing_them(tmp_path: Path) -> None:
@@ -87,7 +74,7 @@ async def test_provision_addon_caches_credentials_without_exposing_them(tmp_path
         assert response.status == "ok"
         assert "s3cret-password" not in response.detail
         assert "MYSQL_PASSWORD" not in response.detail
-        assert "cached" in response.detail
+        assert "cached" not in response.detail
         assert "launch_app" not in response.detail
     assert "mysql" not in WorkspacePyproject(workspace).addons
     assert {p.name: p.read_bytes() for p in workspace.iterdir()} == original

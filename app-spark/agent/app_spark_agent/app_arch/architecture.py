@@ -53,7 +53,7 @@ from app_spark_agent.app_arch.python import (
     sync_python_project,
     sync_python_version,
 )
-from app_spark_agent.app_arch.stacks import AppStack, resolve_workspace_stack
+from app_spark_agent.app_arch.stacks import AppStack
 
 SYNC_FILENAMES = (APP_DESC_FILENAME, PYTHON_VERSION_FILENAME)
 
@@ -75,24 +75,23 @@ class AppArchitecture:
     def use_addon(self, kind: AddonKind) -> FileSyncResult:
         """Declare an add-on in this version and update its deployment hooks."""
         project = WorkspacePyproject(self.workspace)
-        if not project.path.is_file():
+        if not project.exists():
             return FileSyncResult(status=FileSyncStatus.FAILED, detail="Create the project with init_project first.")
 
-        stack = resolve_workspace_stack(self.workspace, pyproject=project)
-        if stack is not AppStack.DJANGO:
+        if project.stack is not AppStack.DJANGO:
             return FileSyncResult(status=FileSyncStatus.FAILED, detail="Only Django projects support this add-on.")
 
         changed = project.add_addon(kind)
         project.save()
-        result = sync_app_desc(self.workspace, stack=stack, pyproject=project)
+        result = sync_app_desc(project)
         if changed and result.status is FileSyncStatus.FAILED:
             # A failed opt-in must not turn on the add-on on the next preview or release.
             project.restore()
         return result
 
-    def sync(self, *, stack: AppStack | None = None, pyproject: WorkspacePyproject | None = None) -> FileSyncResult:
+    def sync(self, *, pyproject: WorkspacePyproject | None = None) -> FileSyncResult:
         """Create or repair the generated architecture files without touching the project baseline."""
         return merge_sync_results(
-            sync_app_desc(self.workspace, stack=stack, pyproject=pyproject),
+            sync_app_desc(pyproject or WorkspacePyproject(self.workspace)),
             sync_python_version(self.workspace),
         )

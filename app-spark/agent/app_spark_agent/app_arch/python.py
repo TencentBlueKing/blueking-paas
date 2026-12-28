@@ -117,9 +117,8 @@ def sync_python_project(
             ),
         )
 
-    # 只看 pyproject.toml，与 launch 判「还没有项目」的条件（project_env.NO_PROJECT_DETAIL）一致，
-    # 否则两边会把模型互相推给对方。有 pyproject.toml 就永不覆盖：不管是已有 Django 项目还是存量
-    # FastAPI 项目，都不会被重写；files 只报项目依赖文件，避免把不存在的 Django 骨架报给存量 FastAPI 项目。
+    # 初始化前检查路径是否已被占用。即使是同名目录也要提前退出，避免先覆盖用户的骨架和 uv.lock。
+    # files 只报项目依赖文件，避免把不存在的 Django 骨架报给存量 FastAPI 项目。
     if WorkspacePyproject(workspace).path.exists():
         return FileSyncResult(
             status=FileSyncStatus.UNCHANGED,

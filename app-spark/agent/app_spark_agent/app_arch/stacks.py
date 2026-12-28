@@ -14,13 +14,10 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-"""Application stack registry and workspace stack detection."""
+"""Application stack registry for preview, deployment, and agent instructions."""
 
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
-
-from app_spark_agent.app_arch.pyproject import WorkspacePyproject
 
 
 class AppStack(StrEnum):
@@ -227,63 +224,3 @@ _STACK_SPECS: dict[AppStack, StackSpec] = {
 def get_stack_spec(stack: AppStack) -> StackSpec:
     """Return the StackSpec registered for stack."""
     return _STACK_SPECS[stack]
-
-
-class WorkspaceStackDetector:
-    """Decide which application stack one workspace uses."""
-
-    def __init__(self, workspace: Path) -> None:
-        self._workspace = workspace
-
-    def resolve(self, *, pyproject: WorkspacePyproject | None = None) -> AppStack:
-        """Determine which application stack this workspace belongs to."""
-
-        project = pyproject or WorkspacePyproject(self._workspace)
-
-        # Explicit [tool.app-spark] marker written by init_project always wins.
-        declared = self._read_declared_template(project)
-        if declared is not None:
-            return declared
-
-        # Legacy workspaces predate [tool.app-spark]; infer from dependencies first.
-        deps = project.dependency_names
-        has_django = "django" in deps
-        has_fastapi = "fastapi" in deps
-
-        # If both frameworks appear without an explicit marker, use manage.py as the tie-breaker so
-        # adding django to a legacy FastAPI project without a Django skeleton does not flip its stack.
-        if has_django and has_fastapi:
-            return AppStack.DJANGO if (self._workspace / "manage.py").is_file() else AppStack.FASTAPI
-
-        if has_django:
-            return AppStack.DJANGO
-
-        if has_fastapi:
-            return AppStack.FASTAPI
-
-        # Fallback when pyproject.toml is absent, malformed, or names neither framework.
-        if (self._workspace / "manage.py").is_file():
-            return AppStack.DJANGO
-
-        if (self._workspace / "main.py").is_file():
-            return AppStack.FASTAPI
-
-        return DEFAULT_APP_STACK
-
-    def _read_declared_template(self, project: WorkspacePyproject) -> AppStack | None:
-        """Read the explicit [tool.app-spark].template marker when present and valid."""
-
-        template = project.template
-        if template is None:
-            return None
-
-        try:
-            return AppStack(template)
-        except ValueError:
-            return None
-
-
-def resolve_workspace_stack(workspace: Path, *, pyproject: WorkspacePyproject | None = None) -> AppStack:
-    """Determine which application stack workspace belongs to."""
-
-    return WorkspaceStackDetector(workspace).resolve(pyproject=pyproject)

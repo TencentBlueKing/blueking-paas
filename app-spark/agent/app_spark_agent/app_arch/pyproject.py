@@ -29,6 +29,7 @@ from tomlkit.exceptions import TOMLKitError
 from tomlkit.items import Array, Table
 
 from app_spark_agent.app_arch.addons import AddonKind
+from app_spark_agent.app_arch.stacks import DEFAULT_APP_STACK, AppStack
 from app_spark_agent.utils import write_atomic
 
 PYPROJECT_FILENAME = "pyproject.toml"
@@ -50,9 +51,13 @@ class WorkspacePyproject:
         self._changed = False
         self._saved = False
 
+    def exists(self) -> bool:
+        """Return whether the workspace has a pyproject.toml file."""
+        return self.path.is_file()
+
     @cached_property
     def _original(self) -> bytes:
-        if not self.path.is_file():
+        if not self.exists():
             raise FileNotFoundError(self.path)
         return self.path.read_bytes()
 
@@ -100,6 +105,16 @@ class WorkspacePyproject:
         """Return the declared AppSpark template name, normalized for stack detection."""
         value = self._get("tool", "app-spark", "template")
         return value.strip().lower() if isinstance(value, str) else None
+
+    @property
+    def stack(self) -> AppStack:
+        """Prefer the declared template. Early FastAPI templates only declared the dependency."""
+        template = self.template
+        if template and template in AppStack:
+            return AppStack(template)
+        if "fastapi" in self.dependency_names:
+            return AppStack.FASTAPI
+        return DEFAULT_APP_STACK
 
     @property
     def dependency_names(self) -> frozenset[str]:
@@ -153,7 +168,7 @@ class WorkspacePyproject:
 
 
 def _ensure_addons_array(document: tomlkit.TOMLDocument) -> list[str]:
-    """Legacy projects may lack [tool.app-spark]. Leave template detection to the stack resolver."""
+    """Create missing add-on tables without changing the project's template."""
     tool = document.setdefault("tool", tomlkit.table(is_super_table=True))
     if not isinstance(tool, Table):
         raise ValueError("[tool] must be a TOML table")  # noqa: TRY004

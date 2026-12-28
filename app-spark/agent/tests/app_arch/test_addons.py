@@ -120,11 +120,11 @@ def test_addon_declaration_leaves_invalid_config_untouched(tmp_path: Path, text:
 
 def test_sync_app_desc_writes_prerelease_only_when_mysql_is_marked(tmp_path: Path) -> None:
     (tmp_path / "pyproject.toml").write_text('[tool.app-spark]\ntemplate = "django"\n')
-    sync_app_desc(tmp_path, stack=AppStack.DJANGO)
+    sync_app_desc(WorkspacePyproject(tmp_path))
     assert "preRelease" not in (tmp_path / "app_desc.yaml").read_text()
 
     _declare_mysql(tmp_path)
-    sync_app_desc(tmp_path, stack=AppStack.DJANGO)
+    sync_app_desc(WorkspacePyproject(tmp_path))
     assert (tmp_path / "app_desc.yaml").read_text() == render_app_desc(stack=AppStack.DJANGO, mysql_enabled=True)
 
 

@@ -8,7 +8,8 @@ Agent 在 workspace 里写的应用，怎么组织、怎么管依赖、怎么在
 
 ## 整体决策
 
-- **默认框架为 Django（WSGI），同时兼容存量 FastAPI**：新项目一律按 Django 模板创建，从 `config/wsgi.py` 导出为 `application`（导入路径 `config.wsgi:application`），用 gunicorn 启动。工作区里已有的存量 FastAPI 项目（`main:app`）会按 `pyproject.toml` 自动识别，沿用原有 uvicorn 启动命令、部署配置与提示词，不强制迁移。
+- **默认框架为 Django（WSGI），同时兼容存量 FastAPI**。新项目使用 Django 模板，由 gunicorn 启动 `config.wsgi:application`。
+  Agent 优先读取 `pyproject.toml` 中的 `[tool.app-spark].template`（`django` 或 `fastapi`）。没有可识别的声明时，若 `[project].dependencies` 直接依赖 `fastapi`，则沿用存量项目的 uvicorn 启动命令（`main:app`）、部署配置与提示词，其余情况默认使用 Django。`main.py` 和 `manage.py` 不参与判断。
 - **应用不选端口**：端口由启动命令决定。预览和部署共用同一套服务器参数，只有端口各自传入，避免两边漂移。
 - **源码就是全部**：依赖文件、Django 最小骨架和平台配置都在 workspace 里，随源码一起保存进 Git。换一个沙箱、换一个会话，
   拿到源码就能装好依赖、自动迁移数据库、跑起来、部署出去。

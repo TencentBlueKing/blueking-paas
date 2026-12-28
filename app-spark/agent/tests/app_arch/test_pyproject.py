@@ -27,6 +27,39 @@ from app_spark_agent.app_arch.pyproject import WorkspacePyproject
 from app_spark_agent.app_arch.stacks import AppStack
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        pytest.param(
+            '[project]\ndependencies = ["fastapi"]\n[tool.app-spark]\ntemplate = " Django "',
+            AppStack.DJANGO,
+            id="declared-django",
+        ),
+        pytest.param(
+            '[project]\ndependencies = ["django"]\n[tool.app-spark]\ntemplate = "fastapi"',
+            AppStack.FASTAPI,
+            id="declared-fastapi",
+        ),
+        pytest.param(
+            '[project]\ndependencies = ["FastAPI[standard]>=0.143.0"]', AppStack.FASTAPI, id="legacy-fastapi"
+        ),
+        pytest.param(
+            '[project]\ndependencies = ["fastapi"]\n[tool.app-spark]\ntemplate = "unknown"',
+            AppStack.FASTAPI,
+            id="unrecognized-template",
+        ),
+        pytest.param('[project]\ndependencies = ["django", "fastapi"]', AppStack.FASTAPI, id="both-dependencies"),
+        pytest.param('[project]\ndependencies = ["fastapi-utils"]', AppStack.DJANGO, id="unrelated-dependency"),
+    ],
+)
+def test_stack_uses_project_metadata(tmp_path: Path, source: str, expected: AppStack) -> None:
+    project = WorkspacePyproject(tmp_path)
+    project.path.write_text(source)
+    (tmp_path / "manage.py").touch()
+    assert project.exists()
+    assert project.stack is expected
+
+
 def test_edits_share_one_document_until_saved_and_can_be_rolled_back(tmp_path: Path) -> None:
     original = (
         b'[project]\r\nname = "demo" # root\r\n'
@@ -65,6 +98,9 @@ def test_edits_share_one_document_until_saved_and_can_be_rolled_back(tmp_path: P
 def test_broken_metadata_allows_detection_but_refuses_edits(tmp_path: Path, source: bytes, error: str) -> None:
     project = WorkspacePyproject(tmp_path)
     project.path.write_bytes(source)
+    (tmp_path / "main.py").touch()
+    assert project.exists()
+    assert project.stack is AppStack.DJANGO
     assert project.template is None
     assert not project.dependency_names
     assert not project.addons
@@ -75,11 +111,20 @@ def test_broken_metadata_allows_detection_but_refuses_edits(tmp_path: Path, sour
 
 def test_missing_project_does_not_create_a_file(tmp_path: Path) -> None:
     project = WorkspacePyproject(tmp_path)
+    (tmp_path / "main.py").touch()
+    assert not project.exists()
+    assert project.stack is AppStack.DJANGO
     assert not project.addons
     with pytest.raises(FileNotFoundError):
         project.add_addon(AddonKind.MYSQL)
     project.restore()
     assert not project.path.exists()
+
+
+def test_exists_requires_a_file(tmp_path: Path) -> None:
+    project = WorkspacePyproject(tmp_path)
+    project.path.mkdir()
+    assert not project.exists()
 
 
 def test_architecture_reads_once_per_sync_and_picks_up_external_edits(

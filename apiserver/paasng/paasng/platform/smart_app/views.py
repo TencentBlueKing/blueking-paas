@@ -46,6 +46,7 @@ from paasng.infras.iam.permissions.resources.application import AppAction
 from paasng.platform.applications.constants import ApplicationType
 from paasng.platform.applications.mixins import ApplicationCodeInPathMixin
 from paasng.platform.applications.models import Application, SMartAppExtraInfo
+from paasng.platform.applications.permissions import ensure_can_create_cloud_native_app
 from paasng.platform.applications.tenant import validate_app_tenant_params
 from paasng.platform.declarative.application.resources import ApplicationDesc
 from paasng.platform.declarative.constants import AppSpecVersion
@@ -142,6 +143,7 @@ class SMartPackageCreatorViewSet(viewsets.ViewSet):
         """根据已暂存的 S-Mart 源码包创建应用"""
         if not AccountFeatureFlag.objects.has_feature(request.user, AFF.ALLOW_CREATE_SMART_APP):
             raise ValidationError(_("你无法创建 S-Mart 应用"))
+        ensure_can_create_cloud_native_app(request.user)
 
         slz = PackageStashConfirmRequestSLZ(data=request.data, context={"user": request.user})
         slz.is_valid(raise_exception=True)

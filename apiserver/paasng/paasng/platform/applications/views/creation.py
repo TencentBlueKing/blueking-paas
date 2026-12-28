@@ -92,6 +92,9 @@ class ApplicationCreateViewSet(viewsets.ViewSet):
         if not params["engine_enabled"]:
             return self.create_third_party(request)
 
+        if params["type"] == ApplicationType.CLOUD_NATIVE.value:
+            ensure_can_create_cloud_native_app(request.user)
+
         engine_params = params.get("engine_params", {})
         source_origin = SourceOrigin(engine_params["source_origin"])
 
@@ -114,6 +117,8 @@ class ApplicationCreateViewSet(viewsets.ViewSet):
         responses={status.HTTP_201_CREATED: ApplicationCreateOutputSLZ()},
     )
     def create_cloud_native(self, request):
+        ensure_can_create_cloud_native_app(request.user)
+
         slz = CloudNativeAppCreateInputSLZ(data=request.data, context={"user": request.user})
         slz.is_valid(raise_exception=True)
         params = slz.validated_data
@@ -412,8 +417,6 @@ class ApplicationCreateViewSet(viewsets.ViewSet):
 
     def _create_app_on_lesscode_platform(self, request, code: str, name: str):
         """在开发者中心产品页面上创建 Lesscode 应用时，需要同步在 Lesscode 平台上创建应用"""
-        # LessCode 平台的应用创建是不可回滚的外部副作用, 需要先校验权限
-        ensure_can_create_cloud_native_app(request.user)
         login_cookie = request.COOKIES.get(settings.BK_COOKIE_NAME, None)
         try:
             client = make_bk_lesscode_client(login_cookie=login_cookie, tenant_id=get_tenant(request.user).id)

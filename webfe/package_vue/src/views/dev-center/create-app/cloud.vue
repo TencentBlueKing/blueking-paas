@@ -1429,9 +1429,6 @@ export default {
 
     // 下一步按钮
     async handleNext() {
-      if (!this.canCreateCloudNativeApp) {
-        return;
-      }
       try {
         await this.$refs.formBaseRef.validate();
         // 校验保留前缀
@@ -1525,9 +1522,6 @@ export default {
 
     // 创建应用
     async handleCreateApp() {
-      if (!this.canCreateCloudNativeApp) {
-        return;
-      }
       if (this.cloudAppData.spec?.hooks) {
         const isVerificationPassed = await this.handleHookValidator();
         if (!isVerificationPassed) {

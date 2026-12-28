@@ -26,6 +26,13 @@ export default {
       return this.curAppModuleList.length > 1 && !!this.moduleValue && this.moduleValue !== this.$t('全部模块');
     },
   },
+  watch: {
+    '$route.query.module'(moduleName) {
+      if (moduleName === undefined) {
+        this.moduleValue = this.currentFilterModule;
+      }
+    },
+  },
   methods: {
     handleShowAllModules() {
       this.moduleValue = this.$t('全部模块');

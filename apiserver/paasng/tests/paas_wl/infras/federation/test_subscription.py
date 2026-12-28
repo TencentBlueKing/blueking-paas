@@ -101,100 +101,101 @@ def test_env_selector_matches_ownership_labels():
         SubscriptionOwnerScope(app_code="  ", module_name="default", environment="stag", wl_app_name="bkapp-demo-stag")
 
 
-def test_subscription_model_and_invariants():
-    feed = SubscriptionFeed(apiVersion="paas.bk.tencent.com/v1alpha2", kind="BkApp", name="demo", namespace="ns-1")
+BKAPP_FEED = SubscriptionFeed(apiVersion="paas.bk.tencent.com/v1alpha2", kind="BkApp", name="demo", namespace="ns-1")
+SECRET_FEED = SubscriptionFeed(apiVersion="v1", kind="Secret", name="img-cred", namespace="ns-1")
+POD_FEED = SubscriptionFeed(apiVersion="v1", kind="Pod", name="hook-1", namespace="ns-1")
+NS_FEED = SubscriptionFeed(apiVersion="v1", kind="Namespace", name="ns-1")
 
-    # BkApp Sub 允许 Dividing，且支持 to_deployable / parse_obj 往返
+
+def test_bkapp_subscription_roundtrip():
     bkapp_sub = build_subscription(
         name=build_bkapp_subscription_name(SCOPE.wl_app_name),
         namespace="ns-1",
         scope=SCOPE,
         category=SubscriptionCategory.BKAPP,
-        feeds=[feed],
+        feeds=[BKAPP_FEED],
         target_cluster_names=["bcs-k8s-10001", "bcs-k8s-10002"],
         scheduling_strategy=FederationSchedulingStrategy.DIVIDING,
     )
     manifest = bkapp_sub.to_deployable()
     assert manifest["spec"]["schedulingStrategy"] == "Dividing"
-    assert manifest["spec"]["feeds"] == [feed.dict(exclude_none=True)]
+    assert manifest["spec"]["feeds"] == [BKAPP_FEED.dict(exclude_none=True)]
     assert Subscription.parse_obj(manifest) == bkapp_sub
 
     # 模型层也禁止空 feeds
     with pytest.raises(ValidationError):
         SubscriptionSpec(subscribers=[], feeds=[])
 
-    # 非 BkApp Sub 禁止 Dividing
-    secret_feed = SubscriptionFeed(apiVersion="v1", kind="Secret", name="img-cred", namespace="ns-1")
-    with pytest.raises(ValueError, match="must use Replication"):
-        build_subscription(
-            name="sub-aux",
-            namespace="ns-1",
-            scope=SCOPE,
-            category=SubscriptionCategory.AUXILIARY,
-            feeds=[secret_feed],
-            scheduling_strategy=FederationSchedulingStrategy.DIVIDING,
-        )
 
-    # category 与 feed.kind 不匹配时拒绝构造
-    with pytest.raises(ValueError, match="does not allow feed kinds"):
-        build_subscription(
-            name="sub-wrong-kind",
-            namespace="ns-1",
-            scope=SCOPE,
-            category=SubscriptionCategory.BKAPP,
-            feeds=[secret_feed],
-        )
-    with pytest.raises(ValueError, match="does not allow feed kinds"):
-        build_subscription(
-            name="sub-aux-bkapp",
-            namespace="ns-1",
-            scope=SCOPE,
-            category=SubscriptionCategory.AUXILIARY,
-            feeds=[feed],
-        )
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        pytest.param(
+            {
+                "category": SubscriptionCategory.AUXILIARY,
+                "feeds": [SECRET_FEED],
+                "scheduling_strategy": FederationSchedulingStrategy.DIVIDING,
+            },
+            "must use Replication",
+            id="auxiliary-forbids-dividing",
+        ),
+        pytest.param(
+            {"category": SubscriptionCategory.BKAPP, "feeds": [SECRET_FEED]},
+            "does not allow feed kinds",
+            id="bkapp-rejects-secret-feed",
+        ),
+        pytest.param(
+            {"category": SubscriptionCategory.AUXILIARY, "feeds": [BKAPP_FEED]},
+            "does not allow feed kinds",
+            id="auxiliary-rejects-bkapp-feed",
+        ),
+        pytest.param(
+            {
+                "category": SubscriptionCategory.EPHEMERAL_POD,
+                "feeds": [POD_FEED],
+                "target_cluster_names": ["bcs-k8s-10001", "bcs-k8s-10002"],
+            },
+            "exactly 1 member cluster",
+            id="ephemeral-pod-requires-single-cluster",
+        ),
+        pytest.param(
+            {"category": SubscriptionCategory.NAMESPACE, "feeds": [NS_FEED]},
+            "build_namespace_subscription",
+            id="namespace-requires-dedicated-builder",
+        ),
+        pytest.param(
+            {"category": SubscriptionCategory.BKAPP, "feeds": []},
+            "must not be empty",
+            id="empty-feeds-rejected",
+        ),
+        pytest.param(
+            {"category": SubscriptionCategory.BKAPP, "feeds": [BKAPP_FEED], "target_cluster_names": [" "]},
+            "empty values",
+            id="blank-target-cluster-rejected",
+        ),
+    ],
+)
+def test_build_subscription_invalid_invariants(kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        build_subscription(name="sub-invalid", namespace="ns-1", scope=SCOPE, **kwargs)
 
-    # 一次性 Pod Sub 强制单目标集群
-    with pytest.raises(ValueError, match="exactly 1 member cluster"):
-        build_subscription(
-            name="sub-hook-1",
-            namespace="ns-1",
-            scope=SCOPE,
-            category=SubscriptionCategory.EPHEMERAL_POD,
-            feeds=[SubscriptionFeed(apiVersion="v1", kind="Pod", name="hook-1", namespace="ns-1")],
-            target_cluster_names=["bcs-k8s-10001", "bcs-k8s-10002"],
-        )
 
-    # Namespace Sub 必须走专用构造器，且禁止空 feeds
-    with pytest.raises(ValueError, match="build_namespace_subscription"):
-        build_subscription(
-            name="sub-ns-1",
-            namespace="default",
-            scope=SCOPE,
-            category=SubscriptionCategory.NAMESPACE,
-            feeds=[SubscriptionFeed(apiVersion="v1", kind="Namespace", name="ns-1")],
-        )
-
-    with pytest.raises(ValueError, match="must not be empty"):
-        build_subscription(
-            name="sub-empty",
-            namespace="ns-1",
-            scope=SCOPE,
-            category=SubscriptionCategory.BKAPP,
-            feeds=[],
-        )
+def test_subscription_target_clusters():
+    # 未指定目标集群时 clusterAffinity 为空 dict（匹配联邦内全部成员）
+    all_clusters_sub = build_subscription(
+        name=build_auxiliary_subscription_name(SCOPE.wl_app_name, AuxiliaryResourceType.IMAGE_CREDENTIALS),
+        namespace="ns-1",
+        scope=SCOPE,
+        category=SubscriptionCategory.AUXILIARY,
+        feeds=[SECRET_FEED],
+        resource_type=AuxiliaryResourceType.IMAGE_CREDENTIALS.value,
+    )
+    assert all_clusters_sub.to_deployable()["spec"]["subscribers"] == [{"clusterAffinity": {}}]
 
     # 空白目标集群禁止退化为全联邦，重复目标自动去重
     with pytest.raises(ValueError, match="empty values"):
-        build_subscription(
-            name="sub-blank-target",
-            namespace="ns-1",
-            scope=SCOPE,
-            category=SubscriptionCategory.BKAPP,
-            feeds=[feed],
-            target_cluster_names=[" "],
-        )
-    with pytest.raises(ValueError, match="empty values"):
         build_namespace_subscription(namespace="bkapp-demo-stag", target_cluster_names=[" "])
+
     dedup_sub = build_namespace_subscription(
         namespace="bkapp-demo-stag",
         target_cluster_names=["bcs-k8s-10001", " bcs-k8s-10001 "],
@@ -202,17 +203,6 @@ def test_subscription_model_and_invariants():
     assert dedup_sub.to_deployable()["spec"]["subscribers"][0]["clusterAffinity"]["matchExpressions"][0]["values"] == [
         "bcs-k8s-10001"
     ]
-
-    # 未指定目标集群时 clusterAffinity 为空 dict（匹配联邦内全部成员）
-    all_clusters_sub = build_subscription(
-        name=build_auxiliary_subscription_name(SCOPE.wl_app_name, AuxiliaryResourceType.IMAGE_CREDENTIALS),
-        namespace="ns-1",
-        scope=SCOPE,
-        category=SubscriptionCategory.AUXILIARY,
-        feeds=[SubscriptionFeed(apiVersion="v1", kind="Secret", name="img-cred", namespace="ns-1")],
-        resource_type=AuxiliaryResourceType.IMAGE_CREDENTIALS.value,
-    )
-    assert all_clusters_sub.to_deployable()["spec"]["subscribers"] == [{"clusterAffinity": {}}]
 
 
 def test_namespace_subscription_isolated_from_env_cleanup():

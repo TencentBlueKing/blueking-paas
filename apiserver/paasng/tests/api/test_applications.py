@@ -330,6 +330,49 @@ class TestApplicationCreateWithEngine:
             assert response.json()["application"]["type"] == type
 
     @pytest.mark.usefixtures("_init_tmpls")
+    @pytest.mark.parametrize("default_enabled", [False, True])
+    @mock.patch("paasng.platform.modules.manager.DefaultServicesBinder.bind")
+    def test_default_feature_flag_controls_permission(
+        self,
+        mock_bind_default_services,
+        default_enabled,
+        api_client,
+        bk_user,
+        mock_wl_services_in_creation,
+        mock_initialize_vcs_with_template,
+        settings,
+    ):
+        """用户没有特性记录时, 是否允许创建由部署级默认开关决定"""
+        assert not AccountFeatureFlagModel.objects.filter(
+            user=bk_user.pk, name=AccountFeatureFlag.ALLOW_CREATE_CLOUD_NATIVE_APP.value
+        ).exists()
+        random_suffix = generate_random_string(length=6)
+        code = f"uta-{random_suffix}"
+        with mock.patch.dict(
+            AccountFeatureFlag._defaults, {AccountFeatureFlag.ALLOW_CREATE_CLOUD_NATIVE_APP.value: default_enabled}
+        ):
+            response = api_client.post(
+                "/api/bkapps/applications/v2/",
+                data={
+                    "type": "cloud_native",
+                    "code": code,
+                    "name": code,
+                    "engine_params": {
+                        "source_origin": SourceOrigin.AUTHORIZED_VCS.value,
+                        "source_control_type": "dft_bk_svn",
+                        "source_init_template": settings.DUMMY_TEMPLATE_NAME,
+                    },
+                },
+            )
+        if default_enabled:
+            assert response.status_code == 201, response.json()
+            assert response.json()["application"]["type"] == "cloud_native"
+        else:
+            assert response.status_code == 400
+            assert response.json()["code"] == "VALIDATION_ERROR"
+            assert not Application.objects.filter(code=code).exists()
+
+    @pytest.mark.usefixtures("_init_tmpls")
     @pytest.mark.parametrize(
         ("type", "desired_type", "creation_succeeded"),
         [
@@ -729,6 +772,39 @@ class TestCreateCloudNativeApp:
         else:
             assert response.status_code == 400
             assert not Application.objects.filter(code=f"uta-{random_suffix}").exists()
+
+    @pytest.mark.parametrize("default_enabled", [False, True])
+    def test_default_feature_flag_controls_permission(self, api_client, bk_user, default_enabled):
+        """用户没有特性记录时, 是否允许创建由部署级默认开关决定"""
+        assert not AccountFeatureFlagModel.objects.filter(
+            user=bk_user.pk, name=AccountFeatureFlag.ALLOW_CREATE_CLOUD_NATIVE_APP.value
+        ).exists()
+        random_suffix = generate_random_string(length=6)
+        code = f"uta-{random_suffix}"
+        with mock.patch.dict(
+            AccountFeatureFlag._defaults, {AccountFeatureFlag.ALLOW_CREATE_CLOUD_NATIVE_APP.value: default_enabled}
+        ):
+            response = api_client.post(
+                "/api/bkapps/cloud-native/",
+                data={
+                    "code": code,
+                    "name": code,
+                    "bkapp_spec": {"build_config": {"build_method": "dockerfile", "dockerfile_path": "Dockerfile"}},
+                    "source_config": {
+                        "source_init_template": "docker",
+                        "source_origin": SourceOrigin.AUTHORIZED_VCS,
+                        "source_repo_url": "https://github.com/octocat/helloWorld.git",
+                        "source_repo_auth_info": {},
+                    },
+                },
+            )
+        if default_enabled:
+            assert response.status_code == 201, response.json()
+            assert Application.objects.filter(code=code).exists()
+        else:
+            assert response.status_code == 400
+            assert response.json()["detail"] == "你无法创建云原生应用"
+            assert not Application.objects.filter(code=code).exists()
 
     def test_create_with_image(self, api_client):
         """托管方式：仅镜像"""

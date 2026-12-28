@@ -34,11 +34,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import TYPE_CHECKING
 
 import attrs
-from django.utils import timezone
 
 from app_spark_api.agent.conversations.delivery.hint import DELIVERY_TIMEOUT
 from app_spark_api.agent.conversations.exceptions import ConversationClosedError
@@ -52,6 +51,7 @@ from app_spark_api.error_mappings import safe_error_message
 from app_spark_api.utils.concurrency import create_isolated_task
 
 if TYPE_CHECKING:
+    from datetime import datetime
     from uuid import UUID
 
     from app_spark_api.agent.runtime import AgentRun
@@ -103,9 +103,9 @@ class UserMessageDeliverer:
     """Deliver one pre-persisted :class:`ConversationUserMessage` to its Runtime in the background.
 
     Composes :class:`~app_spark_api.agent.conversations.lifecycle.start.RuntimeTurnSubmitter`
-    (shared with interactive ``start_run``) and :class:`DeliveryBudget`, adding the background-only
-    concerns: deadline enforcement, staleness checks, model outcome recording, and detaching from
-    the SSE stream once the Runtime accepts the turn.
+    (shared with interactive ``start_run``), adding the background-only concerns: computing the
+    ``submit_deadline`` from ``DELIVERY_TIMEOUT``, staleness checks, model outcome recording, and
+    detaching from the SSE stream once the Runtime accepts the turn.
 
     Example::
 
@@ -118,17 +118,11 @@ class UserMessageDeliverer:
     :param message_id: Primary key of the pending :class:`ConversationUserMessage`.
     :param model_id: Validated model ID to forward to the Runtime, or ``None`` for the default.
     :param credential: Extracted user login value object; never pass an ``HttpRequest``.
-    :param budget: Timing budget guarding Runtime provisioning and submission.
     """
 
     message_id: int
     model_id: str | None = None
     credential: UserCredential | None = None
-    budget: DeliveryBudget = attrs.field()
-
-    @budget.default
-    def _default_budget(self) -> DeliveryBudget:
-        return DeliveryBudget()
 
     async def run(self) -> None:
         """Prepare the conversation's Runtime, submit ``message_id`` once, and detach."""
@@ -189,17 +183,21 @@ class UserMessageDeliverer:
                 return None
         return message
 
-    async def _open_submitter(self, message: ConversationUserMessage) -> RuntimeTurnSubmitter | None:
-        """Bring up and resume the Runtime within the remaining provision budget."""
-        provision_remaining = self.budget.remaining_before_submit(message.created_at)
-        if provision_remaining <= 0:
-            logger.warning("Delivery for user message %s timed out before provisioning", message.id)
-            await message.mark_delivery_failed(DELIVERY_TIMED_OUT_MESSAGE)
-            return None
+    def _submit_deadline(self, message: ConversationUserMessage) -> datetime:
+        # 仅后台投递需要这条截止线（普通同步 start_run 不传 submit_deadline）：
+        # 后台投递与前端是解耦的，只读状态接口在消息落库满 DELIVERY_TIMEOUT 后会返回
+        # delivery_hint="unconfirmed" 并解锁交互；因此写侧必须以 message.created_at 为锚点并预留
+        # DELIVERY_SUBMIT_BUDGET，避免过慢的准备任务在前端解锁、用户可能重发之后才发出旧的 POST /runs。
+        return message.created_at + DELIVERY_TIMEOUT - DELIVERY_SUBMIT_BUDGET
 
+    async def _open_submitter(self, message: ConversationUserMessage) -> RuntimeTurnSubmitter | None:
+        """Bring up and resume the Runtime before the message's submit deadline."""
         try:
-            async with asyncio.timeout(provision_remaining):
-                return await RuntimeTurnSubmitter.open(message.conversation, credential=self.credential)
+            return await RuntimeTurnSubmitter.open(
+                message.conversation,
+                credential=self.credential,
+                submit_deadline=self._submit_deadline(message),
+            )
         except ConversationClosedError:
             await message.clear_pending_delivery()
         except TimeoutError:
@@ -223,15 +221,13 @@ class UserMessageDeliverer:
         message: ConversationUserMessage,
         submitter: RuntimeTurnSubmitter,
     ) -> AgentRun | None:
-        """Perform the final zero-await budget check and submit ``message`` once."""
-        # 最后一步检查剩余预算，检查与 POST /runs 调用之间不再等待数据库或其他 I/O。
-        if self.budget.remaining_before_submit(message.created_at) <= 0:
-            logger.warning("Delivery for user message %s missed submit budget before POST", message.id)
-            await message.mark_delivery_failed(DELIVERY_TIMED_OUT_MESSAGE)
-            return None
-
+        """Submit ``message`` once via ``submitter``, respecting its ``submit_deadline``."""
         try:
             return await submitter.submit_user_message(message, model_id=self.model_id)
+        except TimeoutError:
+            logger.warning("Delivery for user message %s missed submit deadline before POST", message.id)
+            await message.mark_delivery_failed(DELIVERY_TIMED_OUT_MESSAGE)
+            return None
         except Exception as exc:
             if is_uncertain_submit_error(exc):
                 # POST 可能已被 Runtime 接受但未收到响应头/响应体：不标记明确失败、不重发，留给普通恢复或等待期结束。
@@ -372,25 +368,3 @@ class MessageDeliveryScheduler:
 
 
 delivery_scheduler = MessageDeliveryScheduler()
-
-
-@attrs.frozen
-class DeliveryBudget:
-    """Time budget ensuring a slow background provision never starts ``POST /runs`` past the waiting window.
-
-    :param total: Overall waiting window after the user message was persisted.
-    :param submit_reserve: Time reserved for the ``POST /runs`` handshake once provisioning finishes.
-    """
-
-    total: timedelta = DELIVERY_TIMEOUT
-    submit_reserve: timedelta = DELIVERY_SUBMIT_BUDGET
-
-    def remaining_before_submit(self, created_at: datetime, *, now: datetime | None = None) -> float:
-        """Return seconds left before the deliverer must stop starting a new ``POST /runs``.
-
-        :param created_at: Timestamp when the pending ``ConversationUserMessage`` was persisted.
-        :param now: Optional reference timestamp; defaults to ``timezone.now()``.
-        :return: Remaining seconds (non-positive once the submit budget is exhausted).
-        """
-        current = timezone.now() if now is None else now
-        return (created_at + self.total - self.submit_reserve - current).total_seconds()

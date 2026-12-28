@@ -33,12 +33,12 @@ from django.utils import timezone
 
 from app_spark_api.agent.conversations.delivery import deliverer as delivery
 from app_spark_api.agent.conversations.delivery.deliverer import (
-    DeliveryBudget,
     MessageDeliveryScheduler,
     UserMessageDeliverer,
 )
 from app_spark_api.agent.conversations.delivery.hint import DELIVERY_TIMEOUT
 from app_spark_api.agent.conversations.exceptions import ConversationClosedError
+from app_spark_api.agent.conversations.lifecycle import start as lifecycle_start
 from app_spark_api.agent.conversations.lifecycle.start import RuntimeTurnSubmitter
 from app_spark_api.agent.conversations.models import Conversation, ConversationUserMessage
 from app_spark_api.agent.runtime.entities import RuntimeHealth
@@ -103,6 +103,7 @@ def make_fake_submitter(
     *,
     context_version: int = 0,
     on_start_run=None,
+    submit_deadline=None,
 ) -> RuntimeTurnSubmitter:
     class StubClient:
         handle = SimpleNamespace(base_url="http://127.0.0.1:9999")
@@ -116,6 +117,7 @@ def make_fake_submitter(
         conversation=conversation,
         client=StubClient(),  # type: ignore[arg-type]
         health=make_health(context_version=context_version),
+        submit_deadline=submit_deadline,
     )
 
 
@@ -166,7 +168,7 @@ class TestUserMessageDeliverer:
             username=conversation.owner,
             tenant_id=conversation.tenant_id,
         )
-        seen_open: list[tuple[str, UserCredential | None]] = []
+        seen_open: list[tuple[str, UserCredential | None, object]] = []
         seen_start_run: list[dict[str, object]] = []
         fake_run = FakeRun(run_id="run-1")
 
@@ -174,9 +176,11 @@ class TestUserMessageDeliverer:
             seen_start_run.append(kwargs)
             return fake_run
 
-        async def fake_open(cls, conv, *, credential=None):
-            seen_open.append((str(conv.id), credential))
-            return make_fake_submitter(conv, context_version=2, on_start_run=on_start_run)
+        async def fake_open(cls, conv, *, credential=None, submit_deadline=None):
+            seen_open.append((str(conv.id), credential, submit_deadline))
+            return make_fake_submitter(
+                conv, context_version=2, on_start_run=on_start_run, submit_deadline=submit_deadline
+            )
 
         monkeypatch.setattr(RuntimeTurnSubmitter, "open", classmethod(fake_open))
 
@@ -186,7 +190,8 @@ class TestUserMessageDeliverer:
         assert message.pending_delivery is False
         assert message.delivery_error == ""
         assert fake_run.closed is True
-        assert seen_open == [(str(conversation.id), credential)]
+        expected_deadline = message.created_at + DELIVERY_TIMEOUT - delivery.DELIVERY_SUBMIT_BUDGET
+        assert seen_open == [(str(conversation.id), credential, expected_deadline)]
         assert seen_start_run == [
             {
                 "content": PROMPT,
@@ -214,13 +219,13 @@ class TestUserMessageDeliverer:
         fake_run = FakeRun(run_id="run-e2b")
         seen_creds: list[UserCredential | None] = []
 
-        async def fake_open(cls, conv, *, credential=None):
+        async def fake_open(cls, conv, *, credential=None, submit_deadline=None):
             seen_creds.append(credential)
 
             async def on_start_run(**_kwargs):
                 return fake_run
 
-            return make_fake_submitter(conv, on_start_run=on_start_run)
+            return make_fake_submitter(conv, on_start_run=on_start_run, submit_deadline=submit_deadline)
 
         monkeypatch.setattr(RuntimeTurnSubmitter, "open", classmethod(fake_open))
 
@@ -272,13 +277,13 @@ class TestUserMessageDeliverer:
         single_thread_id = SyncToAsync.single_thread_executor.submit(threading.get_ident).result()
         observed: list[tuple[int, object, bool]] = []
 
-        async def fake_open(cls, conv, *, credential=None):
+        async def fake_open(cls, conv, *, credential=None, submit_deadline=None):
             def inspect_db_state() -> tuple[int, object, bool]:
                 conn = connections["default"]
                 return threading.get_ident(), conn, conn.connection is not None
 
             observed.append(await sync_to_async(inspect_db_state)())
-            return make_fake_submitter(conv)
+            return make_fake_submitter(conv, submit_deadline=submit_deadline)
 
         monkeypatch.setattr(RuntimeTurnSubmitter, "open", classmethod(fake_open))
         scheduler = MessageDeliveryScheduler()
@@ -354,7 +359,7 @@ class TestUserMessageDeliverer:
     ):
         message = await make_pending_message()
 
-        async def fail_open(cls, _conv, *, credential=None):
+        async def fail_open(cls, _conv, *, credential=None, submit_deadline=None):
             raise exc
 
         monkeypatch.setattr(RuntimeTurnSubmitter, "open", classmethod(fail_open))
@@ -368,20 +373,17 @@ class TestUserMessageDeliverer:
 
     async def test_provision_timeout_records_timeout_and_never_submits(self, make_pending_message, monkeypatch):
         message = await make_pending_message()
-        # Leave 0.05s of provision budget so asyncio.timeout fires promptly.
+        # Leave 0.05s before submit_deadline so RuntimeTurnSubmitter.open times out promptly.
         almost_expired = (
             timezone.now() - (DELIVERY_TIMEOUT - delivery.DELIVERY_SUBMIT_BUDGET) + timedelta(seconds=0.05)
         )
         await ConversationUserMessage.objects.filter(pk=message.id).aupdate(created_at=almost_expired)
 
-        async def unexpected_submit(**_kwargs):
-            raise AssertionError("submit_user_message must not be called after provision timeout")
-
-        async def slow_open(cls, conv, *, credential=None):
+        async def slow_open_resumed(_conv, _credential):
             await asyncio.sleep(5)
-            return make_fake_submitter(conv, on_start_run=unexpected_submit)
+            raise AssertionError("open_resumed_client should have timed out")
 
-        monkeypatch.setattr(RuntimeTurnSubmitter, "open", classmethod(slow_open))
+        monkeypatch.setattr(lifecycle_start, "open_resumed_client", slow_open_resumed)
 
         await UserMessageDeliverer(message_id=message.id).run()
 
@@ -389,19 +391,21 @@ class TestUserMessageDeliverer:
         assert message.pending_delivery is False
         assert message.delivery_error == delivery.DELIVERY_TIMED_OUT_MESSAGE
 
-    async def test_message_past_submit_budget_before_post_is_not_submitted(self, make_pending_message, monkeypatch):
-        """High 1: once provision finishes at/after DELIVERY_TIMEOUT - DELIVERY_SUBMIT_BUDGET, abort POST."""
+    async def test_message_past_submit_deadline_before_post_is_not_submitted(self, make_pending_message, monkeypatch):
+        """High 1: once submit_deadline has elapsed by the time POST would start, abort POST."""
         message = await make_pending_message()
 
         async def unexpected_submit(**_kwargs):
-            raise AssertionError("submit_user_message must not run once submit budget is exhausted")
+            raise AssertionError("submit_user_message must not run once submit_deadline has passed")
 
-        async def open_past_budget(cls, conv, *, credential=None):
-            overdue = timezone.now() - (DELIVERY_TIMEOUT - delivery.DELIVERY_SUBMIT_BUDGET) - timedelta(seconds=1)
-            await ConversationUserMessage.objects.filter(pk=message.id).aupdate(created_at=overdue)
-            return make_fake_submitter(conv, on_start_run=unexpected_submit)
+        async def open_returning_expired_deadline(cls, conv, *, credential=None, submit_deadline=None):
+            return make_fake_submitter(
+                conv,
+                on_start_run=unexpected_submit,
+                submit_deadline=timezone.now() - timedelta(seconds=1),
+            )
 
-        monkeypatch.setattr(RuntimeTurnSubmitter, "open", classmethod(open_past_budget))
+        monkeypatch.setattr(RuntimeTurnSubmitter, "open", classmethod(open_returning_expired_deadline))
 
         await UserMessageDeliverer(message_id=message.id).run()
 
@@ -412,7 +416,7 @@ class TestUserMessageDeliverer:
     async def test_submit_uses_its_own_timeout_once_provision_finishes_in_time(
         self, make_pending_message, monkeypatch
     ):
-        """Provision timeout must not cancel submit_user_message once POST starts within budget."""
+        """Provision timeout must not cancel submit_user_message once POST starts before submit_deadline."""
         message = await make_pending_message(run_id="run-slow-post")
         barely_in_budget = (
             timezone.now() - (DELIVERY_TIMEOUT - delivery.DELIVERY_SUBMIT_BUDGET) + timedelta(seconds=0.15)
@@ -424,12 +428,12 @@ class TestUserMessageDeliverer:
             await asyncio.sleep(0.25)
             return fake_run
 
-        async def fast_open(cls, conv, *, credential=None):
-            return make_fake_submitter(conv, on_start_run=slow_submit)
+        async def fast_open(cls, conv, *, credential=None, submit_deadline=None):
+            return make_fake_submitter(conv, on_start_run=slow_submit, submit_deadline=submit_deadline)
 
         monkeypatch.setattr(RuntimeTurnSubmitter, "open", classmethod(fast_open))
 
-        await UserMessageDeliverer(message_id=message.id, budget=DeliveryBudget()).run()
+        await UserMessageDeliverer(message_id=message.id).run()
 
         await message.arefresh_from_db()
         assert message.pending_delivery is False
@@ -452,8 +456,8 @@ class TestUserMessageDeliverer:
         async def fail_submit(**_kwargs):
             raise exc
 
-        async def fake_open(cls, conv, *, credential=None):
-            return make_fake_submitter(conv, on_start_run=fail_submit)
+        async def fake_open(cls, conv, *, credential=None, submit_deadline=None):
+            return make_fake_submitter(conv, on_start_run=fail_submit, submit_deadline=submit_deadline)
 
         monkeypatch.setattr(RuntimeTurnSubmitter, "open", classmethod(fake_open))
 
@@ -489,8 +493,8 @@ class TestUserMessageDeliverer:
         async def fail_submit(**_kwargs):
             raise exc
 
-        async def fake_open(cls, conv, *, credential=None):
-            return make_fake_submitter(conv, on_start_run=fail_submit)
+        async def fake_open(cls, conv, *, credential=None, submit_deadline=None):
+            return make_fake_submitter(conv, on_start_run=fail_submit, submit_deadline=submit_deadline)
 
         monkeypatch.setattr(RuntimeTurnSubmitter, "open", classmethod(fake_open))
 
@@ -507,8 +511,8 @@ class TestUserMessageDeliverer:
         async def fake_submit(**_kwargs):
             return fake_run
 
-        async def fake_open(cls, conv, *, credential=None):
-            return make_fake_submitter(conv, on_start_run=fake_submit)
+        async def fake_open(cls, conv, *, credential=None, submit_deadline=None):
+            return make_fake_submitter(conv, on_start_run=fake_submit, submit_deadline=submit_deadline)
 
         monkeypatch.setattr(RuntimeTurnSubmitter, "open", classmethod(fake_open))
 
@@ -527,9 +531,9 @@ class TestUserMessageDeliverer:
         async def unexpected_submit(**_kwargs):
             raise AssertionError("must not submit after conversation closed")
 
-        async def close_mid_provision(cls, conv, *, credential=None):
+        async def close_mid_provision(cls, conv, *, credential=None, submit_deadline=None):
             await Conversation.objects.filter(pk=conversation.pk).aupdate(closed_at=timezone.now())
-            return make_fake_submitter(conv, on_start_run=unexpected_submit)
+            return make_fake_submitter(conv, on_start_run=unexpected_submit, submit_deadline=submit_deadline)
 
         monkeypatch.setattr(RuntimeTurnSubmitter, "open", classmethod(close_mid_provision))
 
@@ -547,9 +551,9 @@ class TestUserMessageDeliverer:
         async def unexpected_submit(**_kwargs):
             raise AssertionError("must not submit after project deleted")
 
-        async def delete_mid_provision(cls, conv, *, credential=None):
+        async def delete_mid_provision(cls, conv, *, credential=None, submit_deadline=None):
             await Project.objects.filter(pk=project.pk).aupdate(is_deleted=True)
-            return make_fake_submitter(conv, on_start_run=unexpected_submit)
+            return make_fake_submitter(conv, on_start_run=unexpected_submit, submit_deadline=submit_deadline)
 
         monkeypatch.setattr(RuntimeTurnSubmitter, "open", classmethod(delete_mid_provision))
 
@@ -564,7 +568,7 @@ class TestUserMessageDeliverer:
     ):
         message = await make_pending_message()
 
-        async def raise_closed(cls, _conv, *, credential=None):
+        async def raise_closed(cls, _conv, *, credential=None, submit_deadline=None):
             raise ConversationClosedError("closed")
 
         monkeypatch.setattr(RuntimeTurnSubmitter, "open", classmethod(raise_closed))
@@ -581,7 +585,7 @@ class TestUserMessageDeliverer:
         async def unexpected_submit(**_kwargs):
             raise AssertionError("must not submit superseded message")
 
-        async def supersede_mid_provision(cls, conv, *, credential=None):
+        async def supersede_mid_provision(cls, conv, *, credential=None, submit_deadline=None):
             await ConversationUserMessage.objects.acreate(
                 conversation=conversation,
                 content="manual follow-up",
@@ -591,7 +595,7 @@ class TestUserMessageDeliverer:
                 owner=conversation.owner,
                 tenant_id=conversation.tenant_id,
             )
-            return make_fake_submitter(conv, on_start_run=unexpected_submit)
+            return make_fake_submitter(conv, on_start_run=unexpected_submit, submit_deadline=submit_deadline)
 
         monkeypatch.setattr(RuntimeTurnSubmitter, "open", classmethod(supersede_mid_provision))
 

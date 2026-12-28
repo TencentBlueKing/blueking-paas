@@ -24,12 +24,14 @@ turns and background user-message delivery share :class:`RuntimeTurnSubmitter` a
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import attrs
 from asgiref.sync import sync_to_async
+from django.utils import timezone
 
 from app_spark_api.agent.conversations.attachments import (
     acheck_run_attachments,
@@ -56,6 +58,7 @@ from app_spark_api.agent.runtime.exceptions import AgentBusyError, AgentRunSubmi
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from datetime import datetime
     from uuid import UUID
 
     from app_spark_api.agent.conversations.models import Conversation, ConversationAttachment
@@ -102,11 +105,15 @@ class RuntimeTurnSubmitter:
     :param conversation: Conversation bound to the Runtime.
     :param client: Connected client pointing at the Runtime.
     :param health: Health snapshot returned immediately after opening/resuming the Runtime.
+    :param submit_deadline: Optional cutoff after which provisioning must stop and no new
+        ``POST /runs`` may be initiated. Once ``POST /runs`` starts before the deadline, it is
+        governed by the client's own handshake timeout rather than cancelled mid-flight.
     """
 
     conversation: Conversation
     client: AgentRuntimeClient
     health: RuntimeHealth
+    submit_deadline: datetime | None = None
 
     @classmethod
     async def open(
@@ -114,15 +121,27 @@ class RuntimeTurnSubmitter:
         conversation: Conversation,
         *,
         credential: UserCredential | None = None,
+        submit_deadline: datetime | None = None,
     ) -> RuntimeTurnSubmitter:
         """Bring the conversation's Runtime up, verify it stayed live, and resume if cold.
 
         :param conversation: Conversation whose Runtime should be opened and resumed.
         :param credential: Caller's BlueKing login.
+        :param submit_deadline: Optional cutoff bounding Runtime provisioning and later submission.
         :return: A submitter ready to send runs against the resumed Runtime.
+        :raises TimeoutError: If ``submit_deadline`` expires before the Runtime is ready.
         """
-        client, health = await open_resumed_client(conversation, credential)
-        return cls(conversation=conversation, client=client, health=health)
+        if submit_deadline is None:
+            client, health = await open_resumed_client(conversation, credential)
+        else:
+            remaining = (submit_deadline - timezone.now()).total_seconds()
+            if remaining <= 0:
+                raise TimeoutError(
+                    f"Submit deadline expired before opening Runtime for conversation {conversation.id}"
+                )
+            async with asyncio.timeout(remaining):
+                client, health = await open_resumed_client(conversation, credential)
+        return cls(conversation=conversation, client=client, health=health, submit_deadline=submit_deadline)
 
     async def submit_user_message(
         self,
@@ -186,6 +205,12 @@ class RuntimeTurnSubmitter:
         )
 
     async def _submit(self, *, label: str, **kwargs: Any) -> AgentRun:
+        # 最后一步检查截止时间，检查与 POST /runs 调用之间不再等待数据库或其他 I/O；
+        # 过闸门后不再用外层 timeout 包住 start_run，避免强行取消导致接受状态不确定。
+        if self.submit_deadline is not None and timezone.now() >= self.submit_deadline:
+            raise TimeoutError(
+                f"Submit deadline expired before starting {label} for conversation {self.conversation.id}"
+            )
         try:
             run = await self.client.start_run(context_version=self.health.context_version, **kwargs)
         except AgentWorkspaceSavePendingError as exc:

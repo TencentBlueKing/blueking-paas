@@ -22,10 +22,13 @@ The Runtime is a stand-in here; the end-to-end versions, with a real agent, are 
 
 from __future__ import annotations
 
+import asyncio
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 import httpx2
 import pytest
+from django.utils import timezone
 
 from app_spark_api.agent.conversations import services
 from app_spark_api.agent.conversations.exceptions import ModelImageInputUnsupportedError
@@ -341,3 +344,82 @@ async def test_start_run_rejects_concurrent_turn_while_background_delivery_is_pe
 
     with pytest.raises(AgentBusyError):
         await start.start_run(conversation, content="second message")
+
+
+async def test_submitter_open_rejects_already_expired_deadline_without_opening_runtime(conversation, monkeypatch):
+    async def unexpected_open(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("open_resumed_client must not be called when submit_deadline has passed")
+
+    monkeypatch.setattr(start, "open_resumed_client", unexpected_open)
+
+    with pytest.raises(TimeoutError):
+        await start.RuntimeTurnSubmitter.open(
+            conversation,
+            submit_deadline=timezone.now() - timedelta(seconds=1),
+        )
+
+
+async def test_submitter_open_times_out_when_provision_exceeds_deadline(conversation, monkeypatch):
+    async def slow_open(*_args: Any, **_kwargs: Any) -> Any:
+        await asyncio.sleep(5)
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(start, "open_resumed_client", slow_open)
+
+    with pytest.raises(TimeoutError):
+        await start.RuntimeTurnSubmitter.open(
+            conversation,
+            submit_deadline=timezone.now() + timedelta(seconds=0.05),
+        )
+
+
+async def test_submitter_rejects_submit_once_deadline_passes(conversation):
+    class UnexpectedClient(FakeClient):
+        async def start_run(self, **_kwargs: Any) -> FakeRun:
+            raise AssertionError("start_run must not be called past submit_deadline")
+
+    client = UnexpectedClient(HANDLE)
+    submitter = start.RuntimeTurnSubmitter(
+        conversation=conversation,
+        client=client,  # type: ignore[arg-type]
+        health=await client.health(),
+        submit_deadline=timezone.now() - timedelta(seconds=1),
+    )
+    message = await ConversationUserMessage.objects.acreate(
+        conversation=conversation,
+        content="hi",
+        run_id="run-expired",
+        owner=conversation.owner,
+        tenant_id=conversation.tenant_id,
+    )
+
+    with pytest.raises(TimeoutError):
+        await submitter.submit_user_message(message)
+
+
+async def test_submitter_does_not_cancel_in_flight_submit_after_deadline(conversation):
+    class SlowClient(FakeClient):
+        async def start_run(self, *, run_id: str, **_kwargs: Any) -> FakeRun:
+            await asyncio.sleep(0.25)
+            run = FakeRun([])
+            run.run_id = run_id
+            return run
+
+    client = SlowClient(HANDLE)
+    submitter = start.RuntimeTurnSubmitter(
+        conversation=conversation,
+        client=client,  # type: ignore[arg-type]
+        health=await client.health(),
+        submit_deadline=timezone.now() + timedelta(seconds=0.1),
+    )
+    message = await ConversationUserMessage.objects.acreate(
+        conversation=conversation,
+        content="hi",
+        run_id="run-in-flight",
+        owner=conversation.owner,
+        tenant_id=conversation.tenant_id,
+    )
+
+    run = await submitter.submit_user_message(message)
+
+    assert run.run_id == "run-in-flight"

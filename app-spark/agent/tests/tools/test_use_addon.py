@@ -103,6 +103,7 @@ async def test_use_addon_only_updates_metadata_and_hooks_and_can_repair_after_co
     tool = build_use_addon_tool(workspace)
     result = await tool(AddonKind.MYSQL)
     assert result.status == "ok"
+    assert "MySQL" in result.detail
     assert "private-value" not in result.detail
     assert WorkspacePyproject(tmp_path).addons == {"mysql"}
     assert workspace.get_command_env() == {"MYSQL_PASSWORD": "private-value"}

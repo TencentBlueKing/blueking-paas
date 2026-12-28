@@ -45,6 +45,7 @@ def build_use_addon_tool(
 
         Subsequent shell commands receive cached credentials. The application picks up the change on launch or release.
         """
+        name = AddonKind.get_choice_label(kind)
         # Runtime 重建后凭据会丢失，只查询已有实例，避免接入时隐式申请。
         if not workspace.has_addon_env(kind):
             if control_plane is None:
@@ -55,20 +56,20 @@ def build_use_addon_tool(
                 credentials = await control_plane.get_addon_env(kind)
             except ControlPlaneError as exc:
                 detail = exc.detail or "the service is temporarily unavailable"
-                return UseAddonResult(status="failed", detail=f"Could not retrieve {kind} credentials: {detail}")
+                return UseAddonResult(status="failed", detail=f"Could not retrieve {name} credentials: {detail}")
             if credentials is None:
                 return UseAddonResult(status="failed", detail=f'Call provision_addon(kind="{kind}") first.')
             workspace.set_addon_env(kind, credentials)
             if not workspace.has_addon_env(kind):
-                return UseAddonResult(status="failed", detail=f"No connection settings were returned for {kind}.")
+                return UseAddonResult(status="failed", detail=f"No connection settings were returned for {name}.")
 
         try:
             result = AppArchitecture(workspace.path).use_addon(kind)
         except (OSError, ValueError) as exc:
-            return UseAddonResult(status="failed", detail=f"Could not configure {kind}: {exc}")
+            return UseAddonResult(status="failed", detail=f"Could not configure {name}: {exc}")
         if result.status is FileSyncStatus.FAILED:
             return UseAddonResult(status="failed", detail=result.detail)
 
-        return UseAddonResult(status="ok", detail=f"Application configured to use {kind} on next launch or release.")
+        return UseAddonResult(status="ok", detail=f"Application configured to use {name} on next launch or release.")
 
     return use_addon

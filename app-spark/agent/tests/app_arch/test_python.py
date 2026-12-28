@@ -230,6 +230,7 @@ def test_django_template_defaults_to_no_database(monkeypatch: pytest.MonkeyPatch
     _clear_template_auth_env(monkeypatch)
     loaded = load_template_settings()
     assert loaded.DATABASES == {}
+    assert not loaded.MYSQL_IN_USE
     assert loaded.SESSION_ENGINE == "django.contrib.sessions.backends.signed_cookies"
 
 
@@ -251,6 +252,7 @@ def test_django_template_only_uses_mysql_after_opt_in(
     before = load_template_settings(tmp_path)
     assert before.DATABASES == {}
     assert not before.MYSQL_ENABLED
+    assert before.MYSQL_IN_USE
     assert before.AUTH_USER_MODEL == "bkpaas_auth.User"
 
     assert AppArchitecture(tmp_path).use_addon(AddonKind.MYSQL).status is FileSyncStatus.SYNCED

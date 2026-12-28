@@ -23,9 +23,7 @@ from collections.abc import Mapping
 from app_spark_agent.app_arch.addons import AddonKind
 from app_spark_agent.app_arch.pyproject import WorkspacePyproject
 from app_spark_agent.app_arch.stacks import AppStack, get_stack_spec
-from app_spark_agent.app_supervisor.project_env import ADDON_CONNECTION_KEYS
-
-ADDON_DISPLAY_NAMES: dict[AddonKind, str] = {AddonKind.MYSQL: "MySQL"}
+from app_spark_agent.app_supervisor.project_env import ADDON_ENV_KEYS
 
 
 def get_preview_addons(project: WorkspacePyproject) -> frozenset[AddonKind]:
@@ -33,12 +31,12 @@ def get_preview_addons(project: WorkspacePyproject) -> frozenset[AddonKind]:
     if project.stack is not AppStack.DJANGO:
         return frozenset()
     declared = project.addons
-    return frozenset(kind for kind in ADDON_CONNECTION_KEYS if kind in declared)
+    return frozenset(kind for kind in ADDON_ENV_KEYS if kind in declared)
 
 
 def filter_addon_env(kind: AddonKind, env: Mapping[str, str]) -> dict[str, str]:
     """Keep only the connection fields allowed for this add-on."""
-    allowed = ADDON_CONNECTION_KEYS[kind]
+    allowed = ADDON_ENV_KEYS[kind]
     return {key: value for key, value in env.items() if key in allowed}
 
 

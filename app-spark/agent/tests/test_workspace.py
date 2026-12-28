@@ -22,7 +22,7 @@ from typing import cast
 import pytest
 
 from app_spark_agent.app_arch.addons import AddonKind
-from app_spark_agent.app_supervisor.project_env import ADDON_CONNECTION_KEYS
+from app_spark_agent.app_supervisor.project_env import ADDON_ENV_KEYS
 from app_spark_agent.workspace import DynamicEnvWorkspace
 
 
@@ -30,7 +30,7 @@ def test_addon_env_replaces_one_service_and_tracks_version_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     redis = cast(AddonKind, "redis")
-    monkeypatch.setitem(ADDON_CONNECTION_KEYS, redis, frozenset({"REDIS_HOST"}))
+    monkeypatch.setitem(ADDON_ENV_KEYS, redis, frozenset({"REDIS_HOST"}))
     project = tmp_path / "pyproject.toml"
     workspace = DynamicEnvWorkspace(tmp_path)
     workspace.set_addon_env(redis, {"REDIS_HOST": "redis"})

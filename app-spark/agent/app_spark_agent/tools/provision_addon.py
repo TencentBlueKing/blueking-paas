@@ -24,7 +24,6 @@ from pydantic import BaseModel
 from app_spark_agent.app_arch.addons import AddonKind
 from app_spark_agent.app_arch.pyproject import WorkspacePyproject
 from app_spark_agent.app_arch.stacks import AppStack
-from app_spark_agent.app_supervisor.preview_addons import ADDON_DISPLAY_NAMES
 from app_spark_agent.control_plane import ControlPlaneClient, ControlPlaneError
 from app_spark_agent.workspace import DynamicEnvWorkspace
 
@@ -58,17 +57,17 @@ def build_provision_addon_tool(
                 status="failed", detail="The control plane is not configured in this environment."
             )
 
+        name = AddonKind.get_choice_label(kind)
         try:
             env = await control_plane.ensure_addon(kind)
         except ControlPlaneError as exc:
             detail = exc.detail or "the service is temporarily unavailable"
-            return ProvisionAddonResult(status="failed", detail=f"Could not provision {kind}: {detail}")
+            return ProvisionAddonResult(status="failed", detail=f"Could not provision {name}: {detail}")
 
         workspace.set_addon_env(kind, env)
         if not workspace.has_addon_env(kind):
-            return ProvisionAddonResult(status="failed", detail=f"No connection settings were returned for {kind}.")
+            return ProvisionAddonResult(status="failed", detail=f"No connection settings were returned for {name}.")
 
-        name = ADDON_DISPLAY_NAMES.get(kind, kind)
         return ProvisionAddonResult(status="ok", detail=f"{name} has been provisioned for the preview environment.")
 
     return provision_addon

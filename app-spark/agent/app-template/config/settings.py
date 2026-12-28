@@ -137,12 +137,13 @@ def _uses_addon(kind: str) -> bool:
     return isinstance(addons, list) and any(isinstance(item, str) and item.strip().lower() == kind for item in addons)
 
 
+# 预览和正式环境可能使用不同的变量前缀。
+_MYSQL_ENV_PREFIXES = ("MYSQL", "GCS_MYSQL")
 _MYSQL_FIELD_SUFFIXES = ("HOST", "PORT", "NAME", "USER", "PASSWORD")
 
 
 def _mysql_databases_from_env() -> dict:
-    # paas 侧可能提供不同的环境变量。 保持正式环境与预览环境一致的变量使用逻辑
-    for prefix in ("MYSQL", "GCS_MYSQL"):
+    for prefix in _MYSQL_ENV_PREFIXES:
         values = {suffix: env.str(f"{prefix}_{suffix}", default="") for suffix in _MYSQL_FIELD_SUFFIXES}
         present = [suffix for suffix, value in values.items() if value]
         if not present:
@@ -180,6 +181,8 @@ MYSQL_DECLARED = _uses_addon("mysql")
 DATABASES = _mysql_databases_from_env() if MYSQL_DECLARED else {}
 # Django 初始化连接时会给空 DATABASES 补上 dummy 后端，必须在此之前记录是否配置了 MySQL。
 MYSQL_ENABLED = bool(DATABASES)
+# Runtime 重建后凭据可能尚未恢复，当前版本的 MySQL 声明仍然有效。
+MYSQL_IN_USE = MYSQL_DECLARED or any(env.str(f"{prefix}_HOST", default="") for prefix in _MYSQL_ENV_PREFIXES)
 
 if MYSQL_ENABLED:
     AUTHENTICATION_BACKENDS = ["bkpaas_auth.backends.DjangoAuthUserCompatibleBackend"]

@@ -21,10 +21,10 @@ uses for preview, deployment hooks and publication. Provisioning alone leaves it
 Only the kind name is stored in the marker, never credentials.
 """
 
-from enum import StrEnum
+from blue_krill.data_types.enum import EnumField, StrStructuredEnum
 
 
-class AddonKind(StrEnum):
+class AddonKind(StrStructuredEnum):
     """Add-on names used in API paths and project declarations."""
 
-    MYSQL = "mysql"
+    MYSQL = EnumField("mysql", label="MySQL")

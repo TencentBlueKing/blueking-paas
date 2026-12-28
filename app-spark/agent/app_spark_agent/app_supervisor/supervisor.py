@@ -31,7 +31,6 @@ from app_spark_agent.app_arch.files import FileSyncStatus
 from app_spark_agent.app_arch.pyproject import WorkspacePyproject
 from app_spark_agent.app_supervisor.app_spec import build_app_spec
 from app_spark_agent.app_supervisor.preview_addons import (
-    ADDON_DISPLAY_NAMES,
     filter_addon_env,
     get_addon_pre_start_args,
     get_preview_addons,
@@ -363,7 +362,7 @@ class AppSupervisor:
 
     async def _refresh_addon_credentials(self, kind: AddonKind) -> dict[str, str]:
         """Refresh one add-on's preview credentials or fail the launch."""
-        name = ADDON_DISPLAY_NAMES.get(kind, kind)
+        name = AddonKind.get_choice_label(kind)
         if self._control_plane is None:
             raise AppLaunchFailed(
                 f"{name} is enabled for this project, but the control plane is not configured, "

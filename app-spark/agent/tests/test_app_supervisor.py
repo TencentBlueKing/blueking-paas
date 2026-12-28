@@ -52,7 +52,7 @@ from app_spark_agent.app_supervisor import (
 )
 from app_spark_agent.app_supervisor import process as process_mod
 from app_spark_agent.app_supervisor import supervisor as supervisor_mod
-from app_spark_agent.app_supervisor.project_env import ADDON_CONNECTION_KEYS
+from app_spark_agent.app_supervisor.project_env import ADDON_ENV_KEYS
 from app_spark_agent.control_plane import ControlPlaneClient
 from app_spark_agent.server.lifecycle import AppProcessRegistry
 from app_spark_agent.server.runtime import ConversationRuntime
@@ -378,7 +378,7 @@ async def test_launch_refreshes_each_supported_addon_but_only_mysql_triggers_mig
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Simulate another registered service without adding it to the tool schema.
-    monkeypatch.setitem(ADDON_CONNECTION_KEYS, cast(AddonKind, "redis"), frozenset({"REDIS_HOST"}))
+    monkeypatch.setitem(ADDON_ENV_KEYS, cast(AddonKind, "redis"), frozenset({"REDIS_HOST"}))
     requests: list[str] = []
     credentials = {"mysql": {"MYSQL_HOST": "db"}, "redis": {"REDIS_HOST": "cache"}}
 

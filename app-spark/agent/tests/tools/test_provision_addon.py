@@ -72,6 +72,7 @@ async def test_provision_addon_caches_credentials_without_exposing_them(tmp_path
 
     for response in (result, refreshed):
         assert response.status == "ok"
+        assert "MySQL" in response.detail
         assert "s3cret-password" not in response.detail
         assert "MYSQL_PASSWORD" not in response.detail
         assert "cached" not in response.detail

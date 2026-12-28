@@ -61,14 +61,14 @@ PRE_START_TIMEOUT_SECONDS = 60.0
 _AGENT_ENVIRONMENT_KEYS = frozenset({"VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT"})
 
 # 预览库配置只由控制面注入。即使只继承了宿主机的一个 MYSQL_HOST，也会让无库模板启动失败。
-ADDON_CONNECTION_KEYS: dict[AddonKind, frozenset[str]] = {
+ADDON_ENV_KEYS: dict[AddonKind, frozenset[str]] = {
     AddonKind.MYSQL: frozenset(
         f"{prefix}_{field}"
         for prefix in ("MYSQL", "GCS_MYSQL")
         for field in ("HOST", "PORT", "NAME", "USER", "PASSWORD")
     ),
 }
-_ALL_CONNECTION_KEYS = frozenset(key for keys in ADDON_CONNECTION_KEYS.values() for key in keys)
+_ALL_ADDON_ENV_KEYS = frozenset(key for keys in ADDON_ENV_KEYS.values() for key in keys)
 
 
 def project_venv(workspace: Path) -> Path:
@@ -95,7 +95,7 @@ def strip_agent_environ(source: Mapping[str, str]) -> dict[str, str]:
         for key, value in source.items()
         if not key.startswith(settings.ENV_PREFIX)
         and key not in _AGENT_ENVIRONMENT_KEYS
-        and key not in _ALL_CONNECTION_KEYS
+        and key not in _ALL_ADDON_ENV_KEYS
     }
     if "PATH" in env:
         env["PATH"] = os.pathsep.join(

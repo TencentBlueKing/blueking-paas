@@ -93,6 +93,7 @@
   </div>
 </template>
 <script>
+import { isEqual } from 'lodash';
 import appBaseMixin from '@/mixins/app-base-mixin';
 import cloudAppTopBar from '@/components/cloud-app-top-bar.vue';
 import CustomPopconfirm from '@/components/custom-popconfirm';
@@ -140,8 +141,21 @@ export default {
     },
   },
   watch: {
-    $route() {
-      this.routeIndex += 1;
+    $route(to, from) {
+      const panel = this.panels.find(item => item.routeName === to.name);
+      if (panel) {
+        this.active = panel.name;
+      }
+      const query = { ...from.query };
+      delete query.module;
+      // 仅清除模块参数时复用列表，避免重复初始化。
+      const isModuleQueryRemoved = from.query.module !== undefined
+        && to.path === from.path
+        && to.hash === from.hash
+        && isEqual(to.query, query);
+      if (!isModuleQueryRemoved) {
+        this.routeIndex += 1;
+      }
     },
     appCode: {
       handler() {

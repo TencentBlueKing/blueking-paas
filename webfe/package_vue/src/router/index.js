@@ -856,7 +856,7 @@ const router = new Router({
           component: cloudAppDeployManage,
           name: 'cloudAppDeployManage',
           redirect: to => ({
-            name: 'cloudAppDeployManageStag',
+            name: to.query.env === 'prod' ? 'cloudAppDeployManageProd' : 'cloudAppDeployManageStag',
             params: to.params,
             query: to.query,
           }),

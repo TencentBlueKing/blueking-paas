@@ -196,7 +196,7 @@ export default {
         { label: this.$t('更早'), maxDays: Infinity, sessions: [] },
       ];
       this.historySessions
-        .filter(({ sessionName }) => sessionName.toLowerCase().includes(keyword))
+        .filter(({ sessionName }) => (sessionName || '').toLowerCase().includes(keyword))
         .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))
         .forEach((session) => {
           const daysAgo = today.diff(dayjs(session.createdAt || '').startOf('day'), 'day');
@@ -212,6 +212,10 @@ export default {
         this.loadHistory(true);
       }
     },
+  },
+  beforeDestroy() {
+    // 父组件关闭侧栏或切换部署记录时，也中止等待中的诊断和历史加载。
+    this.visible = false;
   },
   methods: {
     async open() {
@@ -267,11 +271,12 @@ export default {
       this.$emit('close');
     },
     async loadHistory(loadMore = false) {
-      if (this.isLoadingHistory) return;
+      if (!this.visible || this.isLoadingHistory) return;
       this.isLoadingHistory = true;
       try {
         const chat = this.$refs.chat;
         await chat.whenReady();
+        if (!this.visible) return;
         const { session } = chat.getChatHelper();
         let append = loadMore;
         do {
@@ -280,6 +285,7 @@ export default {
           } else {
             await session.getSessions();
           }
+          if (!this.visible) return;
           this.historySessions = session.list.value.map(({ sessionCode, sessionName, createdAt }) => ({
             sessionCode,
             sessionName,

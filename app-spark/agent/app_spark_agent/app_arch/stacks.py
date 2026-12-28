@@ -115,6 +115,11 @@ DJANGO_INSTRUCTIONS = """
 - The preview database account only has privileges on its
   assigned database and cannot create additional databases.
 - Once MySQL is enabled, it's the only supported database engine. Do not use SQLite.
+- The Django template configures DATABASES automatically from
+  platform-provided environment variables.
+- Preview and deployment apply existing migrations automatically.
+  They do not generate migration files. Include Django migrations
+  with any database schema changes.
 
 ### Frontend
 

@@ -4357,10 +4357,6 @@ msgstr "You cannot create a S-mart APP"
 msgid "你无法创建 S-Mart 应用"
 msgstr "You cannot create a S-mart APP"
 
-#: paasng/platform/applications/views/creation.py
-msgid "你无法创建云原生应用"
-msgstr "You cannot create a cloud-native APP"
-
 #: paasng/platform/smart_app/views.py:160
 msgid "源码文件加载不完整，请重试或联系管理员"
 msgstr ""

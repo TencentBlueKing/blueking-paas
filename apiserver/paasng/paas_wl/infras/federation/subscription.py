@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from paas_wl.infras.federation.constants import (
     CLUSTERNET_CLUSTER_NAME_LABEL_KEY,
+    SUBSCRIPTION_CATEGORY_ALLOWED_KINDS,
     ClusternetApiVersion,
     FederationSchedulingStrategy,
     SubscriptionCategory,
@@ -130,6 +131,14 @@ def build_subscription(
         raise ValueError("Subscription feeds must not be empty")
     if category != SubscriptionCategory.BKAPP and strategy != FederationSchedulingStrategy.REPLICATION:
         raise ValueError(f"Only BkApp Subscription may use {strategy.value}; {category.value} must use Replication")
+
+    allowed_kinds = SUBSCRIPTION_CATEGORY_ALLOWED_KINDS[category]
+    invalid_kinds = [f.kind for f in feeds if f.kind not in allowed_kinds]
+    if invalid_kinds:
+        raise ValueError(
+            f"Subscription category {category.value!r} does not allow feed kinds {invalid_kinds}; "
+            f"allowed: {sorted(allowed_kinds)}"
+        )
 
     targets = _normalize_target_cluster_names(target_cluster_names)
     if category == SubscriptionCategory.EPHEMERAL_POD and len(targets) != 1:

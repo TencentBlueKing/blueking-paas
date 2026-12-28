@@ -84,6 +84,16 @@ class SubscriptionCategory(StrStructuredEnum):
     NAMESPACE = "namespace"
 
 
+SUBSCRIPTION_CATEGORY_ALLOWED_KINDS: dict[SubscriptionCategory, frozenset[str]] = {
+    SubscriptionCategory.BKAPP: frozenset({"BkApp"}),
+    SubscriptionCategory.AUXILIARY: frozenset(
+        {"Secret", "ConfigMap", "DomainGroupMapping", "BkLogConfig", "ServiceMonitor"}
+    ),
+    SubscriptionCategory.EPHEMERAL_POD: frozenset({"Pod"}),
+    SubscriptionCategory.NAMESPACE: frozenset({"Namespace"}),
+}
+
+
 class AuxiliaryResourceType(StrStructuredEnum):
     """应用环境的附属资源类型（每类按需独占 Subscription，增删互不干扰）"""
 

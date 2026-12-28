@@ -124,14 +124,33 @@ def test_subscription_model_and_invariants():
         SubscriptionSpec(subscribers=[], feeds=[])
 
     # 非 BkApp Sub 禁止 Dividing
+    secret_feed = SubscriptionFeed(apiVersion="v1", kind="Secret", name="img-cred", namespace="ns-1")
     with pytest.raises(ValueError, match="must use Replication"):
         build_subscription(
             name="sub-aux",
             namespace="ns-1",
             scope=SCOPE,
             category=SubscriptionCategory.AUXILIARY,
-            feeds=[feed],
+            feeds=[secret_feed],
             scheduling_strategy=FederationSchedulingStrategy.DIVIDING,
+        )
+
+    # category 与 feed.kind 不匹配时拒绝构造
+    with pytest.raises(ValueError, match="does not allow feed kinds"):
+        build_subscription(
+            name="sub-wrong-kind",
+            namespace="ns-1",
+            scope=SCOPE,
+            category=SubscriptionCategory.BKAPP,
+            feeds=[secret_feed],
+        )
+    with pytest.raises(ValueError, match="does not allow feed kinds"):
+        build_subscription(
+            name="sub-aux-bkapp",
+            namespace="ns-1",
+            scope=SCOPE,
+            category=SubscriptionCategory.AUXILIARY,
+            feeds=[feed],
         )
 
     # 一次性 Pod Sub 强制单目标集群

@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-09-20 10:16+0800\n"
+"POT-Creation-Date: 2026-12-28 13:08+0800\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -3248,7 +3248,13 @@ msgstr "Modifying APP ID is not supported"
 msgid "删除应用前, 请先从到「应用市场」下架该应用"
 msgstr "Before deleting an APP, please archive it from the App Market."
 
-#: paasng/platform/applications/views/creation.py:393
+#: paasng/platform/applications/views/creation.py:98
+#: paasng/platform/applications/views/creation.py:123
+#: paasng/platform/smart_app/views.py:97 paasng/platform/smart_app/views.py:148
+msgid "你无法创建云原生应用"
+msgstr "You cannot create a cloud-native APP"
+
+#: paasng/platform/applications/views/creation.py:418
 msgid "集群未配置默认的根域名, 请检查集群配置是否合理."
 msgstr ""
 "The cluster is not configured with a default root domain. Please check if "

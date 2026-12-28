@@ -25,9 +25,9 @@
     >
       <template
         slot="title"
-        v-if="isSmartApp && smartConfig.replicasPolicy"
+        v-if="isReplicasPolicySupported && replicasPolicyConfig.policy"
       >
-        <!-- s-mart 应用，副本数策略规则 -->
+        <!-- 副本数策略规则 -->
         <div class="top-bar-title flex-row align-items-center">
           <div>{{ $t('部署管理') }}</div>
           <div class="title-info flex-row align-items-center ml-12 pl-12">
@@ -56,7 +56,7 @@
                       class="flex-row flex-column"
                     >
                       <div
-                        v-for="(item, index) in smartConfig.options"
+                        v-for="(item, index) in replicasPolicyConfig.options"
                         :key="item.value"
                         :class="{ 'mt-8': index > 0 }"
                       >
@@ -112,18 +112,18 @@ export default {
         { name: 'stag', label: this.$t('预发布环境'), routeName: 'cloudAppDeployManageStag' },
         { name: 'prod', label: this.$t('生产环境'), routeName: 'cloudAppDeployManageProd' },
       ],
-      smartConfig: {
-        replicasPolicy: '',
+      replicasPolicyConfig: {
+        policy: '',
         options: [
           {
             value: 'web_form_priority',
             label: this.$t('以页面配置为准'),
-            tips: this.$t('重新部署时，忽略 S-mart 包中的副本数，保持当前线上副本数不变。'),
+            tips: this.$t('重新部署时，忽略应用描述文件中的副本数，保持当前线上副本数不变。'),
           },
           {
             value: 'app_desc_priority',
             label: this.$t('以应用描述文件为准'),
-            tips: this.$t('重新部署时，进程副本数恢复为 S-mart 包中定义的数量。如未指定，则使用页面上的副本数。'),
+            tips: this.$t('重新部署时，进程副本数恢复为应用描述文件中定义的数量。如未指定，则使用页面上的副本数。'),
           },
         ],
       },
@@ -135,8 +135,15 @@ export default {
     isDeployHistory() {
       return this.$route.meta.history;
     },
+    isReplicasPolicySupported() {
+      // S-mart 应用与普通云原生源码应用支持副本数策略; 自定义镜像应用不解析应用描述文件, 不支持
+      if (this.isSmartApp) {
+        return true;
+      }
+      return this.isCloudNativeApp && this.curAppModule?.web_config?.runtime_type !== 'custom_image';
+    },
     currentReplicasPolicy() {
-      return this.smartConfig.options.find(item => item.value === this.smartConfig.replicasPolicy);
+      return this.replicasPolicyConfig.options.find(item => item.value === this.replicasPolicyConfig.policy);
     },
   },
   watch: {
@@ -145,11 +152,16 @@ export default {
     },
     appCode: {
       handler() {
-        if (this.isSmartApp) {
+        if (this.isReplicasPolicySupported) {
           this.getAppDeployOptions();
         }
       },
       immediate: true,
+    },
+    isReplicasPolicySupported() {
+      if (this.isReplicasPolicySupported) {
+        this.getAppDeployOptions();
+      }
     },
   },
   created() {
@@ -182,24 +194,24 @@ export default {
     },
 
     changeReplicasPolicy() {
-      if (this.smartConfig.replicasPolicy !== this.tempReplicasPolicy) {
-        this.smartConfig.replicasPolicy = this.tempReplicasPolicy;
+      if (this.replicasPolicyConfig.policy !== this.tempReplicasPolicy) {
+        this.replicasPolicyConfig.policy = this.tempReplicasPolicy;
         this.updateAppDeployOptions();
       }
     },
 
     // 初始化弹窗中的临时选择值
     initTempReplicasPolicy() {
-      this.tempReplicasPolicy = this.smartConfig.replicasPolicy;
+      this.tempReplicasPolicy = this.replicasPolicyConfig.policy;
     },
 
     // 获取应用副本数策略
     async getAppDeployOptions() {
       try {
-        const { replicas_policy: replicasPolicy = 'web_form_priority' } = await this.$store.dispatch('deploy/getAppDeployOptions', {
+        const { replicas_policy: replicasPolicy = 'app_desc_priority' } = await this.$store.dispatch('deploy/getAppDeployOptions', {
           appCode: this.appCode,
         });
-        this.smartConfig.replicasPolicy = replicasPolicy;
+        this.replicasPolicyConfig.policy = replicasPolicy;
         this.tempReplicasPolicy = replicasPolicy;
       } catch (e) {
         this.catchErrorHandler(e);
@@ -212,7 +224,7 @@ export default {
         await this.$store.dispatch('deploy/updateAppDeployOptions', {
           appCode: this.appCode,
           data: {
-            replicas_policy: this.smartConfig.replicasPolicy,
+            replicas_policy: this.replicasPolicyConfig.policy,
           },
         });
         this.$paasMessage({

@@ -172,6 +172,10 @@ class ErrorCodes:
     )
 
     # --- Project add-on services -------------------------------------------------------------------
+    ADDON_NOT_PROVISIONED = ErrorCode(
+        _("This project has no provisioned preview instance for this add-on."),
+        status_code=HTTPStatus.NOT_FOUND,
+    )
     ADDON_NOT_CONFIGURED = ErrorCode(
         _("This add-on service is not available in this deployment. Please contact an administrator."),
         status_code=HTTPStatus.SERVICE_UNAVAILABLE,

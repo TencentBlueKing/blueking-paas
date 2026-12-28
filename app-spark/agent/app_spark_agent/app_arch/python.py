@@ -23,7 +23,6 @@ uv.lock 与模板逐字一致、Django 最小骨架预置平台所需配置，�
 
 import re
 import shlex
-import tomllib
 from pathlib import Path
 
 from app_spark_agent import settings
@@ -33,11 +32,12 @@ from app_spark_agent.app_arch.files import (
     FileSyncStatus,
     sync_text_files,
 )
+from app_spark_agent.app_arch.pyproject import PYPROJECT_FILENAME, WorkspacePyproject
 from app_spark_agent.app_arch.stacks import DEFAULT_APP_STACK, AppStack, get_stack_spec
 
 PYTHON_VERSION = "3.14"
 PYTHON_VERSION_FILENAME = ".python-version"
-PYTHON_PROJECT_FILES = ("pyproject.toml", "uv.lock")
+PYTHON_PROJECT_FILES = (PYPROJECT_FILENAME, "uv.lock")
 
 # 显式列出新项目骨架文件而不是遍历整个目录，防止本地开发或镜像构建时残留的 .venv / __pycache__
 # 被误写进用户 workspace。
@@ -52,7 +52,7 @@ DJANGO_SCAFFOLD_FILES = (
 
 # pyproject.toml 放最后写入，充当初始化完成的原子标记：如果写骨架或 uv.lock 中途失败，
 # 重试 init_project 不会因为提前看到 pyproject.toml 而跳过补齐剩余文件。
-TEMPLATE_PROJECT_FILES = (*DJANGO_SCAFFOLD_FILES, "uv.lock", "pyproject.toml")
+TEMPLATE_PROJECT_FILES = (*DJANGO_SCAFFOLD_FILES, "uv.lock", PYPROJECT_FILENAME)
 
 # 听所有网卡，给沙箱外的预览代理和 PaaS Service 访问。判活仍只连 127.0.0.1。
 APP_LISTEN_HOST = "0.0.0.0"
@@ -117,10 +117,9 @@ def sync_python_project(
             ),
         )
 
-    # 只看 pyproject.toml，与 launch 判「还没有项目」的条件（project_env.NO_PROJECT_DETAIL）一致，
-    # 否则两边会把模型互相推给对方。有 pyproject.toml 就永不覆盖：不管是已有 Django 项目还是存量
-    # FastAPI 项目，都不会被重写；files 只报项目依赖文件，避免把不存在的 Django 骨架报给存量 FastAPI 项目。
-    if (workspace / "pyproject.toml").exists():
+    # 初始化前检查路径是否已被占用。即使是同名目录也要提前退出，避免先覆盖用户的骨架和 uv.lock。
+    # files 只报项目依赖文件，避免把不存在的 Django 骨架报给存量 FastAPI 项目。
+    if WorkspacePyproject(workspace).path.exists():
         return FileSyncResult(
             status=FileSyncStatus.UNCHANGED,
             files=PYTHON_PROJECT_FILES,
@@ -166,27 +165,22 @@ def normalize_project_name(raw: str) -> str | None:
 def render_python_project(name: str, template: Path | None = None) -> dict[str, str]:
     """Return the template's project and scaffold files with the project renamed to name."""
     template_dir = settings.APP_TEMPLATE_DIR if template is None else template
-    project_texts = {
-        filename: (template_dir / filename).read_text(encoding="utf-8") for filename in PYTHON_PROJECT_FILES
-    }
-    template_name = tomllib.loads(project_texts["pyproject.toml"])["project"]["name"]
+    project = WorkspacePyproject(template_dir)
+    template_name = project.name
+    project.name = name
 
-    # 按行替换而不是解析再写回：标准库只能读 TOML，不能写；而替换一行能保证锁文件里其余内容
-    # 逐字不变，uv 才认它没过期。模板里项目名之外不能再有一行同样的 name，否则就分不清了。
+    # 锁文件仅替换根项目名这一行，保留 uv 生成的其余内容。
+    lock = (template_dir / "uv.lock").read_text(encoding="utf-8")
     pattern = re.compile(rf'^name = "{re.escape(template_name)}"$', re.MULTILINE)
-    renamed_project: dict[str, str] = {}
-    for filename, text in project_texts.items():
-        renamed, count = pattern.subn(f'name = "{name}"', text)
-        if count != 1:
-            raise RuntimeError(f"Expected the template's {filename} to name the project once, found {count}")
-
-        renamed_project[filename] = renamed
+    lock, count = pattern.subn(f'name = "{name}"', lock)
+    if count != 1:
+        raise RuntimeError(f"Expected the template's uv.lock to name the project once, found {count}")
 
     # 按 TEMPLATE_PROJECT_FILES 顺序输出，确保 pyproject.toml 最后落盘作为初始化完成的原子标记。
     rendered: dict[str, str] = {}
     for filename in DJANGO_SCAFFOLD_FILES:
         rendered[filename] = (template_dir / filename).read_text(encoding="utf-8")
 
-    rendered["uv.lock"] = renamed_project["uv.lock"]
-    rendered["pyproject.toml"] = renamed_project["pyproject.toml"]
+    rendered["uv.lock"] = lock
+    rendered[PYPROJECT_FILENAME] = project.text
     return rendered

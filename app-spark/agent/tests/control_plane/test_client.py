@@ -5,6 +5,7 @@ from http import HTTPStatus
 import httpx2
 import pytest
 
+from app_spark_agent.app_arch.addons import AddonKind
 from app_spark_agent.control_plane import ControlPlaneClient, ControlPlaneError
 from app_spark_agent.state import Channel
 
@@ -110,7 +111,8 @@ async def test_state_and_addons_share_conversation_root(trailing_slash: str) -> 
         transport=httpx2.MockTransport(respond),
     )
     try:
-        env = await client.ensure_addon("mysql")
+        env = await client.ensure_addon(AddonKind.MYSQL)
+        assert await client.get_addon_env(AddonKind.MYSQL) == env
         await client.append(Channel.MESSAGE, [])
         await client.append(Channel.UI_EVENT, [])
         await client.put_context({})
@@ -119,8 +121,11 @@ async def test_state_and_addons_share_conversation_root(trailing_slash: str) -> 
         await client.aclose()
 
     assert env == {"MYSQL_HOST": "10.0.0.1"}
+    assert seen[1].content == b""
+    assert seen[1].headers["Authorization"] == "Bearer secret"
     assert [(req.method, req.url.path) for req in seen] == [
         ("POST", "/api-svc/conversations/x/addons/mysql/"),
+        ("GET", "/api-svc/conversations/x/addons/mysql/"),
         ("POST", "/api-svc/conversations/x/state/messages"),
         ("POST", "/api-svc/conversations/x/state/ui-events"),
         ("PUT", "/api-svc/conversations/x/state/context"),
@@ -137,6 +142,8 @@ async def test_ensure_addon_rejects_missing_invalid_or_empty_env(payload: dict[s
     )
     try:
         with pytest.raises(ControlPlaneError, match="env must be a non-empty object"):
-            await client.ensure_addon("mysql")
+            await client.ensure_addon(AddonKind.MYSQL)
+        with pytest.raises(ControlPlaneError, match="env must be a non-empty object"):
+            await client.get_addon_env(AddonKind.MYSQL)
     finally:
         await client.aclose()

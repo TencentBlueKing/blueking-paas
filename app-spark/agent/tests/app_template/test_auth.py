@@ -28,6 +28,9 @@ from pathlib import Path
 
 import pytest
 
+from app_spark_agent.app_arch.addons import AddonKind
+from app_spark_agent.app_arch.architecture import AppArchitecture
+from app_spark_agent.app_arch.files import FileSyncStatus
 from app_spark_agent.app_arch.python import sync_python_project
 from app_spark_agent.app_supervisor import uv_environ
 
@@ -74,7 +77,7 @@ def synced_template_project(tmp_path_factory: pytest.TempPathFactory) -> tuple[P
 
     python = workspace / ".venv" / "bin" / "python"
     clean_env = {k: v for k, v in os.environ.items() if not k.startswith(_STRIPPED_ENV_PREFIXES)}
-    # Default template has no database; migrate is only meaningful after enable_mysql.
+    # Migrations require the application to opt in through use_addon.
     proc = subprocess.run(
         [str(python), "manage.py", "check"],
         cwd=workspace,
@@ -84,6 +87,18 @@ def synced_template_project(tmp_path_factory: pytest.TempPathFactory) -> tuple[P
         check=False,
     )
     assert proc.returncode == 0, f"manage.py check failed:\n{proc.stdout}\n{proc.stderr}"
+    return workspace, python
+
+
+@pytest.fixture(scope="module")
+def mysql_project(
+    synced_template_project: tuple[Path, Path], tmp_path_factory: pytest.TempPathFactory
+) -> tuple[Path, Path]:
+    """Use the same interpreter with a second workspace that opts into MySQL."""
+    _, python = synced_template_project
+    workspace = tmp_path_factory.mktemp("mysql-auth-template")
+    sync_python_project(workspace, "mysql-demo")
+    assert AppArchitecture(workspace).use_addon(AddonKind.MYSQL).status is FileSyncStatus.SYNCED
     return workspace, python
 
 
@@ -114,7 +129,55 @@ def test_paas_mode_auth(synced_template_project: tuple[Path, Path]) -> None:
     _run_template_suite(workspace, python, "PaasModeTests", _PAAS_ENV)
 
 
-@pytest.mark.parametrize("deployment_env", [{}, _PAAS_ENV], ids=["preview", "paas"])
-def test_mysql_mode_auth(synced_template_project: tuple[Path, Path], deployment_env: dict[str, str]) -> None:
+@pytest.mark.parametrize(("suite", "deployment_env"), [("PreviewModeTests", {}), ("PaasModeTests", _PAAS_ENV)])
+def test_credentials_alone_keep_database_free_auth(
+    synced_template_project: tuple[Path, Path], suite: str, deployment_env: dict[str, str]
+) -> None:
     workspace, python = synced_template_project
+    _run_template_suite(workspace, python, suite, {**_MYSQL_ENV, **deployment_env})
+
+
+@pytest.mark.parametrize("deployment_env", [{}, _PAAS_ENV], ids=["preview", "paas"])
+def test_mysql_mode_auth(mysql_project: tuple[Path, Path], deployment_env: dict[str, str]) -> None:
+    workspace, python = mysql_project
     _run_template_suite(workspace, python, "MySQLModeTests", {**_MYSQL_ENV, **deployment_env})
+
+
+@pytest.mark.parametrize(
+    ("connected", "prefix"),
+    [
+        (False, "MYSQL"),
+        (False, "GCS_MYSQL"),
+        (True, "MYSQL"),
+        (True, "GCS_MYSQL"),
+        pytest.param(True, None, id="cold-runtime-without-credentials"),
+    ],
+)
+def test_mysql_rejects_sqlite_test_settings(
+    synced_template_project: tuple[Path, Path],
+    mysql_project: tuple[Path, Path],
+    tmp_path: Path,
+    prefix: str | None,
+    connected: bool,
+) -> None:
+    """声明了 MySQL 或已收到凭据的项目在切换测试设置后仍然禁止 SQLite。"""
+    workspace, python = mysql_project if connected else synced_template_project
+    (tmp_path / "test_settings.py").write_text(
+        "from config.settings import *\n"
+        "DATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'}}\n"
+        "MYSQL_ENABLED = False\n"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith(_STRIPPED_ENV_PREFIXES)}
+    env["PYTHONPATH"] = str(tmp_path)
+    if prefix:
+        env.update({key.replace("MYSQL_", f"{prefix}_"): value for key, value in _MYSQL_ENV.items()})
+    result = subprocess.run(
+        [str(python), "manage.py", "test", "--settings=test_settings"],
+        cwd=workspace,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "ImproperlyConfigured: MySQL is enabled. SQLite is not supported" in result.stderr

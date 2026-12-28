@@ -97,7 +97,9 @@ async def test_a_first_deployment_goes_from_the_request_through_celery_to_online
 
     state = await services.get_publication_state(project)
     assert state.task is None
+    assert state.online is not None
     assert (state.online.version_id, state.online.url) == ("v2", "https://apps.example.com/test-project/")
+    assert state.unseen_result is not None
     assert (state.unseen_result.status, state.last_failure) == ("successful", None)
 
 
@@ -113,6 +115,7 @@ async def test_an_update_reuses_the_app_and_keeps_the_url(project, bkpaas):
     state = await services.get_publication_state(project)
     assert task.is_update
     assert bkpaas.called("create_app") == []
+    assert state.online is not None
     assert (state.online.version_id, state.online.url) == ("v2", "https://apps.example.com/test-project/")
 
 
@@ -123,6 +126,9 @@ async def test_a_failed_update_leaves_the_online_version_alone(project, bkpaas):
     await publish(project, bkpaas, "v2")
 
     state = await services.get_publication_state(project)
+    assert state.online is not None
+    assert state.unseen_result is not None
+    assert state.last_failure is not None
     assert state.online.version_id == "v1"
     assert state.unseen_result.status == "failed"
     assert (state.last_failure.is_update, state.last_failure.error) == (True, "Procfile error")
@@ -131,6 +137,7 @@ async def test_a_failed_update_leaves_the_online_version_alone(project, bkpaas):
     # 确认看过之后，结果不再提醒，失败记录留着。
     await services.clear_unseen_result(project)
     state = await services.get_publication_state(project)
+    assert state.last_failure is not None
     assert (state.unseen_result, state.last_failure.error) == (None, "Procfile error")
 
 
@@ -152,12 +159,13 @@ async def test_failing_to_create_the_app_is_told_in_the_response(project, bkpaas
 
     # 用户在响应里已经看到原因：项目放开、留下失败记录，但不再提醒一次，也不投递准备任务。
     state = await services.get_publication_state(project)
+    assert state.last_failure is not None
     assert (state.task, state.unseen_result, state.last_failure.error) == (None, None, message)
     assert not await BkPaaSAppBinding.objects.filter(project=project).aexists()
     assert queued == []
 
 
-async def use_mysql(project, *, preview_status: str = PreviewStatus.ACTIVE) -> None:
+async def provision_mysql(project, *, preview_status: str = PreviewStatus.ACTIVE) -> None:
     """Record that the project has enabled a preview MySQL."""
     await ProjectAddon.objects.acreate(
         project=project,
@@ -185,8 +193,8 @@ async def test_a_project_without_an_enabled_addon_binds_no_service(project, bkpa
     # 预览库被闲置回收或释放了也照样绑定：项目用过数据库，代码就要连它。
     [PreviewStatus.ACTIVE, PreviewStatus.RELEASED],
 )
-async def test_a_first_publish_binds_enabled_addons_to_the_new_app(project, bkpaas, queued, preview_status):
-    await use_mysql(project, preview_status=preview_status)
+async def test_a_first_publish_binds_used_addons_to_the_new_app(project, bkpaas, queued, preview_status):
+    await provision_mysql(project, preview_status=preview_status)
 
     task = await start(project, bkpaas)
 
@@ -195,24 +203,36 @@ async def test_a_first_publish_binds_enabled_addons_to_the_new_app(project, bkpa
     assert (task.stage, queued) == ("packaging", [("prepare", task.pk)])
 
 
-async def test_every_publish_binds_enabled_addons_again(project, bkpaas):
-    """首次发布之后才开通服务，再次发布时补绑；开发者中心已绑定时直接成功，所以每次都绑。"""
+async def test_publish_only_binds_services_used_by_the_selected_version(project, bkpaas):
+    await provision_mysql(project)
     await publish(project, bkpaas, "v1")
     assert bkpaas.called("bind_service") == []
 
-    await use_mysql(project)
     await publish(project, bkpaas, "v2")
+    assert len(bkpaas.called("bind_service")) == 1
 
-    # 切回曾经发布过的旧版，同样需要补绑服务，不能重复发布当前线上版本。
+    # 回到无库版本，既不再次绑定，也不释放旧版本的数据。
     await publish(project, bkpaas, "v1")
     state = await services.get_publication_state(project)
     assert state.online is not None
     assert state.online.version_id == "v1"
-
-    assert (
-        bkpaas.called("bind_service") == [{"code": "test-project", "module": "default", "service_name": "mysql"}] * 2
-    )
+    assert len(bkpaas.called("bind_service")) == 1
+    await publish(project, bkpaas, "v2")
+    assert len(bkpaas.called("bind_service")) == 2
     assert len(bkpaas.called("create_app")) == 1
+
+
+async def test_cannot_assume_service_usage_when_the_version_cannot_be_read(project, bkpaas, queued, monkeypatch):
+    await provision_mysql(project)
+
+    async def unavailable(project, version_id):
+        raise SourcePackagingError("读取发布版本失败")
+
+    monkeypatch.setattr(packaging, "aget_version_addons", unavailable)
+    with pytest.raises(PublicationSubmitError, match="读取发布版本失败"):
+        await start(project, bkpaas)
+    assert bkpaas.called("bind_service") == []
+    assert queued == []
 
 
 @pytest.mark.parametrize(
@@ -224,7 +244,7 @@ async def test_every_publish_binds_enabled_addons_again(project, bkpaas):
     ],
 )
 async def test_failing_to_bind_a_service_fails_the_publish_before_deploying(project, bkpaas, queued, error, message):
-    await use_mysql(project)
+    await provision_mysql(project)
     bkpaas.queue("bind_service", error)
 
     with pytest.raises(PublicationSubmitError, match=message):
@@ -401,6 +421,8 @@ async def test_a_failure_while_preparing_is_left_for_the_owner_to_see(project, b
 
     state = await services.get_publication_state(project)
     assert len(bkpaas.called("deploy")) <= 1
+    assert state.unseen_result is not None
+    assert state.last_failure is not None
     assert (state.task, state.unseen_result.status, state.last_failure.error) == (None, "failed", message)
     # 没拿到部署 ID，指向部署管理页。
     assert state.last_failure.detail_url == f"{APP_URL}/deployments/prod"
@@ -414,7 +436,9 @@ async def test_a_packaging_failure_is_left_for_the_owner_to_see(project, bkpaas,
 
     await prepare(await start(project, bkpaas), bkpaas)
 
-    assert (await services.get_publication_state(project)).last_failure.error == "代码仓库里找不到版本"
+    failure = (await services.get_publication_state(project)).last_failure
+    assert failure is not None
+    assert failure.error == "代码仓库里找不到版本"
     assert bkpaas.called("upload_package_via_link") == []
 
 
@@ -480,7 +504,9 @@ async def test_a_hiccup_while_polling_is_waited_out(project, bkpaas, hiccup):
 
     assert task.status == PublicationTaskStatus.SUCCESSFUL
     assert len(bkpaas.called("get_deployment_result")) == 2
-    assert (await services.get_publication_state(project)).online.url == "https://apps.example.com/test-project/"
+    online = (await services.get_publication_state(project)).online
+    assert online is not None
+    assert online.url == "https://apps.example.com/test-project/"
 
 
 async def test_a_result_seen_by_two_polls_is_recorded_once(project, bkpaas):
@@ -491,7 +517,9 @@ async def test_a_result_seen_by_two_polls_is_recorded_once(project, bkpaas):
     assert not await steps.afinish_task(task, PublicationTaskStatus.FAILED, error="late")
     assert (await steps.poll_deployment(task.pk, bkpaas)).finished
     assert len(bkpaas.called("get_deployment_result")) == polls
-    assert (await services.get_publication_state(project)).online.version_id == "v2"
+    online = (await services.get_publication_state(project)).online
+    assert online is not None
+    assert online.version_id == "v2"
 
 
 @pytest.mark.parametrize(
@@ -539,6 +567,7 @@ async def test_reading_the_state_handles_a_stalled_task(project, bkpaas, queued,
     if expected is None:
         assert state.task is not None
     else:
+        assert state.last_failure is not None
         assert (state.task, state.last_failure.error) == (None, expected)
 
     # 兜底只判失败，不重投任何消息。

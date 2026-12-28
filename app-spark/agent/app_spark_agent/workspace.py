@@ -16,8 +16,9 @@
 
 """支持在每次执行命令时动态注入环境变量的本地工作区。"""
 
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
 
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import LocalWorkspace
@@ -30,24 +31,52 @@ from pydantic_ai.workspaces import (
     WrapperWorkspace,
 )
 
-type EnvProvider = Callable[[], Mapping[str, str]]
+from app_spark_agent.app_arch.addons import AddonKind
+from app_spark_agent.app_arch.pyproject import WorkspacePyproject
+from app_spark_agent.app_supervisor.preview_addons import filter_addon_env, get_preview_addons
 
 
 @dataclass(kw_only=True)
 class DynamicEnvWorkspace(LocalWorkspace[object]):
-    """由 LocalWorkspace 校验目录和访问权限，再包装命令执行入口。
+    """在一个 Runtime 内按服务保存连接变量，执行命令时按当前版本声明注入。
 
-    工作区创建后，环境变量仍可能在同一轮对话中变化，因此只传递回调，不提前取值。
-    注入发生在 Shell 的 denied_env_patterns 过滤之后，env_provider 只能返回允许传给命令的变量。
+    LocalWorkspace 负责校验目录和访问权限。动态变量在 Shell 过滤静态环境之后注入，
+    因此只保留服务允许的连接字段，并避免在工作区的 repr 中暴露凭据。
     """
 
-    env_provider: EnvProvider
+    _addon_env: dict[AddonKind, dict[str, str]] = field(default_factory=dict, init=False, repr=False, compare=False)
+
+    @property
+    def path(self) -> Path:
+        """Return the directory pinned by LocalWorkspace."""
+        return Path(self.working_dir)
+
+    def set_addon_env(self, kind: AddonKind, env: Mapping[str, str]) -> None:
+        """Replace only this add-on's variables, dropping stale fields."""
+        if values := filter_addon_env(kind, env):
+            self._addon_env[kind] = values
+        else:
+            self._addon_env.pop(kind, None)
+
+    def has_addon_env(self, kind: AddonKind) -> bool:
+        """Whether this workspace has cached connection variables for kind."""
+        return kind in self._addon_env
+
+    def get_command_env(self) -> dict[str, str]:
+        """Select the variables declared by the current version for a single command."""
+        if not self._addon_env:
+            return {}
+        project = WorkspacePyproject(self.path)
+        env: dict[str, str] = {}
+        for kind in get_preview_addons(project):
+            env.update(self._addon_env.get(kind, {}))
+        return env
 
     def get_workspace(self, ctx: RunContext[object], *, ref: WorkspaceRef | None) -> WorkspaceBackend | None:
         backend = super().get_workspace(ctx, ref=ref)
         if backend is None:
             return None
-        return _EnvInjectingWorkspace(Workspace(backend), self.env_provider)
+        return _EnvInjectingWorkspace(Workspace(backend), self)
 
 
 class _EnvInjectingWorkspace(WrapperWorkspace):
@@ -56,9 +85,9 @@ class _EnvInjectingWorkspace(WrapperWorkspace):
     ShellToolset 在 Agent 构造时会复制 env，之后修改原字典不会生效。
     """
 
-    def __init__(self, wrapped: Workspace, env_provider: EnvProvider) -> None:
+    def __init__(self, wrapped: Workspace, workspace: DynamicEnvWorkspace) -> None:
         super().__init__(wrapped)
-        self._env_provider = env_provider
+        self._workspace = workspace
 
     async def run(
         self,
@@ -68,5 +97,5 @@ class _EnvInjectingWorkspace(WrapperWorkspace):
         env: Mapping[str, str] | None = None,
         timeout: float | None = None,  # noqa: ASYNC109 - matches Workspace.run
     ) -> CommandResult:
-        command_env = {**(env or {}), **self._env_provider()}
+        command_env = {**(env or {}), **self._workspace.get_command_env()}
         return await self.wrapped.run(command, shell=shell, env=command_env, timeout=timeout)

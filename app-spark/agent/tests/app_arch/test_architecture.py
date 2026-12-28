@@ -1,4 +1,4 @@
-"""Developer Center manifest rendering, stack detection, and the AppArchitecture entry point."""
+"""Developer Center manifest rendering and the AppArchitecture entry point."""
 
 import shlex
 from pathlib import Path
@@ -16,7 +16,7 @@ from app_spark_agent.app_arch.python import (
     PYTHON_VERSION_FILENAME,
     build_proc_command,
 )
-from app_spark_agent.app_arch.stacks import AppStack, StackSpec, resolve_workspace_stack
+from app_spark_agent.app_arch.stacks import AppStack, StackSpec
 from app_spark_agent.app_supervisor.app_spec import build_app_spec
 
 
@@ -106,52 +106,6 @@ def test_build_server_args_rejects_an_unknown_server_module() -> None:
 
     with pytest.raises(ValueError, match="hypercorn"):
         spec.build_server_args(host="127.0.0.1", port=5000)
-
-
-@pytest.mark.parametrize(
-    ("files", "expected"),
-    [
-        pytest.param({}, AppStack.DJANGO, id="empty-workspace"),
-        pytest.param({"main.py": "app = None\n"}, AppStack.FASTAPI, id="entry-file-without-pyproject"),
-        # Adding django to a legacy FastAPI project, without manage.py, must not flip the stack.
-        pytest.param(
-            {"pyproject.toml": '[project]\nname = "legacy"\ndependencies = ["fastapi>=0.143.0", "django>=6.0.8"]\n'},
-            AppStack.FASTAPI,
-            id="legacy-fastapi-with-django-dependency",
-        ),
-        pytest.param(
-            {
-                "pyproject.toml": (
-                    '[project]\nname = "hybrid"\ndependencies = ["fastapi>=0.143.0", "django>=6.0.8"]\n'
-                    '[tool.app-spark]\ntemplate = "django"\n'
-                )
-            },
-            AppStack.DJANGO,
-            id="explicit-template-wins",
-        ),
-        pytest.param(
-            {"pyproject.toml": "not valid toml = [\n", "main.py": "app = None\n"},
-            AppStack.FASTAPI,
-            id="malformed-pyproject-uses-main-py",
-        ),
-        pytest.param(
-            {
-                "pyproject.toml": "not valid toml = [\n",
-                "main.py": "app = None\n",
-                "manage.py": "# django\n",
-            },
-            AppStack.DJANGO,
-            id="malformed-pyproject-prefers-manage-py",
-        ),
-    ],
-)
-def test_resolve_workspace_stack(tmp_path: Path, files: dict[str, str], expected: AppStack) -> None:
-    """An explicit template wins; otherwise dependencies and entry files decide."""
-
-    for name, text in files.items():
-        (tmp_path / name).write_text(text)
-
-    assert resolve_workspace_stack(tmp_path) is expected
 
 
 def test_sync_creates_repairs_and_then_leaves_architecture_files_alone(tmp_path: Path) -> None:

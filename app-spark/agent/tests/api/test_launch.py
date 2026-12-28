@@ -30,12 +30,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app_spark_agent import settings
-from app_spark_agent.app_supervisor import LAUNCH_EVENT_RUN_ID, project_env
+from app_spark_agent.app_supervisor import LAUNCH_EVENT_RUN_ID
 from app_spark_agent.app_supervisor import supervisor as supervisor_mod
 from app_spark_agent.server.runtime import ConversationRuntime
 from app_spark_agent.tools import MAX_LAUNCHES_PER_RUN, LaunchToolResult
 from tests.api.support import ApiFactory, drain_channel, run_turn
 from tests.support.fake_models import named_tool_model
+
+MINIMAL_DJANGO_PROJECT = '[tool.app-spark]\ntemplate = "django"\n'
 
 MINIMAL_DJANGO_MANAGE = """
 import os
@@ -125,6 +127,7 @@ def workspace_of(client: TestClient) -> Path:
 def write_minimal_app(workspace: Path) -> None:
     """Write a one-view Django project the launcher can migrate and serve."""
 
+    (workspace / "pyproject.toml").write_text(MINIMAL_DJANGO_PROJECT)
     config = workspace / "config"
     config.mkdir(exist_ok=True)
     (workspace / "manage.py").write_text(MINIMAL_DJANGO_MANAGE)
@@ -173,7 +176,7 @@ class ModelLauncher:
 
 @pytest.fixture(autouse=True)
 def project_environment_without_uv(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Stand in for the project check and uv sync before each launch, keeping the real spawn.
+    """Stand in for uv sync before each launch, keeping the project check and real spawn.
 
     A real sync needs the package index or a warm uv cache, neither of which a unit test can
     count on. The test interpreter already has django, gunicorn, fastapi, and uvicorn, so the
@@ -192,8 +195,6 @@ def project_environment_without_uv(monkeypatch: pytest.MonkeyPatch) -> None:
         python.chmod(0o755)
 
     monkeypatch.setattr(supervisor_mod, "sync_project_environment", use_test_interpreter)
-    # These workspaces hold just the app, without the pyproject.toml a real sync would need.
-    monkeypatch.setattr(supervisor_mod, "require_project", lambda _workspace: None)
 
 
 @pytest.fixture
@@ -201,6 +202,12 @@ def launch_port(monkeypatch: pytest.MonkeyPatch) -> int:
     port = unused_port()
     monkeypatch.setattr(settings, "APP_PORT", port)
     return port
+
+
+@pytest.fixture
+def no_auto_restarts(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 只观察模型发起的启动。后台重试可能在读取 /health 前把 stopped 改成 starting。
+    monkeypatch.setattr(supervisor_mod, "CRASH_RETRY_LIMIT", 0)
 
 
 def test_the_model_launches_the_app_itself(make_api: ApiFactory, launch_port: int) -> None:
@@ -273,11 +280,12 @@ def test_a_foreign_port_is_reported_as_failed(make_api: ApiFactory, launch_port:
         occupant.close()
 
 
+@pytest.mark.usefixtures("no_auto_restarts")
 def test_missing_app_is_failed(make_api: ApiFactory, launch_port: int) -> None:
     launcher = ModelLauncher()
     api = launcher.serving(make_api(model=named_tool_model("launch_app"), tools=[launcher.tool]))
-    # Keep manage.py present so pre-start passes and gunicorn itself exits on missing config.wsgi.
-    (workspace_of(api) / "manage.py").write_text("# stub\n")
+    # Pass the project check so gunicorn itself exits on missing config.wsgi.
+    (workspace_of(api) / "pyproject.toml").write_text(MINIMAL_DJANGO_PROJECT)
 
     run_turn(api, conversation_id=str(uuid4()))
 
@@ -286,6 +294,7 @@ def test_missing_app_is_failed(make_api: ApiFactory, launch_port: int) -> None:
     assert launched_events(api) == []
 
 
+@pytest.mark.usefixtures("no_auto_restarts")
 def test_the_model_cannot_retry_launching_all_turn(make_api: ApiFactory, launch_port: int) -> None:
     """Failure makes a model rewrite and relaunch; without a cap that burns the whole turn."""
     launcher = ModelLauncher()
@@ -294,7 +303,7 @@ def test_the_model_cannot_retry_launching_all_turn(make_api: ApiFactory, launch_
     api = launcher.serving(
         make_api(model=named_tool_model("launch_app", times=attempts), tools=[launcher.tool]),
     )
-    (workspace_of(api) / "manage.py").write_text("# stub\n")
+    (workspace_of(api) / "pyproject.toml").write_text(MINIMAL_DJANGO_PROJECT)
 
     run_turn(api, conversation_id=str(uuid4()))
 
@@ -316,9 +325,7 @@ def wait_for_launched(client: TestClient, timeout: float = 20.0) -> list[dict[st
 def test_the_control_plane_starts_an_existing_project(make_api: ApiFactory, launch_port: int) -> None:
     """用户重新打开旧项目：不必等模型一轮，控制面直接把预览起来。"""
     api = make_api()
-    workspace = workspace_of(api)
-    write_minimal_app(workspace)
-    (workspace / "pyproject.toml").write_text("# the project\n")
+    write_minimal_app(workspace_of(api))
 
     assert api.post("/preview/start").status_code == 202
 
@@ -339,11 +346,7 @@ def test_the_control_plane_starts_an_existing_project(make_api: ApiFactory, laun
     assert len(launched_records(api)) == 1
 
 
-def test_starting_a_workspace_without_a_project_is_refused(
-    make_api: ApiFactory, launch_port: int, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # 这一条要的正是项目检查本身，把 autouse 换掉的那个放回来。
-    monkeypatch.setattr(supervisor_mod, "require_project", project_env.require_project)
+def test_starting_a_workspace_without_a_project_is_refused(make_api: ApiFactory, launch_port: int) -> None:
     api = make_api()
 
     response = api.post("/preview/start")

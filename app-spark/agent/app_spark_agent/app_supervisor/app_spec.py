@@ -21,8 +21,9 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from app_spark_agent import settings
+from app_spark_agent.app_arch.pyproject import WorkspacePyproject
 from app_spark_agent.app_arch.python import build_server_args
-from app_spark_agent.app_arch.stacks import AppStack, resolve_workspace_stack
+from app_spark_agent.app_arch.stacks import AppStack
 from app_spark_agent.app_supervisor.process import ProcessSpec
 from app_spark_agent.app_supervisor.project_env import project_python, project_venv, strip_agent_environ
 from app_spark_agent.app_supervisor.types import APP_PORT_ENV
@@ -36,7 +37,7 @@ def build_app_spec(
     extra_env: Mapping[str, str] | None = None,
 ) -> ProcessSpec:
     """Describe the server child that serves the workspace application."""
-    resolved = resolve_workspace_stack(workspace) if stack is None else stack
+    resolved = WorkspacePyproject(workspace).stack if stack is None else stack
     return ProcessSpec(
         argv=(str(project_python(workspace)), *build_server_args(port, stack=resolved)),
         cwd=workspace,

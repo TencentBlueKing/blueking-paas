@@ -18,20 +18,24 @@
 
 from types import SimpleNamespace
 
+import httpx2
 import pytest
 
 from app_spark_api.agent.conversations import checkpoints
 from app_spark_api.agent.conversations.models import Conversation
 from app_spark_api.core.projects.models import Project
+from app_spark_api.infras.forgejo.async_client import ForgejoAsyncClient
 from app_spark_api.publication.packaging import (
     PACKAGE_URL_EXPIRES_IN,
     SourcePackagingError,
+    aget_version_addons,
     alatest_version,
     apackage_version,
     aversion_exists,
 )
 from app_spark_api.repository.git.exceptions import SourceRefNotFoundError
 from app_spark_api.repository.git.models import ProjectGitRepository
+from tests.infras.forgejo.fake import forgejo_client_config
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -112,3 +116,40 @@ async def test_a_missing_tag_is_explained(project, monkeypatch):
 
     with pytest.raises(SourcePackagingError, match="找不到版本"):
         await apackage_version(project, TAG)
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ('[tool.app-spark]\ntemplate = "django"', set()),
+        ('[tool.app-spark]\naddons = [" MySQL ", "redis", "mysql"]', {"mysql", "redis"}),
+        ('[tool.other]\naddons = ["mysql"]', set()),
+    ],
+)
+async def test_version_addons_come_from_the_selected_tag(project, monkeypatch, content, expected):
+    await ProjectGitRepository.objects.acreate(project=project, remote_id=1, owner="app-spark", name=project.id)
+
+    def respond(request):
+        assert request.url.path == f"/api/v1/repos/app-spark/{project.id}/raw/pyproject.toml"
+        assert request.url.params["ref"] == TAG
+        return httpx2.Response(200, text=content)
+
+    monkeypatch.setattr(
+        "app_spark_api.publication.packaging.make_forgejo_async_client",
+        lambda: ForgejoAsyncClient(forgejo_client_config(), transport=httpx2.MockTransport(respond)),
+    )
+    assert await aget_version_addons(project, TAG) == expected
+
+
+@pytest.mark.parametrize(
+    ("status", "content"), [(503, ""), (200, "broken = ["), (200, '[tool.app-spark]\naddons = "mysql"')]
+)
+async def test_unreadable_version_addons_are_not_treated_as_no_addons(project, monkeypatch, status, content):
+    await ProjectGitRepository.objects.acreate(project=project, remote_id=1, owner="app-spark", name=project.id)
+    transport = httpx2.MockTransport(lambda _: httpx2.Response(status, text=content))
+    monkeypatch.setattr(
+        "app_spark_api.publication.packaging.make_forgejo_async_client",
+        lambda: ForgejoAsyncClient(forgejo_client_config(), transport=transport),
+    )
+    with pytest.raises(SourcePackagingError, match=r"pyproject\.toml"):
+        await aget_version_addons(project, TAG)

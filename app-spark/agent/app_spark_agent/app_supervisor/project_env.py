@@ -34,6 +34,8 @@ from pathlib import Path
 from typing import IO
 
 from app_spark_agent import settings
+from app_spark_agent.app_arch.addons import AddonKind
+from app_spark_agent.app_arch.pyproject import WorkspacePyproject
 from app_spark_agent.app_supervisor.types import AppLaunchFailed
 from app_spark_agent.utils import killpg_ignore_absent
 
@@ -59,9 +61,14 @@ PRE_START_TIMEOUT_SECONDS = 60.0
 _AGENT_ENVIRONMENT_KEYS = frozenset({"VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT"})
 
 # 预览库配置只由控制面注入。即使只继承了宿主机的一个 MYSQL_HOST，也会让无库模板启动失败。
-MYSQL_CONNECTION_KEYS = frozenset(
-    f"{prefix}_{field}" for prefix in ("MYSQL", "GCS_MYSQL") for field in ("HOST", "PORT", "NAME", "USER", "PASSWORD")
-)
+ADDON_ENV_KEYS: dict[AddonKind, frozenset[str]] = {
+    AddonKind.MYSQL: frozenset(
+        f"{prefix}_{field}"
+        for prefix in ("MYSQL", "GCS_MYSQL")
+        for field in ("HOST", "PORT", "NAME", "USER", "PASSWORD")
+    ),
+}
+_ALL_ADDON_ENV_KEYS = frozenset(key for keys in ADDON_ENV_KEYS.values() for key in keys)
 
 
 def project_venv(workspace: Path) -> Path:
@@ -88,7 +95,7 @@ def strip_agent_environ(source: Mapping[str, str]) -> dict[str, str]:
         for key, value in source.items()
         if not key.startswith(settings.ENV_PREFIX)
         and key not in _AGENT_ENVIRONMENT_KEYS
-        and key not in MYSQL_CONNECTION_KEYS
+        and key not in _ALL_ADDON_ENV_KEYS
     }
     if "PATH" in env:
         env["PATH"] = os.pathsep.join(
@@ -125,14 +132,16 @@ def uv_environ(source: Mapping[str, str]) -> dict[str, str]:
     return env
 
 
-def require_project(workspace: Path) -> None:
-    """Fail the launch when the workspace has no project yet.
+def require_project(workspace: Path) -> WorkspacePyproject:
+    """Return the workspace project required for launch.
 
     :raises AppLaunchFailed: The workspace has no pyproject.toml.
     """
     # uv 自己也会报找不到 pyproject.toml，但不会告诉模型该用哪个工具去建。
-    if not (workspace / "pyproject.toml").is_file():
+    project = WorkspacePyproject(workspace)
+    if not project.exists():
         raise AppLaunchFailed(NO_PROJECT_DETAIL)
+    return project
 
 
 async def sync_project_environment(workspace: Path, log_path: Path) -> None:

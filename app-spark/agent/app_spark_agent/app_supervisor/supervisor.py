@@ -19,18 +19,22 @@
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from ag_ui.core import CustomEvent
 
 from app_spark_agent import settings
-from app_spark_agent.app_arch.addons import MYSQL_ADDON, workspace_has_mysql
+from app_spark_agent.app_arch.addons import AddonKind
 from app_spark_agent.app_arch.architecture import AppArchitecture
 from app_spark_agent.app_arch.files import FileSyncStatus
-from app_spark_agent.app_arch.stacks import AppStack, get_stack_spec, resolve_workspace_stack
+from app_spark_agent.app_arch.pyproject import WorkspacePyproject
 from app_spark_agent.app_supervisor.app_spec import build_app_spec
-from app_spark_agent.app_supervisor.preview_addons import PreviewAddonEnv
+from app_spark_agent.app_supervisor.preview_addons import (
+    filter_addon_env,
+    get_addon_pre_start_args,
+    get_preview_addons,
+)
 from app_spark_agent.app_supervisor.process import (
     ManagedProcess,
     ProcessRegistry,
@@ -75,7 +79,6 @@ class AppSupervisor:
         processes: ProcessRegistry,
         ui_events: AppendLog,
         control_plane: ControlPlaneClient | None = None,
-        preview_addon_env: PreviewAddonEnv | None = None,
     ) -> None:
         # uvicorn 的 cwd，必须能 import 到应用的入口。
         self.workspace = workspace
@@ -88,7 +91,7 @@ class AppSupervisor:
         self._process = ManagedProcess(processes, probe=self._app_answers)
         self._app_arch = AppArchitecture(workspace)
         self._control_plane = control_plane
-        self._preview_addon_env = preview_addon_env if preview_addon_env is not None else PreviewAddonEnv()
+        self.on_addon_env: Callable[[AddonKind, Mapping[str, str]], None] | None = None
 
         # 与 RunGuard 分开：run 进行中仍允许 launch，第二次 launch 才冲突。
         self._lock = asyncio.Lock()
@@ -318,14 +321,12 @@ class AppSupervisor:
         """Write the platform configuration and install the dependencies, then describe the child."""
 
         # 先确认有项目，避免在还没有项目的 workspace 里留下平台配置文件。
-        require_project(self.workspace)
-
-        stack = resolve_workspace_stack(self.workspace)
+        project = require_project(self.workspace)
 
         # 平台配置要赶在 uv sync 之前写：.python-version 是 uv 选解释器的输入，残留的过期版本
         # 会让 uv sync 先失败（沙箱里禁止下载解释器），修复就永远轮不到。写不成则不启动，否则会
         # 产生「预览能跑、代码却因为缺平台必需文件而不能部署」的项目。
-        sync_result = await asyncio.to_thread(self._app_arch.sync, stack=stack)
+        sync_result = await asyncio.to_thread(self._app_arch.sync, pyproject=project)
         if sync_result.status is FileSyncStatus.FAILED:
             raise AppLaunchFailed(
                 f"The platform configuration could not be saved ({sync_result.errcode}): {sync_result.detail}"
@@ -337,8 +338,8 @@ class AppSupervisor:
         # 多少时间，不值得为跳过它去自己判断锁文件变没变。
         await sync_project_environment(self.workspace, log_path)
 
-        extra_env, pre_start_args = await self._prepare_addons(stack)
-        spec = build_app_spec(self.workspace, self.port, stack=stack, extra_env=extra_env)
+        extra_env, pre_start_args = await self._prepare_addons(project)
+        spec = build_app_spec(self.workspace, self.port, stack=project.stack, extra_env=extra_env)
 
         if pre_start_args is not None:
             await run_pre_start_command(
@@ -350,35 +351,38 @@ class AppSupervisor:
 
         return spec
 
-    async def _prepare_addons(self, stack: AppStack) -> tuple[dict[str, str], tuple[str, ...] | None]:
+    async def _prepare_addons(self, project: WorkspacePyproject) -> tuple[dict[str, str], tuple[str, ...] | None]:
         """Prepare preview add-on credentials and the required pre-start command."""
-        extra_env: dict[str, str] = {}
-        pre_start_args = None
+        addons = get_preview_addons(project)
+        # 本次启动只使用刚获取的连接信息。工作区通过回调同步后续 Shell 命令所需的变量。
+        env: dict[str, str] = {}
+        for kind in sorted(addons):
+            env.update(await self._refresh_addon_credentials(kind))
+        return env, get_addon_pre_start_args(project.stack, addons)
 
-        if stack is AppStack.DJANGO and workspace_has_mysql(self.workspace):
-            extra_env = await self._fetch_mysql_env()
-            pre_start_args = get_stack_spec(stack).pre_start_args
-
-        # 没有标记时也要清除 Shell 中残留的连接信息，保持与应用进程一致。
-        self._preview_addon_env.replace(extra_env)
-        return extra_env, pre_start_args
-
-    async def _fetch_mysql_env(self) -> dict[str, str]:
-        """Fetch preview MySQL credentials or fail the launch."""
-
+    async def _refresh_addon_credentials(self, kind: AddonKind) -> dict[str, str]:
+        """Refresh one add-on's preview credentials or fail the launch."""
+        name = AddonKind.get_choice_label(kind)
         if self._control_plane is None:
             raise AppLaunchFailed(
-                "MySQL is enabled for this project, but the control plane is not configured, "
+                f"{name} is enabled for this project, but the control plane is not configured, "
                 "so connection details cannot be fetched."
             )
 
         try:
-            return await self._control_plane.ensure_addon(MYSQL_ADDON)
+            credentials = await self._control_plane.ensure_addon(kind)
         except ControlPlaneError as exc:
             # Never include the exception's raw payload if it somehow echoed credentials; the
             # control plane's public detail is already safe for the model.
             detail = exc.detail or str(exc)
-            raise AppLaunchFailed(f"Could not get MySQL connection details: {detail}") from exc
+            raise AppLaunchFailed(f"Could not get {name} connection details: {detail}") from exc
+
+        env = filter_addon_env(kind, credentials)
+        if self.on_addon_env is not None:
+            self.on_addon_env(kind, env)
+        if not env:
+            raise AppLaunchFailed(f"No {name} connection settings were returned.")
+        return env
 
     async def _wait_until(self, predicate: Callable[[], bool], seconds: float) -> None:
         # 重启前等旧端口放开，避免立刻 bind 失败。到期没等到就继续，由后面的实听等待收场。

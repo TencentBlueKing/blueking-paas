@@ -121,12 +121,35 @@ async def aensure_addon(project: Project, kind: AddonKind, *, operator: str | No
     return await PreviewInstance(project, kind).aensure(operator=operator)
 
 
+async def aget_preview_addon_env(project: Project, kind: AddonKind) -> dict[str, str] | None:
+    """为 Runtime 读取已申请的预览实例凭据，不创建实例或修改申请记录。
+
+    :param project: 会话所属项目。
+    :param kind: 增强服务类型。
+    :return: 预览实例的连接环境变量。未申请或已释放时返回 None。
+    :raises AddonNotConfiguredError: 当前部署未配置开发者中心。
+    :raises AddonUnavailableError: 申请结果尚未确定，或暂时无法读取凭据。
+    """
+    record = await ProjectAddon.objects.afind(project, kind)
+    if record is None or record.preview_status == PreviewStatus.RELEASED:
+        return None
+    if record.preview_status != PreviewStatus.ACTIVE or not record.preview_instance_id:
+        raise AddonUnavailableError("Preview instance is not ready")
+
+    instance = await _aget_preview_instance(record)
+    if instance is None:
+        return None
+    if not instance.credentials or (kind == AddonKind.MYSQL and parse_mysql_connection(instance.credentials) is None):
+        raise AddonUnavailableError("Incomplete preview credentials")
+    return instance.credentials
+
+
 async def aget_mysql_addon(project: Project) -> MysqlAddonState:
     """查询项目是否启用了 MySQL，以及预览 / 正式环境的连接信息。
 
     只读：不会申请或刷新实例。正式环境仅在项目已发布到开发者中心且已分配实例时有连接信息。
     """
-    record = await ProjectAddon.objects.filter(project=project, kind=AddonKind.MYSQL).afirst()
+    record = await ProjectAddon.objects.afind(project, AddonKind.MYSQL)
     enabled = record is not None and record.enabled_at is not None
     preview = await _aget_preview_mysql(record)
     prod = await _aget_prod_mysql(project, enabled=enabled)
@@ -177,6 +200,17 @@ def _active_or_unavailable(
     return MysqlConnectionState.from_connection("active", connection, admin_url=_extract_admin_url(config))
 
 
+async def _aget_preview_instance(record: ProjectAddon) -> StandaloneServiceInstance | None:
+    """按已记录的实例 ID 只读查询，开发者中心确认实例不存在时返回 None。"""
+    try:
+        async with BkPaaSClient.from_settings() as client:
+            return await client.get_standalone_instance(record.preview_instance_id)
+    except BkPaaSConfigurationError as exc:
+        raise AddonNotConfiguredError("Cannot configure the developer center client") from exc
+    except (BkPaaSUnavailableError, BkPaaSApiError, httpx2.HTTPError) as exc:
+        raise AddonUnavailableError("Could not read the preview instance") from exc
+
+
 async def _aget_preview_mysql(record: ProjectAddon | None) -> MysqlConnectionState:
     # 申请中优先于开通时间：首次申请时 enabled_at 仍为空，也要报 requesting。
     if record is None or (record.preview_status != PreviewStatus.REQUESTING and record.enabled_at is None):
@@ -189,9 +223,8 @@ async def _aget_preview_mysql(record: ProjectAddon | None) -> MysqlConnectionSta
         return MysqlConnectionState.empty("released")
 
     try:
-        async with BkPaaSClient.from_settings() as client:
-            instance = await client.get_standalone_instance(record.preview_instance_id)
-    except BkPaaSConfigurationError, BkPaaSUnavailableError, BkPaaSApiError, httpx2.HTTPError:
+        instance = await _aget_preview_instance(record)
+    except AddonNotConfiguredError, AddonUnavailableError:
         logger.exception("Unable to read preview MySQL of project %s", record.project_id)
         return MysqlConnectionState.empty("unavailable")
 

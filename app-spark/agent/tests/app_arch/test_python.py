@@ -27,6 +27,8 @@ from typing import Any
 
 import pytest
 
+from app_spark_agent.app_arch.addons import AddonKind
+from app_spark_agent.app_arch.architecture import AppArchitecture
 from app_spark_agent.app_arch.files import AppArchErrorCode, FileSyncResult, FileSyncStatus
 from app_spark_agent.app_arch.python import (
     DJANGO_SCAFFOLD_FILES,
@@ -190,9 +192,9 @@ class TestInit:
         assert tuple(rendered)[-1] == "pyproject.toml"
 
 
-def load_template_settings() -> Any:
+def load_template_settings(workspace: Path = TEMPLATE) -> Any:
     """Import app-template/config/settings.py freshly under the current environment."""
-    spec = importlib.util.spec_from_file_location("template_settings", TEMPLATE / "config" / "settings.py")
+    spec = importlib.util.spec_from_file_location("template_settings", workspace / "config" / "settings.py")
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -228,11 +230,14 @@ def test_django_template_defaults_to_no_database(monkeypatch: pytest.MonkeyPatch
     _clear_template_auth_env(monkeypatch)
     loaded = load_template_settings()
     assert loaded.DATABASES == {}
+    assert not loaded.MYSQL_IN_USE
     assert loaded.SESSION_ENGINE == "django.contrib.sessions.backends.signed_cookies"
 
 
 @pytest.mark.parametrize("prefix", ["MYSQL", "GCS_MYSQL"])
-def test_django_template_builds_mysql_from_complete_env(monkeypatch: pytest.MonkeyPatch, prefix: str) -> None:
+def test_django_template_only_uses_mysql_after_opt_in(
+    monkeypatch: pytest.MonkeyPatch, prefix: str, tmp_path: Path
+) -> None:
     _clear_template_auth_env(monkeypatch)
     for suffix, value in (
         ("HOST", "10.0.0.1"),
@@ -243,7 +248,16 @@ def test_django_template_builds_mysql_from_complete_env(monkeypatch: pytest.Monk
     ):
         monkeypatch.setenv(f"{prefix}_{suffix}", value)
 
-    loaded = load_template_settings()
+    sync_python_project(tmp_path, "demo")
+    before = load_template_settings(tmp_path)
+    assert before.DATABASES == {}
+    assert not before.MYSQL_ENABLED
+    assert before.MYSQL_IN_USE
+    assert before.AUTH_USER_MODEL == "bkpaas_auth.User"
+
+    assert AppArchitecture(tmp_path).use_addon(AddonKind.MYSQL).status is FileSyncStatus.SYNCED
+    loaded = load_template_settings(tmp_path)
+    assert loaded.MYSQL_ENABLED
     db = loaded.DATABASES["default"]
     assert db["ENGINE"] == "django.db.backends.mysql"
     assert db["HOST"] == "10.0.0.1"
@@ -252,11 +266,14 @@ def test_django_template_builds_mysql_from_complete_env(monkeypatch: pytest.Monk
     assert db["CONN_HEALTH_CHECKS"] is True
 
 
-def test_django_template_rejects_partial_mysql_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_django_template_rejects_partial_mysql_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _clear_template_auth_env(monkeypatch)
     monkeypatch.setenv("MYSQL_HOST", "10.0.0.1")
+    sync_python_project(tmp_path, "demo")
+    assert load_template_settings(tmp_path).DATABASES == {}
+    assert AppArchitecture(tmp_path).use_addon(AddonKind.MYSQL).status is FileSyncStatus.SYNCED
     with pytest.raises(RuntimeError, match="Incomplete MySQL"):
-        load_template_settings()
+        load_template_settings(tmp_path)
 
 
 def test_django_template_settings_switch_by_bkpaas_environment(monkeypatch: pytest.MonkeyPatch) -> None:

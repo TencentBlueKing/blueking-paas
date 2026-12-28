@@ -31,7 +31,7 @@ import pytest
 from django.test import Client
 from django.utils import timezone
 
-from app_spark_api.addons.constants import PreviewStatus
+from app_spark_api.addons.constants import AddonKind, PreviewStatus
 from app_spark_api.addons.models import ProjectAddon
 from app_spark_api.agent.conversations.models import Conversation
 from app_spark_api.agent.conversations.tokens import mint_state_token
@@ -59,19 +59,20 @@ def conversation(spark_project, bk_user) -> Conversation:
     return Conversation.objects.create_for_project(spark_project, owner=bk_user.pk)
 
 
-def ensure(
+def call_addon(
     conversation: Conversation,
     token: str | None = None,
     *,
     path_conversation: Conversation | None = None,
     kind: str = "mysql",
+    method: str = "POST",
 ):
     """Call the endpoint for ``path_conversation`` holding ``conversation``'s token, as a Runtime would."""
     if token is None:
         token = mint_state_token(conversation.id, epoch=conversation.state_epoch)
     target = path_conversation or conversation
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    return Client().post(f"/api/internal/conversations/{target.id}/addons/{kind}/", headers=headers)
+    return Client().generic(method, f"/api/internal/conversations/{target.id}/addons/{kind}/", headers=headers)
 
 
 def preview_status() -> str:
@@ -81,7 +82,7 @@ def preview_status() -> str:
 def test_the_first_call_enables_the_addon_and_returns_its_env(
     conversation, bk_user, fake_standalone_services: FakeStandaloneServices
 ):
-    response = ensure(conversation)
+    response = call_addon(conversation)
 
     assert response.status_code == HTTPStatus.OK, response.content
     instance_id = fake_standalone_services.instance_for("preview-spark-demo")
@@ -98,21 +99,22 @@ def test_another_conversation_of_the_project_gets_the_same_instance(
 ):
     other = Conversation.objects.create_for_project(spark_project, owner=bk_user.pk)
 
-    first = ensure(conversation)
-    second = ensure(other)
+    first = call_addon(conversation)
+    second = call_addon(other)
 
     assert second.status_code == HTTPStatus.OK
     assert second.json() == first.json()
     assert fake_standalone_services.provisioned == 1
 
 
-def test_a_token_cannot_enable_an_addon_for_another_project(
-    conversation, bk_user, fake_standalone_services: FakeStandaloneServices
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_a_token_cannot_access_an_addon_for_another_project(
+    method, conversation, bk_user, fake_standalone_services: FakeStandaloneServices
 ):
     other_project = make_project("other-demo", bk_user)
     foreign = Conversation.objects.create_for_project(other_project, owner=bk_user.pk)
 
-    response = ensure(conversation, path_conversation=foreign)
+    response = call_addon(conversation, path_conversation=foreign, method=method)
 
     assert response.status_code == HTTPStatus.NOT_FOUND
     assert response.json()["code"] == "CONVERSATION_NOT_FOUND"
@@ -124,26 +126,30 @@ def test_a_token_cannot_enable_an_addon_for_another_project(
 def test_a_caller_without_a_valid_token_is_unauthenticated(
     conversation, fake_standalone_services: FakeStandaloneServices, token
 ):
-    response = ensure(conversation, token)
+    response = call_addon(conversation, token)
 
     assert response.status_code == HTTPStatus.UNAUTHORIZED
     assert fake_standalone_services.requests == []
 
 
-def test_a_revoked_token_is_refused(conversation, fake_standalone_services: FakeStandaloneServices):
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_a_revoked_token_is_refused(method, conversation, fake_standalone_services: FakeStandaloneServices):
     stale = mint_state_token(conversation.id, epoch=conversation.state_epoch)
     Conversation.objects.filter(pk=conversation.pk).update(state_epoch=conversation.state_epoch + 1)
 
-    response = ensure(conversation, stale)
+    response = call_addon(conversation, stale, method=method)
 
     assert response.status_code == HTTPStatus.NOT_FOUND
     assert fake_standalone_services.requests == []
 
 
-def test_a_closed_conversation_cannot_enable_an_addon(conversation, fake_standalone_services: FakeStandaloneServices):
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_a_closed_conversation_cannot_access_an_addon(
+    method, conversation, fake_standalone_services: FakeStandaloneServices
+):
     Conversation.objects.filter(pk=conversation.pk).update(closed_at=timezone.now())
 
-    response = ensure(conversation)
+    response = call_addon(conversation, method=method)
 
     assert response.status_code == HTTPStatus.CONFLICT
     assert response.json()["code"] == "CONVERSATION_CLOSED"
@@ -155,7 +161,7 @@ def test_a_deployment_without_a_plan_answers_readably(conversation, fake_standal
         400, json={"code": "STANDALONE_SERVICE_NOT_CONFIGURED", "detail": "plan abc-123 is disabled"}
     )
 
-    response = ensure(conversation)
+    response = call_addon(conversation)
 
     assert response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
     assert response.json() == {
@@ -172,7 +178,7 @@ def test_a_failed_provision_answers_with_a_retryable_error(
         400, json={"code": "CANNOT_PROVISION_INSTANCE", "detail": "mysql-01 refused the connection"}
     )
 
-    response = ensure(conversation)
+    response = call_addon(conversation)
 
     assert response.status_code == HTTPStatus.BAD_GATEWAY
     assert response.json()["code"] == "ADDON_UNAVAILABLE"
@@ -185,7 +191,7 @@ def test_a_key_conflict_is_an_internal_error(conversation, fake_standalone_servi
         409, json={"code": "STANDALONE_SERVICE_KEY_CONFLICT", "detail": "key used with plan abc-123"}
     )
 
-    response = ensure(conversation)
+    response = call_addon(conversation)
 
     assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
     assert response.json()["code"] == "INTERNAL_SERVER_ERROR"
@@ -196,8 +202,77 @@ def test_a_key_conflict_is_an_internal_error(conversation, fake_standalone_servi
 def test_an_unknown_kind_is_refused_without_calling_the_developer_center(
     conversation, fake_standalone_services: FakeStandaloneServices
 ):
-    response = ensure(conversation, kind="redis")
+    response = call_addon(conversation, kind="redis")
 
     assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, response.content
     assert response.json()["code"] == "VALIDATION_ERROR"
     assert fake_standalone_services.requests == []
+
+
+def test_get_recovers_the_project_instance_without_writes(
+    conversation, spark_project, bk_user, fake_standalone_services
+):
+    first = call_addon(conversation)
+    assert first.status_code == HTTPStatus.OK
+    record = ProjectAddon.objects.values().get()
+    other = Conversation.objects.create_for_project(spark_project, owner=bk_user.pk)
+
+    response = call_addon(other, method="GET")
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.json() == first.json()
+    assert response["Cache-Control"] == "no-store"
+    assert ProjectAddon.objects.values().get() == record
+    assert [req.method for req in fake_standalone_services.requests] == ["POST", "GET"]
+    assert fake_standalone_services.requests[-1].url.path.endswith(f"/instances/{record['preview_instance_id']}/")
+
+
+def test_get_without_an_instance_does_not_provision(conversation, fake_standalone_services):
+    response = call_addon(conversation, method="GET")
+    assert response.status_code == HTTPStatus.NOT_FOUND
+    assert response.json()["code"] == "ADDON_NOT_PROVISIONED"
+    assert not ProjectAddon.objects.exists()
+    assert not fake_standalone_services.requests
+
+
+def test_get_during_provision_is_retryable(conversation, spark_project, fake_standalone_services):
+    ProjectAddon.objects.mark_requesting(spark_project, AddonKind.MYSQL)
+    response = call_addon(conversation, method="GET")
+    assert response.json()["code"] == "ADDON_UNAVAILABLE"
+    assert preview_status() == PreviewStatus.REQUESTING
+    assert not fake_standalone_services.requests
+
+
+def test_get_does_not_recreate_a_missing_instance(conversation, fake_standalone_services):
+    assert call_addon(conversation).status_code == HTTPStatus.OK
+    fake_standalone_services.instances.clear()
+
+    response = call_addon(conversation, method="GET")
+
+    assert response.status_code == HTTPStatus.NOT_FOUND
+    assert response.json()["code"] == "ADDON_NOT_PROVISIONED"
+    assert not fake_standalone_services.instances
+    assert preview_status() == PreviewStatus.ACTIVE
+
+
+@pytest.mark.parametrize("upstream_status", [200, 503])
+def test_get_does_not_return_incomplete_credentials_or_upstream_errors(
+    conversation, fake_standalone_services, upstream_status
+):
+    assert call_addon(conversation).status_code == HTTPStatus.OK
+    instance_id = ProjectAddon.objects.get().preview_instance_id
+    fake_standalone_services.failure = httpx2.Response(
+        upstream_status,
+        json={
+            "instance_id": instance_id,
+            "credentials": {"MYSQL_PASSWORD": "private-value"},
+            "detail": "private-value",
+        },
+    )
+
+    response = call_addon(conversation, method="GET")
+
+    assert response.status_code == HTTPStatus.BAD_GATEWAY
+    assert response.json()["code"] == "ADDON_UNAVAILABLE"
+    assert b"private-value" not in response.content
+    assert preview_status() == PreviewStatus.ACTIVE

@@ -14,14 +14,10 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-"""Application stack registry and workspace stack detection."""
+"""Application stack registry for preview, deployment, and agent instructions."""
 
-import re
-import tomllib
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
-from typing import Any, cast
 
 
 class AppStack(StrEnum):
@@ -33,9 +29,6 @@ class AppStack(StrEnum):
 
 
 DEFAULT_APP_STACK = AppStack.DJANGO
-
-# Split PEP 508 dependency strings such as "django>=6.0.8,<6.1", "uvicorn[standard]==0.54.0", or "pkg@url".
-_DEP_NAME_SPLIT = re.compile(r"[\s<>=!~;\[@(]")
 
 
 @dataclass(frozen=True)
@@ -105,23 +98,25 @@ DJANGO_INSTRUCTIONS = """
 - Put domain models, views, forms, and URLs into one or more Django apps (created with
   `uv run python manage.py startapp <app_name>` or hand-written) and register them in
   `INSTALLED_APPS` and `config/urls.py`;
-- A new project has NO database until MySQL is enabled. When the user needs data that must survive
-  across requests or restarts, call `enable_mysql` FIRST, then define models and create migrations.
-  Do NOT call `enable_mysql` for apps that only keep data in memory, files, or cookies;
-- After `enable_mysql`, and after adding or modifying models, ALWAYS create migrations with
-  `uv run python manage.py makemigrations --noinput` and apply them with
-  `uv run python manage.py migrate --noinput`. Commit the migration files in `migrations/`; the
-  launcher also runs `manage.py migrate --noinput` before starting when MySQL is enabled;
-- Maintain schema ONLY through Django models and migrations. NEVER write raw DDL (CREATE/ALTER
-  TABLE) by hand. New fields MUST be nullable or carry a default so
-  `makemigrations --noinput` can run unattended;
-- Access the database through Django ORM only. NEVER import a MySQL driver directly or hard-code
-  connection settings — `config/settings.py` reads `MYSQL_*` / `GCS_MYSQL_*` from the environment;
-- NEVER query the database at module import time or inside `AppConfig.ready()` (put seed data in
-  Django data migrations instead): PaaS buildpack runs `manage.py collectstatic` before migrations;
 - Keep HTML, CSS and JavaScript in their own files: templates under `templates/` (or app
   `templates/`), static assets under `static/`. Avoid embedding large blocks of HTML, CSS, or
   JavaScript in Python string literals.
+
+### Database
+
+- New Django projects have no database by default.
+- `provision_addon(kind="mysql")` creates or reuses preview MySQL and caches its credentials.
+   If you want to use the database, you need to call `use_addon(kind="mysql")` later.
+- `use_addon(kind="mysql")` declares MySQL for this version. Subsequent shell commands receive
+  cached credentials. The next `launch_app` refreshes credentials and runs existing migrations.
+- The preview database account only has privileges on its
+  assigned database and cannot create additional databases.
+- Once MySQL is enabled, it's the only supported database engine. Do not use SQLite.
+- The Django template configures DATABASES automatically from
+  platform-provided environment variables.
+- Preview and deployment apply existing migrations automatically.
+  They do not generate migration files. Include Django migrations
+  with any database schema changes.
 
 ### Frontend
 
@@ -229,111 +224,3 @@ _STACK_SPECS: dict[AppStack, StackSpec] = {
 def get_stack_spec(stack: AppStack) -> StackSpec:
     """Return the StackSpec registered for stack."""
     return _STACK_SPECS[stack]
-
-
-class WorkspaceStackDetector:
-    """Decide which application stack one workspace uses."""
-
-    def __init__(self, workspace: Path) -> None:
-        self._workspace = workspace
-
-    def resolve(self) -> AppStack:
-        """Determine which application stack this workspace belongs to."""
-
-        data = self._load_pyproject()
-
-        # Explicit [tool.app-spark] marker written by init_project always wins.
-        declared = self._read_declared_template(data)
-        if declared is not None:
-            return declared
-
-        # Legacy workspaces predate [tool.app-spark]; infer from dependencies first.
-        deps = self._read_dependency_names(data)
-        has_django = "django" in deps
-        has_fastapi = "fastapi" in deps
-
-        # If both frameworks appear without an explicit marker, use manage.py as the tie-breaker so
-        # adding django to a legacy FastAPI project without a Django skeleton does not flip its stack.
-        if has_django and has_fastapi:
-            return AppStack.DJANGO if (self._workspace / "manage.py").is_file() else AppStack.FASTAPI
-
-        if has_django:
-            return AppStack.DJANGO
-
-        if has_fastapi:
-            return AppStack.FASTAPI
-
-        # Fallback when pyproject.toml is absent, malformed, or names neither framework.
-        if (self._workspace / "manage.py").is_file():
-            return AppStack.DJANGO
-
-        if (self._workspace / "main.py").is_file():
-            return AppStack.FASTAPI
-
-        return DEFAULT_APP_STACK
-
-    def _load_pyproject(self) -> dict[str, Any]:
-        """Read this workspace's pyproject.toml, or an empty mapping when it is absent or invalid."""
-
-        pyproject_path = self._workspace / "pyproject.toml"
-        if not pyproject_path.is_file():
-            return {}
-
-        # Malformed TOML must not crash stack detection; callers fall back to file markers or let
-        # uv sync surface the exact syntax error to the model.
-        try:
-            return tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
-            return {}
-
-    def _read_declared_template(self, data: dict[str, Any]) -> AppStack | None:
-        """Read the explicit [tool.app-spark].template marker when present and valid."""
-
-        tool = self._as_str_dict(data.get("tool"))
-        if tool is None:
-            return None
-
-        app_spark = self._as_str_dict(tool.get("app-spark"))
-        if app_spark is None:
-            return None
-
-        raw_template = app_spark.get("template")
-        if not isinstance(raw_template, str):
-            return None
-
-        try:
-            return AppStack(raw_template.strip().lower())
-        except ValueError:
-            return None
-
-    def _read_dependency_names(self, data: dict[str, Any]) -> set[str]:
-        """Extract normalized lowercase package names from project.dependencies."""
-
-        project = self._as_str_dict(data.get("project"))
-        if project is None:
-            return set()
-
-        dependencies = project.get("dependencies")
-        if not isinstance(dependencies, list):
-            return set()
-
-        return {
-            _DEP_NAME_SPLIT.split(dep.strip(), maxsplit=1)[0].lower()
-            for dep in cast(list[Any], dependencies)
-            if isinstance(dep, str) and dep.strip()
-        }
-
-    @staticmethod
-    def _as_str_dict(value: Any) -> dict[str, Any] | None:
-        """Narrow a parsed TOML table to dict[str, Any] for strict type checking."""
-
-        if not isinstance(value, dict):
-            return None
-
-        return cast(dict[str, Any], value)
-
-
-def resolve_workspace_stack(workspace: Path) -> AppStack:
-    """Determine which application stack workspace belongs to."""
-
-    return WorkspaceStackDetector(workspace).resolve()

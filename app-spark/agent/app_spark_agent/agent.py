@@ -32,8 +32,7 @@ from pydantic_ai_harness.repo_context import RepoContext
 from pydantic_ai_harness.shell import LLM_API_KEY_ENV_PATTERNS
 
 from app_spark_agent import settings
-from app_spark_agent.app_arch.stacks import resolve_workspace_stack
-from app_spark_agent.app_supervisor.preview_addons import PreviewAddonEnv
+from app_spark_agent.app_arch.pyproject import WorkspacePyproject
 from app_spark_agent.app_supervisor.project_env import uv_environ
 from app_spark_agent.bkaidev.auth import (
     OPENAI_API_KEY_PLACEHOLDER,
@@ -43,10 +42,11 @@ from app_spark_agent.bkaidev.auth import (
 from app_spark_agent.control_plane import ControlPlaneClient
 from app_spark_agent.fake_model import FAKE_MODEL_PREFIX, build_fake_model
 from app_spark_agent.tools import (
-    build_enable_mysql_tool,
     build_init_project_tool,
+    build_provision_addon_tool,
     build_read_app_log_tool,
     build_sync_platform_config_tool,
+    build_use_addon_tool,
 )
 from app_spark_agent.workspace import DynamicEnvWorkspace
 
@@ -257,12 +257,11 @@ def build_run_usage_limits() -> tuple[UsageLimits, WarnNearLimits[object] | None
 
 
 def create_agent(
-    workspace: str | Path,
+    workspace: str | Path | DynamicEnvWorkspace,
     *,
     state_dir: Path | None = None,
     extra_tools: Sequence[Any] = (),
     control_plane: ControlPlaneClient | None = None,
-    preview_addon_env: PreviewAddonEnv | None = None,
 ) -> Agent[None, str | DeferredToolRequests]:
     """Create the coding agent scoped to workspace.
 
@@ -273,23 +272,23 @@ def create_agent(
     is for local development and tests only). The application log tool reads one path outside
     both workspace and state_dir.
 
-    :param workspace: Existing directory the agent may inspect and modify.
+    :param workspace: Existing project directory or the Runtime's shared command workspace.
     :param state_dir: Conversation state directory; the log tool must not point inside it.
     :param extra_tools: Further tools to register, already in the harness's form; a caller
         holding a tools.LaunchTool hands over its as_tool(). The instructions name launch_app
         unconditionally, so omitting it leaves the model hunting for a tool it was told to use.
-        Workspace-bound read, init, platform configuration, and enable_mysql tools are added here.
-    :param control_plane: Optional client used by enable_mysql to provision preview add-ons.
-    :param preview_addon_env: Shared in-memory add-on credentials; created when omitted.
+        Workspace-bound read, init, platform configuration, and add-on tools are added here.
+    :param control_plane: Optional control-plane client for provisioning and reading preview add-ons.
     :return: A configured Pydantic AI coding agent.
     :raises NotADirectoryError: If workspace is not an existing directory.
     """
-    workspace_path = Path(workspace).expanduser().resolve(strict=True)
+    if not isinstance(workspace, DynamicEnvWorkspace):
+        workspace = DynamicEnvWorkspace(Path(workspace).expanduser().resolve(strict=True))
+    workspace_path = workspace.path
     if not workspace_path.is_dir():
         raise NotADirectoryError(f"Workspace is not a directory: {workspace_path}")
 
     resolved_state = state_dir.expanduser().resolve() if state_dir is not None else None
-    addon_env = preview_addon_env if preview_addon_env is not None else PreviewAddonEnv()
 
     # 对话和压缩共用这一个实例，每轮换模型时 build_run_model 也从它身上取客户端。
     model = build_model()
@@ -299,18 +298,15 @@ def create_agent(
         build_read_app_log_tool(workspace=workspace_path, state_dir=resolved_state),
         build_init_project_tool(workspace_path),
         build_sync_platform_config_tool(workspace_path),
-        build_enable_mysql_tool(
-            workspace_path,
-            control_plane=control_plane,
-            preview_addon_env=addon_env,
-        ),
+        build_provision_addon_tool(workspace, control_plane=control_plane),
+        build_use_addon_tool(workspace, control_plane=control_plane),
         *extra_tools,
     ]
 
     capabilities: list[AbstractCapability[object]] = [
         # 文件工具、shell、RepoContext 都经 ctx.workspace 访问，工作目录只能设在这里：它们自己的
         # cwd / workspace_dir 已被 harness 弃用并忽略，留着也不生效。FileSystem 的边界默认就是它。
-        DynamicEnvWorkspace(workspace_path, env_provider=addon_env.as_dict),
+        workspace,
         FileSystem(),
         Shell(
             # 静态环境交给 Shell 过滤，增强服务的连接信息由工作区在执行命令时补充。
@@ -341,7 +337,7 @@ def create_agent(
     # 动态按 workspace 决定技术栈指令：Agent 在 Runtime 启动时构造，而历史项目的代码要到
     # POST /workspace/restore 才落盘。每轮动态解析，存量 FastAPI 项目才不会拿到 Django 指令。
     def resolve_instructions() -> str:
-        return settings.build_instructions(resolve_workspace_stack(workspace_path))
+        return settings.build_instructions(WorkspacePyproject(workspace_path).stack)
 
     return Agent(
         model,

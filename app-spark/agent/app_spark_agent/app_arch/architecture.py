@@ -40,12 +40,14 @@ deployment port, not the port the preview happens to run on.
 
 from pathlib import Path
 
+from app_spark_agent.app_arch.addons import AddonKind
 from app_spark_agent.app_arch.app_desc import APP_DESC_FILENAME, sync_app_desc
 from app_spark_agent.app_arch.files import (
     FileSyncResult,
     FileSyncStatus,
     merge_sync_results,
 )
+from app_spark_agent.app_arch.pyproject import WorkspacePyproject
 from app_spark_agent.app_arch.python import (
     PYTHON_VERSION_FILENAME,
     sync_python_project,
@@ -70,9 +72,26 @@ class AppArchitecture:
 
         return merge_sync_results(project, self.sync())
 
-    def sync(self, *, stack: AppStack | None = None) -> FileSyncResult:
+    def use_addon(self, kind: AddonKind) -> FileSyncResult:
+        """Declare an add-on in this version and update its deployment hooks."""
+        project = WorkspacePyproject(self.workspace)
+        if not project.exists():
+            return FileSyncResult(status=FileSyncStatus.FAILED, detail="Create the project with init_project first.")
+
+        if project.stack is not AppStack.DJANGO:
+            return FileSyncResult(status=FileSyncStatus.FAILED, detail="Only Django projects support this add-on.")
+
+        changed = project.add_addon(kind)
+        project.save()
+        result = sync_app_desc(project)
+        if changed and result.status is FileSyncStatus.FAILED:
+            # A failed opt-in must not turn on the add-on on the next preview or release.
+            project.restore()
+        return result
+
+    def sync(self, *, pyproject: WorkspacePyproject | None = None) -> FileSyncResult:
         """Create or repair the generated architecture files without touching the project baseline."""
         return merge_sync_results(
-            sync_app_desc(self.workspace, stack=stack),
+            sync_app_desc(pyproject or WorkspacePyproject(self.workspace)),
             sync_python_version(self.workspace),
         )

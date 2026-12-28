@@ -15,6 +15,7 @@ from typing import Any, cast
 
 import httpx2
 
+from app_spark_agent.app_arch.addons import AddonKind
 from app_spark_agent.state import Channel
 
 # How long a single ingest call may take. Generous because a context document can be several
@@ -229,7 +230,7 @@ class ControlPlaneClient:
 
         return bytes(body)
 
-    async def ensure_addon(self, kind: str) -> dict[str, str]:
+    async def ensure_addon(self, kind: AddonKind) -> dict[str, str]:
         """Open (or reclaim) a preview add-on and return its connection environment variables.
 
         :param kind: Add-on kind registered on the control plane (for example mysql).
@@ -239,17 +240,31 @@ class ControlPlaneClient:
         """
         path = f"{ADDONS_PATH}/{kind}/"
         payload = await self._send("POST", path, {})
-        env = payload.get("env")
-        if not isinstance(env, dict) or not env:
-            raise ControlPlaneError(f"unreadable addon response from {path}: env must be a non-empty object")
-        return {str(key): str(value) for key, value in cast(dict[Any, Any], env).items()}
+        return _read_addon_env(payload, path)
+
+    async def get_addon_env(self, kind: AddonKind) -> dict[str, str] | None:
+        """Read an existing preview instance's credentials without provisioning one.
+
+        :param kind: Add-on kind registered on the control plane.
+        :return: Connection variables, or None if the project has no such preview instance.
+        :raises ControlPlaneError: If the lookup failed or the credentials are unreadable.
+        """
+        path = f"{ADDONS_PATH}/{kind}/"
+        try:
+            payload = await self._send("GET", path)
+        except ControlPlaneError as exc:
+            # A revoked conversation token also returns 404. Only this code means no instance.
+            if exc.code == "ADDON_NOT_PROVISIONED":
+                return None
+            raise
+        return _read_addon_env(payload, path)
 
     async def aclose(self) -> None:
         """Release the underlying connection pools."""
         await self._client.aclose()
         await self._anonymous_client.aclose()
 
-    async def _send(self, method: str, path: str, body: dict[str, Any]) -> dict[str, Any]:
+    async def _send(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         """Perform one control-plane call and return its decoded body."""
         try:
             response = await self._client.request(method, path, json=body)
@@ -263,10 +278,17 @@ class ControlPlaneClient:
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise ControlPlaneError(f"the control plane answered {path} with non-JSON") from exc
         if not isinstance(payload, dict):
-            raise ControlPlaneError(f"expected a JSON object from {path}, got {payload!r}")
+            raise ControlPlaneError(f"expected a JSON object from {path}")
         # `Response.json()` is `Any`, so narrowing it to a dict leaves the key and value types
         # unknown; this is the one place that names them.
         return cast(dict[str, Any], payload)
+
+
+def _read_addon_env(payload: dict[str, Any], path: str) -> dict[str, str]:
+    env = payload.get("env")
+    if not isinstance(env, dict) or not env:
+        raise ControlPlaneError(f"unreadable addon response from {path}: env must be a non-empty object")
+    return {str(key): str(value) for key, value in cast(dict[Any, Any], env).items()}
 
 
 def _read_int(payload: dict[str, Any], key: str) -> int:

@@ -29,6 +29,7 @@ from app_spark_api.addons.exceptions import AddonNotConfiguredError
 from app_spark_api.addons.models import ProjectAddon
 from app_spark_api.addons.specs import get_addon_spec
 from app_spark_api.infras.bk_paas import BkPaaSApiError, BkPaaSClient, BkPaaSError, CreatedApp
+from app_spark_api.publication import packaging
 from app_spark_api.publication.constants import PublicationStage
 from app_spark_api.publication.models import BkPaaSAppBinding, PublicationTask
 from app_spark_api.publication.steps.errors import (
@@ -79,7 +80,7 @@ async def bind_app(
             logger.exception("Recording developer center app %s of project %s failed", app.code, project.pk)
             raise PublicationStepError(MSG_APP_NOT_RECORDED.format(code=app.code), FailureCause.INTERNAL) from exc
 
-    await _bind_enabled_addons(project, binding, client)
+    await _bind_version_addons(project, task.version_id, binding, client)
     await advance_stage(task, PublicationStage.PACKAGING)
 
 
@@ -90,15 +91,24 @@ def _record_app(project: Project, app: CreatedApp) -> BkPaaSAppBinding:
     )
 
 
-async def _bind_enabled_addons(project: Project, binding: BkPaaSAppBinding, client: BkPaaSClient) -> None:
-    """项目用到了的增强服务为应用逐个绑定，没用到时跳过。
+async def _bind_version_addons(
+    project: Project, version_id: str, binding: BkPaaSAppBinding, client: BkPaaSClient
+) -> None:
+    """只绑定项目已申请且本次发布版本声明使用的服务。不会解绑其他版本已使用的服务。"""
+    provisioned = {
+        kind async for kind in ProjectAddon.objects.enabled().filter(project=project).values_list("kind", flat=True)
+    }
+    if not provisioned:
+        return
 
-    开发者中心那边已绑定时直接成功，所以每次发布都绑一次：首次发布之后才开通服务的项目，再次发布时补上。
-    绑定失败时不提交部署，线上版本不受影响。
-    """
-    async for record in ProjectAddon.objects.enabled().filter(project=project):
+    try:
+        used = await packaging.aget_version_addons(project, version_id)
+    except packaging.SourcePackagingError as exc:
+        raise PublicationStepError(str(exc), FailureCause.UNAVAILABLE) from exc
+
+    for kind in sorted(provisioned & used):
         try:
-            service_name = get_addon_spec(AddonKind(record.kind)).service_name
+            service_name = get_addon_spec(AddonKind(kind)).service_name
         except AddonNotConfiguredError as exc:
             raise PublicationStepError(
                 MSG_BIND_SERVICE_FAILED.format(reason=str(exc)), FailureCause.MISCONFIGURED

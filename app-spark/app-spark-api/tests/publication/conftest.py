@@ -47,11 +47,16 @@ def packager(monkeypatch, settings) -> None:
     async def latest_version(project):
         return "v2"
 
+    async def version_addons(project, version_id):
+        # v1 保持无库，v2 才接入 MySQL，两个版本共享项目申请的实例。
+        return {"v1": frozenset(), "v2": frozenset({"mysql"})}[version_id]
+
     async def package_version(project, version_id):
         return PackagedSource(f"{version_id}-abc1234", f"https://bkrepo.example.com/{version_id}")
 
     monkeypatch.setattr("app_spark_api.publication.packaging.aversion_exists", version_exists)
     monkeypatch.setattr("app_spark_api.publication.packaging.alatest_version", latest_version)
+    monkeypatch.setattr("app_spark_api.publication.packaging.aget_version_addons", version_addons)
     monkeypatch.setattr("app_spark_api.publication.packaging.apackage_version", package_version)
 
 

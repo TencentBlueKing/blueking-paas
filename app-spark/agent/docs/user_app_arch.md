@@ -29,16 +29,9 @@ Agent 在 workspace 里写的应用，怎么组织、怎么管依赖、怎么在
 - **模板与提示词是一对**：提示词按当前工作区识别出的技术栈动态拼装（新项目默认 Django，存量项目自动切回 FastAPI）。
   提示词里写着新项目的起始包清单，模型以为有什么，模板里就得有什么。改模板依赖的步骤见 `AGENTS.md`。
 - **加依赖**：模型在 Shell 里 `uv add` / `uv remove`，用户提出就允许，不设白名单；不用 pip、不写 `requirements.txt`。
-- **默认无数据库**：Django 模板用签名 Cookie 保存会话，预览使用内存用户。用户要求启用数据库或所需功能依赖持久化时调用 `enable_mysql`，
-  将 `mysql` 写入 `pyproject.toml` 的 `[tool.app-spark].addons`。此后预览和部署都使用 Django ORM 用户，支持用户外键。
-- **开通数据库和开发功能分开处理**：用户只要求启用或初始化数据库时，Agent 调用 `enable_mysql`，再调用 `launch_app`
-  应用已有迁移并验证预览。保持业务代码和测试不变，不生成新迁移或写入示例数据。只有用户要求的功能涉及模型变更时，
-  才为这些变更生成并应用迁移。
-- **MySQL 使用限制**：预览账号只能访问已分配的库，无权新建其他数据库，包括 Django 默认的 `test_<库名>`。
-  禁止用预览库或正式库充当测试库。启用 MySQL 后，即使测试也不能切换到 SQLite。新项目模板若检测到已注入
-  MySQL 且配置了 SQLite，会在 Django 初始化时报错。
-- **launch 前对齐与迁移**：每次 launch（含自动重拉）先 `uv sync` 一次，只有标记了 MySQL 的 Django 项目才会
-  从控制面获取预览库连接信息、注入 Shell 和应用进程，并执行 `python manage.py migrate --noinput`。
+- **默认无数据库**。Django 模板用签名 Cookie 保存会话，预览使用内存用户。MySQL 驱动 PyMySQL 随模板预装。
+- **launch 前对齐与迁移**：每次 launch（含自动重拉）先 `uv sync` 一次，只有声明了 MySQL 的 Django 项目才会
+  从控制面刷新预览库凭据，注入迁移和应用进程，并执行 `python manage.py migrate --noinput`。
   `uv sync` 不加 `--frozen`：模型手改了 `pyproject.toml` 却没重新锁时，就地重锁比报错更直接，`uv.lock` 因此可能在 launch
   时被改写，随这一轮一起保存。
 - **Agent 与项目的环境隔离**：Shell 和用户应用的 `PATH` 都去掉 Agent 自己的 venv。否则裸 `python -c "import fastapi"`
@@ -49,6 +42,38 @@ Agent 在 workspace 里写的应用，怎么组织、怎么管依赖、怎么在
 - **包源**：Shell 和 launch 用同一个包源，模型 `uv add` 解析到的就是 launch 装的。模板的锁文件是对着缺省包源锁的，
   见 [ref_settings.md](ref_settings.md#app_spark_agent_package_index_url)。
 - **缓存预热**：镜像构建时对模板 `uv sync` 一次再删掉 `.venv`，只留 uv 缓存，新项目首次 sync 不必联网下载。
+
+## 增强服务的申请和接入
+
+实例归项目所有，使用声明跟随代码版本。新增增强服务也沿用这两个阶段。
+
+| 阶段 | MySQL 工具 | 作用 |
+| --- | --- | --- |
+| 申请实例 | `provision_addon(kind="mysql")` | 申请或复用预览实例，将凭据缓存在当前 Runtime 的内存中。项目文件和使用声明保持原样。 |
+| 应用接入 | `use_addon(kind="mysql")` | 在 `pyproject.toml` 的 `[tool.app-spark].addons` 中记录 `mysql`，同步 `app_desc.yaml` 的 `preRelease` 迁移钩子。 |
+
+仅申请实例时到第一步即可。两步都不生成业务模型或迁移文件，也不执行迁移。
+
+`use_addon` 优先使用当前 Runtime 缓存的凭据。缓存为空时，它向控制面发起只读查询
+`GET /api/internal/conversations/{conversation_id}/addons/{kind}/`。控制面按会话所属项目的预览实例 ID
+从开发者中心获取凭据，不保存密码。即使申请后 Runtime 被回收，也可以直接调用 `use_addon` 接入原实例。
+只有确认没有实例时才提示调用 `provision_addon`。查询失败时保留项目文件原状。
+
+- Shell 每次执行命令都读取当前版本的 `[tool.app-spark].addons`，仅注入已声明服务的缓存凭据。
+  切回无库版本后，下一条命令就不再收到 MySQL 变量，已申请的实例和缓存仍保留。
+- `launch_app` 按相同声明刷新凭据并启动应用。Runtime 重建后，已接入的项目可通过启动预览恢复缓存。
+- Django 模板依据版本声明和连接环境变量配置数据库。接入后通过 `launch_app` 重启，执行现有迁移并使用 Django ORM 用户。
+- 正式发布只绑定项目已成功申请过、且发布标签对应的 `pyproject.toml` 声明使用的服务。
+  发布无库版本时保留已有绑定和数据。模板不会因为收到过往版本的凭据就启用数据库。
+- MySQL 预览账号只拥有所分配库的权限，无法创建其他库，包括 Django 默认的 `test_<库名>`。
+  当前版本声明使用 MySQL 或已注入 MySQL 凭据时，Django 模板禁止使用 SQLite。
+  Runtime 重建后尚未恢复凭据时，版本声明仍然生效。
+
+Runtime 创建默认 Agent 时，工具和 Shell 共用一个 `DynamicEnvWorkspace`。申请和接入工具调用
+`workspace.set_addon_env(kind, env)` 更新指定服务的连接变量，移除该服务已失效的字段。
+`AppSupervisor` 为本次启动准备环境变量后，通过 `on_addon_env` 回调更新同一工作区。
+扩展其他服务时，注册服务类型和允许注入的连接字段，其他服务的凭据保持不变。
+申请工具只负责实例和凭据缓存，应用所需的依赖、部署钩子及启动行为归接入阶段管理。版本中只记录服务类型。
 
 ## 平台配置
 

@@ -18,8 +18,9 @@
 
 from pathlib import Path
 
-from app_spark_agent.app_arch.addons import workspace_has_mysql
+from app_spark_agent.app_arch.addons import AddonKind
 from app_spark_agent.app_arch.files import FileSyncResult, sync_text_files
+from app_spark_agent.app_arch.pyproject import WorkspacePyproject
 from app_spark_agent.app_arch.python import build_proc_command
 from app_spark_agent.app_arch.stacks import DEFAULT_APP_STACK, AppStack, resolve_workspace_stack
 
@@ -67,10 +68,13 @@ module:
 {hooks}"""
 
 
-def sync_app_desc(workspace: Path, *, stack: AppStack | None = None) -> FileSyncResult:
+def sync_app_desc(
+    workspace: Path, *, stack: AppStack | None = None, pyproject: WorkspacePyproject | None = None
+) -> FileSyncResult:
     """Create or repair the Developer Center application description for workspace."""
-    resolved = resolve_workspace_stack(workspace) if stack is None else stack
-    mysql_enabled = workspace_has_mysql(workspace)
+    project = pyproject or WorkspacePyproject(workspace)
+    resolved = resolve_workspace_stack(workspace, pyproject=project) if stack is None else stack
+    mysql_enabled = AddonKind.MYSQL in project.addons
     return sync_text_files(
         workspace,
         {APP_DESC_FILENAME: render_app_desc(stack=resolved, mysql_enabled=mysql_enabled)},

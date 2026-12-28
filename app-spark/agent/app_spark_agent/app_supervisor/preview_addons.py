@@ -14,28 +14,36 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-"""在内存中保存允许注入预览工作区的增强服务连接信息。"""
+"""按当前版本声明确定可用的增强服务、连接字段和启动前命令。"""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 
-from app_spark_agent.app_supervisor.project_env import MYSQL_CONNECTION_KEYS
+from app_spark_agent.app_arch.addons import AddonKind
+from app_spark_agent.app_arch.pyproject import WorkspacePyproject
+from app_spark_agent.app_arch.stacks import AppStack, get_stack_spec
+from app_spark_agent.app_supervisor.project_env import ADDON_CONNECTION_KEYS
+
+ADDON_DISPLAY_NAMES: dict[AddonKind, str] = {AddonKind.MYSQL: "MySQL"}
 
 
-class PreviewAddonEnv:
-    """Mutable bag of add-on environment variables for one Runtime."""
+def get_preview_addons(project: WorkspacePyproject, stack: AppStack) -> frozenset[AddonKind]:
+    """Return the declared add-ons whose credentials this runtime can inject."""
+    if stack is not AppStack.DJANGO:
+        return frozenset()
+    declared = project.addons
+    return frozenset(kind for kind in ADDON_CONNECTION_KEYS if kind in declared)
 
-    def __init__(self) -> None:
-        self._values: dict[str, str] = {}
 
-    def replace(self, values: Mapping[str, str]) -> None:
-        """Replace the credentials for subsequent commands, dropping stale keys."""
+def filter_addon_env(kind: AddonKind, env: Mapping[str, str]) -> dict[str, str]:
+    """Keep only the connection fields allowed for this add-on."""
+    allowed = ADDON_CONNECTION_KEYS[kind]
+    return {key: value for key, value in env.items() if key in allowed}
 
-        # 工作区注入发生在 Shell 的 denied_env_patterns 过滤之后，只允许预览库连接字段。
-        self._values = {key: value for key, value in values.items() if key in MYSQL_CONNECTION_KEYS}
 
-    def as_dict(self) -> dict[str, str]:
-        """Return a copy of the cached credentials."""
-
-        return dict(self._values)
+def get_addon_pre_start_args(stack: AppStack, addons: frozenset[AddonKind]) -> tuple[str, ...] | None:
+    """Run Django migrations only for versions that use MySQL."""
+    if AddonKind.MYSQL in addons:
+        return get_stack_spec(stack).pre_start_args
+    return None

@@ -8,6 +8,7 @@ from typing import Any, cast
 
 import httpx2
 import pytest
+from pydantic import ValidationError
 from pydantic_ai import Agent, DeferredToolRequests
 from pydantic_ai.capabilities import LocalWorkspace
 from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, ToolCallPart, UserPromptPart
@@ -40,9 +41,11 @@ from app_spark_agent.agent import (
     create_agent,
     file_read_key,
 )
-from app_spark_agent.app_supervisor.preview_addons import PreviewAddonEnv
+from app_spark_agent.app_arch.addons import AddonKind
+from app_spark_agent.app_arch.pyproject import WorkspacePyproject
 from app_spark_agent.bkaidev.auth import BKAPI_AUTHORIZATION_HEADER, OPENAI_API_KEY_PLACEHOLDER
 from app_spark_agent.control_plane import ControlPlaneClient
+from app_spark_agent.workspace import DynamicEnvWorkspace
 from tests.support.fake_models import text_model
 from tests.support.file_tools import read_file_result
 
@@ -112,12 +115,20 @@ def test_extra_tools_reach_the_model_alongside_the_owned_ones(tmp_path: Path) ->
         "read_app_log",
         "init_project",
         "sync_platform_config",
-        "enable_mysql",
+        "provision_addon",
+        "use_addon",
         "launch_app",
     }
     assert tools["launch_app"].function_schema.json_schema["properties"] == {}
     assert tools["sync_platform_config"].function_schema.json_schema["properties"] == {}
-    assert tools["enable_mysql"].function_schema.json_schema["properties"] == {}
+    for name in ("provision_addon", "use_addon"):
+        function_schema = tools[name].function_schema
+        schema = function_schema.json_schema
+        assert set(schema["properties"]) == {"kind"}
+        assert schema["required"] == ["kind"]
+        assert function_schema.validator.validate_python({"kind": "mysql"})["kind"] is AddonKind.MYSQL
+        with pytest.raises(ValidationError):
+            function_schema.validator.validate_python({"kind": "unknown"})
     # The model only ever chooses the name; the template decides everything written.
     assert set(tools["init_project"].function_schema.json_schema["properties"]) == {"name"}
 
@@ -199,11 +210,12 @@ async def test_the_shell_lets_the_model_delete_files(tmp_path: Path, monkeypatch
 
 
 async def test_shell_uses_current_mysql_env_for_each_command(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
-    """Run real Shell commands before and after enable_mysql in the same agent turn."""
-    (tmp_path / "pyproject.toml").write_text('[tool.app-spark]\ntemplate = "django"\n')
+    """Real Shell commands see only credentials declared by the current project version."""
+    project = tmp_path / "pyproject.toml"
+    project.write_text('[tool.app-spark]\ntemplate = "django"\n')
     monkeypatch.setenv("MYSQL_HOST", "inherited")
     monkeypatch.setenv("OPENAI_API_KEY", "not-for-shell")
-    addons = PreviewAddonEnv()
+    workspace = DynamicEnvWorkspace(tmp_path)
     responses = iter(
         [
             {"MYSQL_HOST": "first", "MYSQL_PASSWORD": "test-only", "APP_SPARK_AGENT_RUNTIME_TOKEN": "blocked"},
@@ -215,30 +227,99 @@ async def test_shell_uses_current_mysql_env_for_each_command(tmp_path: Path, mon
         token="test",
         transport=httpx2.MockTransport(lambda _: httpx2.Response(200, json={"env": next(responses)})),
     )
-    agent = create_agent(tmp_path, control_plane=client, preview_addon_env=addons)
+    agent = create_agent(workspace, control_plane=client)
     # Only record successful checks, never the connection details.
     empty = 'test -z "$MYSQL_HOST$MYSQL_PASSWORD$GCS_MYSQL_HOST"'
-    enabled = (
+    connected = (
         'test "$MYSQL_HOST" = first && test -n "$MYSQL_PASSWORD" && '
         'test -z "$APP_SPARK_AGENT_RUNTIME_TOKEN$OPENAI_API_KEY"'
     )
     refreshed = 'test "$GCS_MYSQL_HOST" = second && test -z "$MYSQL_HOST$MYSQL_PASSWORD"'
-    model = tool_sequence_model(
+    provision = tool_sequence_model(
         ("run_command", {"command": f"{empty} && echo empty >> checks"}),
-        ("enable_mysql", {}),
-        ("run_command", {"command": f"{enabled} && echo enabled >> checks"}),
-        ("enable_mysql", {}),
+        ("provision_addon", {"kind": "mysql"}),
+        ("run_command", {"command": f"{empty} && echo cached >> checks"}),
+    )
+    connect = tool_sequence_model(
+        ("use_addon", {"kind": "mysql"}),
+        ("run_command", {"command": f"{connected} && echo connected >> checks"}),
+        ("provision_addon", {"kind": "mysql"}),
         ("run_command", {"command": f"{refreshed} && echo refreshed >> checks"}),
     )
     try:
-        await agent.run("enable and refresh", model=model)
-        addons.replace({})
+        await agent.run("provision only", model=provision)
+        assert workspace.has_addon_env(AddonKind.MYSQL)
+        assert not WorkspacePyproject(tmp_path).addons
+        assert not (tmp_path / "app_desc.yaml").exists()
+
+        await agent.run("connect and refresh", model=connect)
+        assert WorkspacePyproject(tmp_path).addons == {"mysql"}
+        assert "preRelease" in (tmp_path / "app_desc.yaml").read_text()
+
+        declared = project.read_bytes()
+        project.write_text('[tool.app-spark]\naddons = ["redis"]\n')
+        switched = tool_sequence_model(("run_command", {"command": f"{empty} && echo switched >> checks"}))
+        await agent.run("check another version", model=switched)
+        assert workspace.has_addon_env(AddonKind.MYSQL)
+
+        project.write_bytes(declared)
+        restored = tool_sequence_model(("run_command", {"command": f"{refreshed} && echo restored >> checks"}))
+        await agent.run("check restored version", model=restored)
+
+        workspace.set_addon_env(AddonKind.MYSQL, {})
         cleared = tool_sequence_model(("run_command", {"command": f"{empty} && echo cleared >> checks"}))
         await agent.run("check cleared", model=cleared)
     finally:
         await client.aclose()
 
-    assert (tmp_path / "checks").read_text().splitlines() == ["empty", "enabled", "refreshed", "cleared"]
+    assert (tmp_path / "checks").read_text().splitlines() == [
+        "empty",
+        "cached",
+        "connected",
+        "refreshed",
+        "switched",
+        "restored",
+        "cleared",
+    ]
+
+
+async def test_use_addon_recovers_after_runtime_recycling_before_opt_in(tmp_path: Path) -> None:
+    project = tmp_path / "pyproject.toml"
+    project.write_text('[tool.app-spark]\ntemplate = "django"\n')
+    requests: list[tuple[str, str]] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        requests.append((request.method, request.url.path))
+        host = "original" if request.method == "POST" else "restored"
+        return httpx2.Response(200, json={"kind": "mysql", "env": {"MYSQL_HOST": host, "MYSQL_PASSWORD": "test-only"}})
+
+    client = ControlPlaneClient(
+        base_url="http://api.invalid/c/", token="test", transport=httpx2.MockTransport(respond)
+    )
+    try:
+        first = create_agent(tmp_path, control_plane=client)
+        await first.run("provision", model=tool_sequence_model(("provision_addon", {"kind": "mysql"})))
+        assert not WorkspacePyproject(tmp_path).addons
+
+        # New agent, same project, no credentials in memory.
+        second = create_agent(tmp_path, control_plane=client)
+        connect = tool_sequence_model(
+            ("run_command", {"command": 'test -z "$MYSQL_HOST$MYSQL_PASSWORD" && echo hidden >> checks'}),
+            ("use_addon", {"kind": "mysql"}),
+            (
+                "run_command",
+                {"command": 'test "$MYSQL_HOST" = restored && test -n "$MYSQL_PASSWORD" && echo ready >> checks'},
+            ),
+        )
+        await second.run("connect", model=connect)
+    finally:
+        await client.aclose()
+
+    assert requests == [("POST", "/c/addons/mysql/"), ("GET", "/c/addons/mysql/")]
+    assert (tmp_path / "checks").read_text().splitlines() == ["hidden", "ready"]
+    assert WorkspacePyproject(tmp_path).addons == {"mysql"}
+    assert "preRelease" in (tmp_path / "app_desc.yaml").read_text()
+    assert "test-only" not in project.read_text()
 
 
 def tool_sequence_model(*calls: tuple[str, dict[str, str]]) -> FunctionModel:

@@ -14,7 +14,7 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-"""enable_mysql tool: provision, mark, inject — never return passwords."""
+"""Provisioning caches credentials without opting the workspace into the service."""
 
 from http import HTTPStatus
 from pathlib import Path
@@ -22,11 +22,11 @@ from pathlib import Path
 import httpx2
 
 from app_spark_agent import settings
-from app_spark_agent.app_arch.addons import workspace_has_mysql
-from app_spark_agent.app_arch.architecture import SYNC_FILENAMES
-from app_spark_agent.app_supervisor.preview_addons import PreviewAddonEnv
+from app_spark_agent.app_arch.addons import AddonKind
+from app_spark_agent.app_arch.pyproject import WorkspacePyproject
 from app_spark_agent.control_plane import ControlPlaneClient
-from app_spark_agent.tools.enable_mysql import build_enable_mysql_tool
+from app_spark_agent.tools.provision_addon import build_provision_addon_tool
+from app_spark_agent.workspace import DynamicEnvWorkspace
 
 
 def _django_workspace(tmp_path: Path) -> Path:
@@ -36,7 +36,8 @@ def _django_workspace(tmp_path: Path) -> Path:
 
 def test_mysql_instructions_describe_setup_without_prescribing_model_changes_or_tests() -> None:
     database = settings.build_instructions().split("### Database", 1)[1].split("###", 1)[0]
-    assert "`enable_mysql`" in database
+    assert '`provision_addon(kind="mysql")`' in database
+    assert '`use_addon(kind="mysql")`' in database
     assert "`launch_app`" in database
     assert "cannot create additional databases" in " ".join(database.split())
     assert "SQLite" in database
@@ -45,9 +46,11 @@ def test_mysql_instructions_describe_setup_without_prescribing_model_changes_or_
     assert "TestCase" not in database
 
 
-async def test_enable_mysql_marks_project_injects_env_and_hides_password(tmp_path: Path) -> None:
+async def test_provision_addon_caches_credentials_without_exposing_them(tmp_path: Path) -> None:
     workspace = _django_workspace(tmp_path)
     (workspace / "models.py").write_text("# Existing application code\n")
+    (workspace / "app_desc.yaml").write_text("# Do not refresh this file during provisioning")
+    original = {p.name: p.read_bytes() for p in workspace.iterdir()}
     captured: list[httpx2.Request] = []
 
     def respond(request: httpx2.Request) -> httpx2.Response:
@@ -71,83 +74,78 @@ async def test_enable_mysql_marks_project_injects_env_and_hides_password(tmp_pat
         token="t",
         transport=httpx2.MockTransport(respond),
     )
-    addon_env = PreviewAddonEnv()
-    tool = build_enable_mysql_tool(workspace, control_plane=client, preview_addon_env=addon_env)
+    command_workspace = DynamicEnvWorkspace(tmp_path)
+    tool = build_provision_addon_tool(command_workspace, control_plane=client)
 
     try:
-        result = await tool()
-        refreshed = await tool()
+        result = await tool(AddonKind.MYSQL)
+        refreshed = await tool(AddonKind.MYSQL)
     finally:
         await client.aclose()
 
-    assert result.detail.startswith("MySQL is enabled.")
-    assert refreshed.detail.startswith("MySQL was already enabled.")
     for response in (result, refreshed):
         assert response.status == "ok"
         assert "s3cret-password" not in response.detail
         assert "MYSQL_PASSWORD" not in response.detail
-        assert "shell environment" in response.detail
-        assert response.detail.endswith("on the next launch_app.")
-    assert workspace_has_mysql(workspace)
-    assert (workspace / "models.py").read_text() == "# Existing application code\n"
-    assert {path.name for path in workspace.iterdir()} == {"pyproject.toml", "models.py", *SYNC_FILENAMES}
-    assert addon_env.as_dict()["MYSQL_PASSWORD"] == "s3cret-password"
-    assert captured[0].url.path == "/c/addons/mysql/"
-    assert "preRelease" in (workspace / "app_desc.yaml").read_text()
+        assert "cached" in response.detail
+        assert "launch_app" not in response.detail
+    assert "mysql" not in WorkspacePyproject(workspace).addons
+    assert {p.name: p.read_bytes() for p in workspace.iterdir()} == original
+    assert command_workspace.has_addon_env(AddonKind.MYSQL)
+    assert command_workspace.get_command_env() == {}
+    assert [request.url.path for request in captured] == ["/c/addons/mysql/"] * 2
 
 
 async def test_empty_mysql_env_does_not_mark_project(tmp_path: Path) -> None:
     workspace = _django_workspace(tmp_path)
-    addon_env = PreviewAddonEnv()
+    command_workspace = DynamicEnvWorkspace(tmp_path)
     client = ControlPlaneClient(
         base_url="http://api.invalid/c/",
         token="t",
         transport=httpx2.MockTransport(lambda _: httpx2.Response(HTTPStatus.OK, json={"kind": "mysql", "env": {}})),
     )
-    tool = build_enable_mysql_tool(workspace, control_plane=client, preview_addon_env=addon_env)
+    tool = build_provision_addon_tool(command_workspace, control_plane=client)
     try:
-        result = await tool()
+        result = await tool(AddonKind.MYSQL)
     finally:
         await client.aclose()
 
     assert result.status == "failed"
-    assert not workspace_has_mysql(workspace)
-    assert not addon_env.as_dict()
+    assert "mysql" not in WorkspacePyproject(workspace).addons
+    assert not command_workspace.has_addon_env(AddonKind.MYSQL)
     assert not (workspace / "app_desc.yaml").exists()
 
 
-async def test_failed_marker_write_keeps_shell_database_free(tmp_path: Path) -> None:
-    workspace = _django_workspace(tmp_path)
-    addon_env = PreviewAddonEnv()
-
-    def respond(_request: httpx2.Request) -> httpx2.Response:
-        # The workspace changed while the provisioning request was in flight.
-        (workspace / "pyproject.toml").unlink()
-        return httpx2.Response(HTTPStatus.OK, json={"kind": "mysql", "env": {"MYSQL_HOST": "preview"}})
-
-    client = ControlPlaneClient(base_url="http://api.invalid/c/", token="t", transport=httpx2.MockTransport(respond))
-    tool = build_enable_mysql_tool(workspace, control_plane=client, preview_addon_env=addon_env)
+async def test_provisioning_does_not_require_or_create_application_files(tmp_path: Path) -> None:
+    command_workspace = DynamicEnvWorkspace(tmp_path)
+    client = ControlPlaneClient(
+        base_url="http://api.invalid/c/",
+        token="t",
+        transport=httpx2.MockTransport(lambda _: httpx2.Response(200, json={"env": {"MYSQL_HOST": "preview"}})),
+    )
     try:
-        result = await tool()
+        result = await build_provision_addon_tool(command_workspace, control_plane=client)(AddonKind.MYSQL)
     finally:
         await client.aclose()
 
-    assert result.status == "failed"
-    assert "marker" in result.detail
-    assert not addon_env.as_dict()
+    assert result.status == "ok"
+    assert command_workspace.has_addon_env(AddonKind.MYSQL)
+    assert command_workspace.get_command_env() == {}
+    assert not (tmp_path / "pyproject.toml").exists()
+    assert not (tmp_path / "app_desc.yaml").exists()
 
 
-async def test_enable_mysql_rejects_fastapi_workspaces(tmp_path: Path) -> None:
+async def test_provision_addon_rejects_fastapi_workspaces(tmp_path: Path) -> None:
     (tmp_path / "pyproject.toml").write_text('[tool.app-spark]\ntemplate = "fastapi"\n')
-    tool = build_enable_mysql_tool(tmp_path, control_plane=None, preview_addon_env=PreviewAddonEnv())
-    result = await tool()
+    tool = build_provision_addon_tool(DynamicEnvWorkspace(tmp_path), control_plane=None)
+    result = await tool(AddonKind.MYSQL)
     assert result.status == "failed"
     assert "FastAPI" in result.detail
 
 
-async def test_enable_mysql_without_control_plane_fails_clearly(tmp_path: Path) -> None:
+async def test_provision_addon_without_control_plane_fails_clearly(tmp_path: Path) -> None:
     workspace = _django_workspace(tmp_path)
-    tool = build_enable_mysql_tool(workspace, control_plane=None, preview_addon_env=PreviewAddonEnv())
-    result = await tool()
+    tool = build_provision_addon_tool(DynamicEnvWorkspace(workspace), control_plane=None)
+    result = await tool(AddonKind.MYSQL)
     assert result.status == "failed"
     assert "control plane" in result.detail.lower()

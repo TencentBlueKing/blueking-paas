@@ -36,7 +36,7 @@ from django.http import HttpResponse
 from ninja import Field, Path, Router, Schema
 
 from app_spark_api.addons.constants import AddonKind
-from app_spark_api.addons.services import aensure_addon
+from app_spark_api.addons.services import aensure_addon, aget_preview_addon_env
 from app_spark_api.agent.conversations import attachments, checkpoints, state
 from app_spark_api.agent.conversations.attachment_storage import AGENT_CONTENT_PATH
 from app_spark_api.agent.conversations.models import Conversation
@@ -353,6 +353,27 @@ async def get_attachment_content(
     return HttpResponse(await attachments.aread_content(attachment), content_type=attachment.mime_type)
 
 
+@router.get(
+    f"{{conversation_id}}/{ADDONS_PATH}/{{kind}}/",
+    response={**ERROR_RESPONSES, HTTPStatus.OK: AddonResponse},
+    url_name="internal-get-addon",
+    summary="读取已申请的预览增强服务凭据",
+)
+async def get_addon(
+    request: HttpRequest,
+    response: HttpResponse,
+    kind: AddonKind,
+    conversation_id: UUID = CONVERSATION_ID,
+):
+    """恢复会话所属项目的预览凭据。只查询已有实例，不触发申请或读取正式环境。"""
+    _, project = await _addon_context(request, conversation_id)
+    env = await aget_preview_addon_env(project, kind)
+    if env is None:
+        raise error_codes.ADDON_NOT_PROVISIONED
+    response["Cache-Control"] = "no-store"
+    return AddonResponse(kind=kind, env=env)
+
+
 @router.post(
     f"{{conversation_id}}/{ADDONS_PATH}/{{kind}}/",
     response={**ERROR_RESPONSES, HTTPStatus.OK: AddonResponse},
@@ -361,6 +382,7 @@ async def get_attachment_content(
 )
 async def ensure_addon(
     request: HttpRequest,
+    response: HttpResponse,
     kind: AddonKind,
     conversation_id: UUID = CONVERSATION_ID,
 ):
@@ -370,6 +392,15 @@ async def ensure_addon(
     沙箱。项目只认 token 指向的会话所属的那个，调用方没有办法指定别的项目。kind 只能取服务端登记过的
     类型，其他值按参数错误拒绝。
     """
+    conversation, project = await _addon_context(request, conversation_id)
+    operator = conversation.owner.username if conversation.owner else None
+    env = await aensure_addon(project, kind, operator=operator)
+    response["Cache-Control"] = "no-store"
+    return AddonResponse(kind=kind, env=env)
+
+
+async def _addon_context(request: HttpRequest, conversation_id: UUID) -> tuple[Conversation, Project]:
+    """申请和读取凭据都只允许有效会话访问其所属项目。"""
     conversation = await _authorized_conversation(request, conversation_id)
     if not conversation.is_live:
         raise error_codes.CONVERSATION_CLOSED
@@ -378,9 +409,7 @@ async def ensure_addon(
     except Project.DoesNotExist as exc:
         raise error_codes.CONVERSATION_NOT_FOUND from exc
 
-    operator = conversation.owner.username if conversation.owner else None
-    env = await aensure_addon(project, kind, operator=operator)
-    return AddonResponse(kind=kind, env=env)
+    return conversation, project
 
 
 async def _append(

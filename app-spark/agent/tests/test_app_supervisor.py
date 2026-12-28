@@ -27,11 +27,13 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from http import HTTPStatus
 from pathlib import Path
+from typing import cast
 
 import httpx2
 import pytest
 
 from app_spark_agent import settings
+from app_spark_agent.app_arch.addons import AddonKind
 from app_spark_agent.app_arch.app_desc import render_app_desc
 from app_spark_agent.app_arch.files import AppArchErrorCode, FileSyncResult, FileSyncStatus
 from app_spark_agent.app_arch.python import PYTHON_VERSION
@@ -50,9 +52,12 @@ from app_spark_agent.app_supervisor import (
 )
 from app_spark_agent.app_supervisor import process as process_mod
 from app_spark_agent.app_supervisor import supervisor as supervisor_mod
+from app_spark_agent.app_supervisor.project_env import ADDON_CONNECTION_KEYS
 from app_spark_agent.control_plane import ControlPlaneClient
 from app_spark_agent.server.lifecycle import AppProcessRegistry
+from app_spark_agent.server.runtime import ConversationRuntime
 from app_spark_agent.state import AppendLog
+from app_spark_agent.workspace import DynamicEnvWorkspace
 
 
 class Child:
@@ -92,6 +97,7 @@ class App:
         self.auto_listen = auto_listen
         self.spawns_living = living
         self.spawned: list[Child] = []
+        self.spawn_envs: list[dict[str, str]] = []
         self._fail_on = fail_on
         self._calls = 0
         (tmp_path / "workspace").mkdir(exist_ok=True)
@@ -137,7 +143,8 @@ class App:
             AppendLog(tmp_path / "ui_events.jsonl", payload_key="event"),
         )
 
-    def _spawn(self, *_args: object, **_kwargs: object) -> Child:
+    def _spawn(self, *_args: object, env: dict[str, str], **_kwargs: object) -> Child:
+        self.spawn_envs.append(env)
         self._calls += 1
         if self._fail_on is not None and self._calls == self._fail_on:
             raise OSError("spawn refused")
@@ -276,17 +283,18 @@ async def test_launch_skips_migrate_without_mysql_and_for_legacy_fastapi(
     assert app.pre_start_calls == []
     assert len(app.spawned) == 1
 
-    # Legacy FastAPI workspace also skips pre-start and keeps its FastAPI app_desc.yaml.
+    # A leftover MySQL declaration cannot activate the service on legacy FastAPI.
     app.pre_start_calls.clear()
-    (workspace / "pyproject.toml").write_text('[project]\nname = "legacy"\ndependencies = ["fastapi>=0.143.0"]\n')
+    (workspace / "pyproject.toml").write_text(
+        '[project]\nname = "legacy"\ndependencies = ["fastapi>=0.143.0"]\n[tool.app-spark]\naddons = ["mysql"]\n'
+    )
     await app.supervisor.restart()
     assert app.pre_start_calls == []
     assert (workspace / "app_desc.yaml").read_text() == render_app_desc(stack=AppStack.FASTAPI)
 
 
 async def test_launch_fetches_mysql_and_migrates_when_marked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from app_spark_agent.app_supervisor.preview_addons import PreviewAddonEnv
-
+    requests: list[str] = []
     mysql_env = {
         "MYSQL_HOST": "10.0.0.1",
         "MYSQL_PORT": "3306",
@@ -297,34 +305,107 @@ async def test_launch_fetches_mysql_and_migrates_when_marked(tmp_path: Path, mon
 
     class FakePlane:
         async def ensure_addon(self, kind: str) -> dict[str, str]:
-            assert kind == "mysql"
+            requests.append(kind)
             return mysql_env
 
     app = App(monkeypatch, tmp_path)
     workspace = tmp_path / "workspace"
     (workspace / "pyproject.toml").write_text('[tool.app-spark]\ntemplate = "django"\naddons = ["mysql"]\n')
-    addon_env = PreviewAddonEnv()
+    updates: list[tuple[str, dict[str, str]]] = []
     app.supervisor = AppSupervisor(
         workspace,
         AppProcessRegistry(),
         AppendLog(tmp_path / "ui_events.jsonl", payload_key="event"),
         control_plane=FakePlane(),  # type: ignore[arg-type]
-        preview_addon_env=addon_env,
     )
+    app.supervisor.on_addon_env = lambda kind, env: updates.append((kind, dict(env)))
 
     await app.supervisor.restart()
 
     assert app.pre_start_calls == [(str(workspace / ".venv" / "bin" / "python"), "manage.py", "migrate", "--noinput")]
-    assert addon_env.as_dict() == mysql_env
+    assert updates == [("mysql", mysql_env)]
     assert len(app.spawned) == 1
 
-    # A launch without the MySQL marker must clear stale Shell credentials and skip migrations.
+    assert app.spawn_envs[-1].items() >= mysql_env.items()
+
+    # A database-free version needs neither a refresh nor a callback.
     (workspace / "pyproject.toml").write_text('[tool.app-spark]\ntemplate = "django"\n')
     app.pre_start_calls.clear()
     await app.supervisor.restart()
-    assert not addon_env.as_dict()
+    assert requests == ["mysql"]
+    assert updates == [("mysql", mysql_env)]
+    assert not mysql_env.keys() & app.spawn_envs[-1].keys()
     assert not app.pre_start_calls
     assert "preRelease" not in (workspace / "app_desc.yaml").read_text()
+
+
+async def test_runtime_refreshes_the_agent_workspace_on_each_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = App(monkeypatch, tmp_path)
+    path = tmp_path / "workspace"
+    (path / "pyproject.toml").write_text('[tool.app-spark]\naddons = ["mysql"]\n')
+    responses = iter([{"MYSQL_HOST": "first", "MYSQL_USER": "old"}, {"GCS_MYSQL_HOST": "second"}])
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        env = {**next(responses), "UNRELATED_FIELD": "blocked"}
+        return httpx2.Response(200, json={"kind": "mysql", "env": env})
+
+    client = ControlPlaneClient(
+        base_url="http://api.invalid/c/", token="test", transport=httpx2.MockTransport(respond)
+    )
+    try:
+        runtime = ConversationRuntime.open(
+            workspace=path,
+            state_dir=tmp_path / "state",
+            control_plane=client,
+        )
+        (workspace,) = (
+            cap for cap in runtime.agent.root_capability.capabilities if isinstance(cap, DynamicEnvWorkspace)
+        )
+        assert not workspace.get_command_env()
+        await runtime.app_supervisor.restart()
+        assert workspace.get_command_env() == {"MYSQL_HOST": "first", "MYSQL_USER": "old"}
+        await runtime.app_supervisor.restart()
+        assert workspace.get_command_env() == {"GCS_MYSQL_HOST": "second"}
+        assert app.spawn_envs[-1]["GCS_MYSQL_HOST"] == "second"
+        assert not {"UNRELATED_FIELD", "MYSQL_USER", "MYSQL_HOST"} & app.spawn_envs[-1].keys()
+    finally:
+        await client.aclose()
+
+
+async def test_launch_refreshes_each_supported_addon_but_only_mysql_triggers_migrate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Simulate another registered service without adding it to the tool schema.
+    monkeypatch.setitem(ADDON_CONNECTION_KEYS, cast(AddonKind, "redis"), frozenset({"REDIS_HOST"}))
+    requests: list[str] = []
+    credentials = {"mysql": {"MYSQL_HOST": "db"}, "redis": {"REDIS_HOST": "cache"}}
+
+    class FakePlane:
+        async def ensure_addon(self, kind: str) -> dict[str, str]:
+            requests.append(kind)
+            return credentials[kind]
+
+    app = App(monkeypatch, tmp_path)
+    monkeypatch.setattr(app.supervisor, "_control_plane", FakePlane())
+    path = tmp_path / "workspace" / "pyproject.toml"
+    path.write_text('[tool.app-spark]\naddons = ["redis", "mysql", "unknown"]\n')
+    await app.supervisor.restart()
+    assert sorted(requests) == ["mysql", "redis"]
+    assert app.spawn_envs[-1]["MYSQL_HOST"] == "db"
+    assert app.spawn_envs[-1]["REDIS_HOST"] == "cache"
+    assert len(app.pre_start_calls) == 1
+
+    requests.clear()
+    app.pre_start_calls.clear()
+    credentials["redis"] = {"REDIS_HOST": "new-cache"}
+    path.write_text('[tool.app-spark]\naddons = ["redis"]\n')
+    await app.supervisor.restart()
+    assert requests == ["redis"]
+    assert app.spawn_envs[-1]["REDIS_HOST"] == "new-cache"
+    assert "MYSQL_HOST" not in app.spawn_envs[-1]
+    assert not app.pre_start_calls
 
 
 async def test_marked_project_fails_launch_on_empty_mysql_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

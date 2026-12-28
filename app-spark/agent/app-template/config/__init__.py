@@ -12,10 +12,11 @@ class ProjectConfig(AppConfig):
         from django.conf import settings
         from django.core.exceptions import ImproperlyConfigured
 
-        # 测试设置可能同时覆盖 DATABASES 和 MYSQL_ENABLED，因此从模板原始设置判断是否注入了 MySQL。
-        from .settings import MYSQL_ENABLED
+        # Runtime 重建后凭据可能还未恢复，当前版本的 MySQL 声明仍然有效。
+        from .settings import MYSQL_DECLARED, env
 
-        if MYSQL_ENABLED and any(
+        mysql_host = env.str("MYSQL_HOST", default="") or env.str("GCS_MYSQL_HOST", default="")
+        if (MYSQL_DECLARED or mysql_host) and any(
             db.get("ENGINE") == "django.db.backends.sqlite3" for db in settings.DATABASES.values()
         ):
             raise ImproperlyConfigured("MySQL is enabled. SQLite is not supported, including in tests.")

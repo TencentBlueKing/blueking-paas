@@ -1,5 +1,6 @@
 """Django settings for the workspace application."""
 
+import tomllib
 from pathlib import Path
 
 import environ
@@ -125,8 +126,17 @@ WSGI_APPLICATION = "config.wsgi.application"
 # Sessions stay usable without a database (preview default and apps that never enable MySQL).
 SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
 
-# Prefer MYSQL_* then GCS_MYSQL_* (PaaS service name prefixes differ by deployment). A complete
-# group configures DATABASES["default"]; nothing configured means no database.
+
+def _uses_addon(kind: str) -> bool:
+    with (BASE_DIR / "pyproject.toml").open("rb") as file:
+        project = tomllib.load(file)
+    try:
+        addons = project["tool"]["app-spark"]["addons"]
+    except KeyError, TypeError:
+        return False
+    return isinstance(addons, list) and any(isinstance(item, str) and item.strip().lower() == kind for item in addons)
+
+
 _MYSQL_FIELD_SUFFIXES = ("HOST", "PORT", "NAME", "USER", "PASSWORD")
 
 
@@ -166,7 +176,8 @@ def _mysql_databases_from_env() -> dict:
     return {}
 
 
-DATABASES = _mysql_databases_from_env()
+MYSQL_DECLARED = _uses_addon("mysql")
+DATABASES = _mysql_databases_from_env() if MYSQL_DECLARED else {}
 # Django 初始化连接时会给空 DATABASES 补上 dummy 后端，必须在此之前记录是否配置了 MySQL。
 MYSQL_ENABLED = bool(DATABASES)
 
@@ -176,7 +187,7 @@ else:
     # 重新登录时 Django 按用户模型的主键类型解析会话里的用户 ID。蓝鲸 ID 是字符串，不是 auth.User 的整数。
     AUTH_USER_MODEL = "bkpaas_auth.User"
     AUTHENTICATION_BACKENDS = ["bkpaas_auth.backends.UniversalAuthBackend"]
-    # 开通 MySQL 后不能用旧会话恢复出非 ORM 用户。
+    # 应用接入 MySQL 后不能用旧会话恢复出非 ORM 用户。
     SESSION_COOKIE_NAME = "sessionid_nodb"
 
 LANGUAGE_CODE = "zh-hans"

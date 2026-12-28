@@ -16,12 +16,11 @@
 
 """Application stack registry and workspace stack detection."""
 
-import re
-import tomllib
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, cast
+
+from app_spark_agent.app_arch.pyproject import WorkspacePyproject
 
 
 class AppStack(StrEnum):
@@ -33,9 +32,6 @@ class AppStack(StrEnum):
 
 
 DEFAULT_APP_STACK = AppStack.DJANGO
-
-# Split PEP 508 dependency strings such as "django>=6.0.8,<6.1", "uvicorn[standard]==0.54.0", or "pkg@url".
-_DEP_NAME_SPLIT = re.compile(r"[\s<>=!~;\[@(]")
 
 
 @dataclass(frozen=True)
@@ -112,13 +108,10 @@ DJANGO_INSTRUCTIONS = """
 ### Database
 
 - New Django projects have no database by default.
-- `enable_mysql` provisions a MySQL database for the project
-  and injects connection credentials into the shell environment.
-  Calling it again reuses the existing database.
-- `config/settings.py` automatically configures Django's
-  database connection from the environment.
-- `launch_app` injects the credentials into the application
-  and runs existing migrations before startup.
+- `provision_addon(kind="mysql")` creates or reuses preview MySQL and caches its credentials.
+   If you want to use the database, you need to call `use_addon(kind="mysql")` later.
+- `use_addon(kind="mysql")` declares MySQL for this version. Subsequent shell commands receive
+  cached credentials. The next `launch_app` refreshes credentials and runs existing migrations.
 - The preview database account only has privileges on its
   assigned database and cannot create additional databases.
 - Once MySQL is enabled, it's the only supported database engine. Do not use SQLite.
@@ -237,18 +230,18 @@ class WorkspaceStackDetector:
     def __init__(self, workspace: Path) -> None:
         self._workspace = workspace
 
-    def resolve(self) -> AppStack:
+    def resolve(self, *, pyproject: WorkspacePyproject | None = None) -> AppStack:
         """Determine which application stack this workspace belongs to."""
 
-        data = self._load_pyproject()
+        project = pyproject or WorkspacePyproject(self._workspace)
 
         # Explicit [tool.app-spark] marker written by init_project always wins.
-        declared = self._read_declared_template(data)
+        declared = self._read_declared_template(project)
         if declared is not None:
             return declared
 
         # Legacy workspaces predate [tool.app-spark]; infer from dependencies first.
-        deps = self._read_dependency_names(data)
+        deps = project.dependency_names
         has_django = "django" in deps
         has_fastapi = "fastapi" in deps
 
@@ -272,68 +265,20 @@ class WorkspaceStackDetector:
 
         return DEFAULT_APP_STACK
 
-    def _load_pyproject(self) -> dict[str, Any]:
-        """Read this workspace's pyproject.toml, or an empty mapping when it is absent or invalid."""
-
-        pyproject_path = self._workspace / "pyproject.toml"
-        if not pyproject_path.is_file():
-            return {}
-
-        # Malformed TOML must not crash stack detection; callers fall back to file markers or let
-        # uv sync surface the exact syntax error to the model.
-        try:
-            return tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
-            return {}
-
-    def _read_declared_template(self, data: dict[str, Any]) -> AppStack | None:
+    def _read_declared_template(self, project: WorkspacePyproject) -> AppStack | None:
         """Read the explicit [tool.app-spark].template marker when present and valid."""
 
-        tool = self._as_str_dict(data.get("tool"))
-        if tool is None:
-            return None
-
-        app_spark = self._as_str_dict(tool.get("app-spark"))
-        if app_spark is None:
-            return None
-
-        raw_template = app_spark.get("template")
-        if not isinstance(raw_template, str):
+        template = project.template
+        if template is None:
             return None
 
         try:
-            return AppStack(raw_template.strip().lower())
+            return AppStack(template)
         except ValueError:
             return None
 
-    def _read_dependency_names(self, data: dict[str, Any]) -> set[str]:
-        """Extract normalized lowercase package names from project.dependencies."""
 
-        project = self._as_str_dict(data.get("project"))
-        if project is None:
-            return set()
-
-        dependencies = project.get("dependencies")
-        if not isinstance(dependencies, list):
-            return set()
-
-        return {
-            _DEP_NAME_SPLIT.split(dep.strip(), maxsplit=1)[0].lower()
-            for dep in cast(list[Any], dependencies)
-            if isinstance(dep, str) and dep.strip()
-        }
-
-    @staticmethod
-    def _as_str_dict(value: Any) -> dict[str, Any] | None:
-        """Narrow a parsed TOML table to dict[str, Any] for strict type checking."""
-
-        if not isinstance(value, dict):
-            return None
-
-        return cast(dict[str, Any], value)
-
-
-def resolve_workspace_stack(workspace: Path) -> AppStack:
+def resolve_workspace_stack(workspace: Path, *, pyproject: WorkspacePyproject | None = None) -> AppStack:
     """Determine which application stack workspace belongs to."""
 
-    return WorkspaceStackDetector(workspace).resolve()
+    return WorkspaceStackDetector(workspace).resolve(pyproject=pyproject)

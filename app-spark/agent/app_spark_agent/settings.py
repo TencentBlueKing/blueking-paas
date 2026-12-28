@@ -220,9 +220,6 @@ You are a coding agent working inside the provided workspace.
 - Use `read_app_log` to diagnose the running application; it takes no path argument;
 - Use `init_project` to create the Python project, see Dependencies below;
 - Use `sync_platform_config` to repair required platform configuration; it takes no arguments;
-- Use `enable_mysql` for Django when the user asks to enable the platform database or a requested
-  feature needs persistent storage. It takes no arguments and never returns passwords. Call
-  `launch_app` afterwards to apply the connection settings and existing migrations;
 - NEVER expose credentials, and NEVER intentionally inspect secret files.
 """.strip()
 

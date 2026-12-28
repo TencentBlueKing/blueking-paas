@@ -16,6 +16,7 @@
 
 """按项目选择可发布的检查点，用真实标签打包源码。"""
 
+import tomllib
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
@@ -27,9 +28,11 @@ from app_spark_api.agent.conversations.state_models import ConversationCheckpoin
 from app_spark_api.infras.forgejo.exceptions import ForgejoError
 from app_spark_api.repository.git.exceptions import (
     GitRepositoryNotReadyError,
+    RepoServerConfigurationError,
     SourcePackageError,
     SourceRefNotFoundError,
 )
+from app_spark_api.repository.git.factory import make_forgejo_async_client
 from app_spark_api.repository.git.models import ProjectGitRepository
 from app_spark_api.repository.git.source_packages import RepoPackager, agenerate_source_package_url
 
@@ -112,6 +115,36 @@ async def alatest_version(project: Project) -> str | None:
 
     versions = await ConversationCheckpoint.objects.alist_publishable(project.pk)
     return versions[0].tag if versions else None
+
+
+async def aget_version_addons(project: Project, version_id: str) -> frozenset[str]:
+    """读取所选发布版本在 pyproject.toml 中声明使用的增强服务。
+
+    :param version_id: 与打包时相同的检查点标签，不能读取工作分支的最新文件。
+    :raises SourcePackagingError: 无法读取或解析所选版本的项目配置。
+    """
+    repo = await ProjectGitRepository.objects.filter(project=project).afirst()
+    if repo is None or not repo.has_remote_repository:
+        raise SourcePackagingError("项目的代码仓库还没有就绪，暂时无法发布")
+
+    try:
+        async with make_forgejo_async_client() as client:
+            content = await client.get_raw_file(
+                owner=repo.owner, name=repo.name, ref=version_id, path="pyproject.toml"
+            )
+    except (ForgejoError, RepoServerConfigurationError) as exc:
+        raise SourcePackagingError("读取发布版本的 pyproject.toml 失败，请稍后重试") from exc
+
+    try:
+        data = tomllib.loads(content.decode("utf-8"))
+        addons = data["tool"]["app-spark"]["addons"]
+    except KeyError:
+        return frozenset()
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError, TypeError) as exc:
+        raise SourcePackagingError("发布版本的 pyproject.toml 格式不正确") from exc
+    if not isinstance(addons, list):
+        raise SourcePackagingError("pyproject.toml 中的 [tool.app-spark].addons 应为数组")
+    return frozenset(item.strip().lower() for item in addons if isinstance(item, str) and item.strip())
 
 
 async def apackage_version(project: Project, version_id: str) -> PackagedSource:

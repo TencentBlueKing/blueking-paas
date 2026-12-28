@@ -56,6 +56,10 @@ class ProjectAddonManager(models.Manager["ProjectAddon"]):
     def enabled(self) -> ProjectAddonQuerySet:
         return self.get_queryset().enabled()
 
+    async def afind(self, project: "Project", kind: AddonKind) -> "ProjectAddon | None":
+        """查询项目指定类型的增强服务。未申请过时返回 None。"""
+        return await self.filter(project=project, kind=kind).afirst()
+
     def mark_requesting(self, project: "Project", kind: AddonKind) -> PreviewStatus | None:
         """向开发者中心申请前，把项目 kind 服务的记录标为 requesting，没有记录时新建。
 
@@ -135,7 +139,7 @@ class ProjectAddon(TimestampedModel):
     """项目的一种增强服务（见 AddonKind），每个项目每种服务一行。
     NOTE: 只记录实例的申请信息， 实例的秘钥等信息不落库，通过开发者中心幂等接口需要时获取。
 
-    enabled_at 非空表示项目用到了这个服务，发布时据此在开发者中心为应用开启同名增强服务。
+    enabled_at 非空表示项目曾成功申请该服务的预览实例。应用是否使用它由各版本的 pyproject.toml 声明。
     """
 
     project = models.ForeignKey(

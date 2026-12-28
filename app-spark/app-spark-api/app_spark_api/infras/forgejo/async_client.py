@@ -14,15 +14,11 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-"""The Forgejo calls whose response body is streamed straight through to a caller.
+"""Async Forgejo reads for API requests and streamed downloads.
 
-A separate client rather than async methods on
-:class:`~app_spark_api.infras.forgejo.client.ForgejoClient`, because the two have opposite
-shapes. Provision is a sequence of short request/response pairs run from a synchronous
-service under ``sync_to_async``, and it stays that way. An archive download is one long
-response that has to be handed to the ASGI handler chunk by chunk, so it must run on the
-event loop that handler is already on -- pushing it into a thread would pin a worker for
-the whole transfer and buy nothing, since there is no CPU work to overlap.
+Provisioning runs through the synchronous ForgejoClient under sync_to_async. Reads
+performed directly in an ASGI request use this client, including archive downloads
+that must be streamed on the handler's event loop.
 """
 
 from __future__ import annotations
@@ -91,6 +87,19 @@ class ForgejoAsyncClient:
         response = await self._request("GET", path)
         self._raise_for_status(response, f"GET branch {owner}/{name} {branch}")
         return RemoteBranch.from_payload(response.json())
+
+    async def get_raw_file(self, *, owner: str, name: str, ref: str, path: str) -> bytes:
+        """Read a file at a specific repository version.
+
+        :param ref: Commit, branch or tag to read.
+        :param path: File path relative to the repository root.
+        :raises ForgejoUnavailableError: Forgejo failed to serve the requested version or file.
+        """
+        response = await self._request(
+            "GET", f"api/v1/repos/{owner}/{name}/raw/{path}", params={"ref": ref}, headers={"Accept": "*/*"}
+        )
+        self._raise_for_status(response, f"GET {owner}/{name} {ref}:{path}")
+        return response.content
 
     async def open_archive(self, *, owner: str, name: str, ref: str, suffix: str) -> httpx2.Response:
         """Start downloading ``ref`` as an archive, leaving the body unread.

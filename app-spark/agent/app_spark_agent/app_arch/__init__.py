@@ -18,7 +18,7 @@
 
 files defines the shared write/result protocol. stacks registers supported framework stacks and
 detects which stack a workspace uses. python owns the language runtime and Python project layout.
-addons owns the [tool.app-spark].addons workspace markers. app_desc owns the Developer Center
-deployment manifest. architecture exposes the AppArchitecture entry point used by model tools and
-the application supervisor.
+pyproject owns pyproject.toml reads and edits. addons defines add-on kinds and their workspace
+markers. app_desc owns the Developer Center deployment manifest. architecture exposes the
+AppArchitecture entry point used by model tools and the application supervisor.
 """

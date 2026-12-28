@@ -176,6 +176,8 @@ BK_CMSI_ENABLED_METHODS: ["send_mail", "send_sms", "send_weixin"]
 ## 是否默认允许创建 Smart 应用
 # IS_ALLOW_CREATE_SMART_APP_BY_DEFAULT: true
 ## 是否允许通过开发者中心直接创建云原生应用, 关闭后仅 ALLOW_CREATE_CLOUD_NATIVE_APP 用户特性放行
+## 关闭后平台管理员同样无法直接创建, 需在 平台管理 -> 用户管理 -> 用户特性 中为指定用户(含管理员)
+## 添加并开启 "允许创建云原生应用" (ALLOW_CREATE_CLOUD_NATIVE_APP) 特性
 # IS_ALLOW_CREATE_CLOUD_NATIVE_APP_BY_DEFAULT: true
 ## 使用“应用迁移”功能，迁移到云原生应用时所使用的目标集群名称
 # MGRLEGACY_CLOUD_NATIVE_TARGET_CLUSTER: ""

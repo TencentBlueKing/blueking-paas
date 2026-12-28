@@ -93,6 +93,8 @@ class SMartPackageCreatorViewSet(viewsets.ViewSet):
         """上传一个 S-Mart 源码包，并将其暂存起来"""
         if not AccountFeatureFlag.objects.has_feature(request.user, AFF.ALLOW_CREATE_SMART_APP):
             raise ValidationError(_("你无法创建 SMart 应用"))
+        if not AccountFeatureFlag.objects.has_feature(request.user, AFF.ALLOW_CREATE_CLOUD_NATIVE_APP):
+            raise ValidationError(_("你无法创建云原生应用"))
 
         slz = PackageStashRequestSLZ(data=request.data)
         slz.is_valid(raise_exception=True)

@@ -27,6 +27,7 @@ from django.db import transaction
 from django.utils.translation import gettext_lazy as _
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status, viewsets
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
@@ -40,7 +41,6 @@ from paasng.infras.accounts.constants import AccountFeatureFlag as AFF
 from paasng.infras.accounts.models import AccountFeatureFlag
 from paasng.platform.applications.constants import AppEnvironment, AppLanguage, ApplicationType, DeployPolicy
 from paasng.platform.applications.models import Application
-from paasng.platform.applications.permissions import ensure_can_create_cloud_native_app
 from paasng.platform.applications.serializers import (
     AIAgentAppCreateInputSLZ,
     ApplicationCreateInputV2SLZ,
@@ -92,8 +92,10 @@ class ApplicationCreateViewSet(viewsets.ViewSet):
         if not params["engine_enabled"]:
             return self.create_third_party(request)
 
-        if params["type"] == ApplicationType.CLOUD_NATIVE.value:
-            ensure_can_create_cloud_native_app(request.user)
+        if params["type"] == ApplicationType.CLOUD_NATIVE.value and not AccountFeatureFlag.objects.has_feature(
+            request.user, AFF.ALLOW_CREATE_CLOUD_NATIVE_APP
+        ):
+            raise ValidationError(_("你无法创建云原生应用"))
 
         engine_params = params.get("engine_params", {})
         source_origin = SourceOrigin(engine_params["source_origin"])
@@ -117,7 +119,8 @@ class ApplicationCreateViewSet(viewsets.ViewSet):
         responses={status.HTTP_201_CREATED: ApplicationCreateOutputSLZ()},
     )
     def create_cloud_native(self, request):
-        ensure_can_create_cloud_native_app(request.user)
+        if not AccountFeatureFlag.objects.has_feature(request.user, AFF.ALLOW_CREATE_CLOUD_NATIVE_APP):
+            raise ValidationError(_("你无法创建云原生应用"))
 
         slz = CloudNativeAppCreateInputSLZ(data=request.data, context={"user": request.user})
         slz.is_valid(raise_exception=True)

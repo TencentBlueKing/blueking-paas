@@ -10,6 +10,7 @@
     <div class="mt-16 top-box flex-row justify-content-between">
       <div class="tenants">
         <TenantSelect
+          v-if="platformFeature?.MULTI_TENANT_MODE"
           class="tenant-select-cls"
           v-model="curTenantId"
           :panels="tenantSelectList"

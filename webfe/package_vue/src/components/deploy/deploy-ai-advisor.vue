@@ -114,7 +114,7 @@
       />
     </div>
     <div class="advisor-chat">
-      <!-- 错误交给页面统一处理；本期不展示执行情况；挂载时新建会话 -->
+      <!-- 错误交给页面统一处理；本期不展示执行情况和模型选择；挂载时新建会话 -->
       <component
         :is="chatComponent"
         v-if="chatComponent"
@@ -123,6 +123,7 @@
         :message-tools="messageTools"
         :error-toast="false"
         :execution-tab-visible="false"
+        :enable-model-select="false"
         always-create-new-session
         @send-message="isSending = true"
         @receive-start="isSending = true"

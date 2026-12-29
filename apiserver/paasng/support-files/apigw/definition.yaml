@@ -12,9 +12,9 @@ apigateway:
 
 # 更新了 resource.yaml 后必须修改 title
 release:
-  version: 1.4.29
-  title: "Add the API to read managed application add-on credentials."
-  comment: "Add sys_get_managed_module_service_credentials (path /envs/{env}/service_bindings/{service_name}/) for AppSpark to read production add-on credentials of its own applications, grant it to bk-app-spark."
+  version: 1.4.30
+  title: "Add the API to list all application access entrances including custom domains."
+  comment: "Add list_app_entrances (GET /bkapps/applications/{app_code}/entrances/) and expose it in the deploy-with-module MCP server."
 
 stages:
   - name: "prod"
@@ -75,6 +75,7 @@ stages:
           - "get_module_build_config"
           - "update_module_build_config"
           - "list_module_bp_runtimes"
+          - "list_app_entrances"
         is_public: true
         status: 1
         protocol_type: "streamable_http"

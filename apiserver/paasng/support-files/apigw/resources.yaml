@@ -3292,6 +3292,36 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn: List base images and their buildpacks available to a module
+  /bkapps/applications/{app_code}/entrances/:
+    get:
+      operationId: list_app_entrances
+      description: 查看应用所有模块环境的访问入口（含平台内置地址与自定义独立域名）
+      tags:
+      - 应用/模块信息查询
+      parameters:
+      - in: path
+        name: app_code
+        schema:
+          type: string
+        required: true
+        description: 应用 ID
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /{env.BKPAAS_SUB_PATH}backend/api/bkapps/applications/{app_code}/entrances/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: List all access entrances of an application across modules and environments, including built-in addresses and custom domains
   /system/bk_plugins/ai/{code}/granted_distributors/{distributor_code}/:
     post:
       operationId: granted_ai_agent_distributors

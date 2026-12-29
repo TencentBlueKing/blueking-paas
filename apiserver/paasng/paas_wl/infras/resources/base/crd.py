@@ -56,3 +56,21 @@ class ImageCache(BaseKresource):
     """CRD: ImageCache is provided by kube-fledged, used to pre-pull images to nodes in a cluster"""
 
     kind = "ImageCache"
+
+
+class ManagedCluster(BaseKresource):
+    """CRD: Clusternet ManagedCluster representing a member cluster in federation"""
+
+    kind = "ManagedCluster"
+
+
+class Subscription(BaseKresource):
+    """CRD: Clusternet Subscription for scheduling manifests to member clusters"""
+
+    kind = "Subscription"
+
+
+class Description(BaseKresource):
+    """CRD: Clusternet Description carrying per-member manifest sync status and observedStatus"""
+
+    kind = "Description"

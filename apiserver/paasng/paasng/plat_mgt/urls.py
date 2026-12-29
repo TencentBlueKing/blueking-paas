@@ -29,4 +29,5 @@ urlpatterns = [
     path("", include("paasng.plat_mgt.sourcectl.urls")),
     path("", include("paasng.plat_mgt.reserved_prefix.urls")),
     path("", include("paasng.plat_mgt.agent_sandbox.urls")),
+    path("", include("paasng.plat_mgt.bk_plugins.urls")),
 ]

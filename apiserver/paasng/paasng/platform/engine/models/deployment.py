@@ -130,6 +130,7 @@ class Deployment(OperationVersionBase):
     release_int_requested_at = models.DateTimeField(null=True, help_text="用户请求中断 release 的时间")
 
     err_detail = models.TextField("部署异常原因", null=True, blank=True)
+    description = models.CharField("部署备注", max_length=100, blank=True, default="")
     advanced_options: AdvancedOptions = AdvancedOptionsField("高级选项", null=True)
 
     processes = DeclarativeProcessField(

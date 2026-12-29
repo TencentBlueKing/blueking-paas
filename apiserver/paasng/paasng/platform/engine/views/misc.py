@@ -175,11 +175,18 @@ class OperationsViewset(viewsets.ViewSet, ApplicationCodeInPathMixin):
     def list(self, request, code, module_name):
         """
         查询部署历史
-        - /api/bkapps/applications/{code}/operations/lists/
-        - get param: environment, 发布的环境, string
-        - get param: operator, 操作者, string
-        - get param: limit, 结果数量, integer
-        - get param: offset, 翻页跳过数量, integer
+
+        接口路径:
+        - /api/bkapps/applications/{code}/deploy_operations/lists/
+        - /api/bkapps/applications/{code}/modules/{module_name}/deploy_operations/lists/
+
+        查询参数:
+        - environment: 部署环境, stag 或 prod
+        - operator: 操作人用户名
+        - operation_type: 操作类型, online 或 offline
+        - status: 操作结果状态, pending/successful/failed/interrupted
+        - limit: 每页数量, integer
+        - offset: 翻页跳过数量, integer
         """
         application = self.get_application()
         module = application.get_module(module_name)
@@ -211,6 +218,14 @@ class OperationsViewset(viewsets.ViewSet, ApplicationCodeInPathMixin):
         if operator:
             operator = user_id_encoder.encode(settings.USER_TYPE, operator)
             operations = operations.filter(operator=operator)
+
+        operation_type = params.get("operation_type")
+        if operation_type is not None:
+            operations = operations.filter(operation_type=operation_type)
+
+        status = params.get("status")
+        if status is not None:
+            operations = operations.filter(status=status)
 
         # Paginator
         page = self.paginator.paginate_queryset(operations, self.request, view=self)

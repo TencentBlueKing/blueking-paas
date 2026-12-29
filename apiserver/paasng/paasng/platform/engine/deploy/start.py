@@ -46,6 +46,7 @@ def initialize_deployment(
     operator: str,
     version_info: VersionInfo,
     advanced_options: Optional[Dict] = None,
+    description: str = "",
 ) -> Deployment:
     """初始化 Deployment 对象, 并记录该次部署事件.
 
@@ -53,6 +54,7 @@ def initialize_deployment(
     :param operator: 当前 operator 的 user id
     :param version_info: 需要部署的源码版本信息
     :param advanced_options: AdvancedOptionsField, 部署的高级选项.
+    :param description: 部署备注
     """
     module: Module = env.module
     application = module.application
@@ -86,6 +88,7 @@ def initialize_deployment(
         source_revision=version_info.revision,
         source_version_type=version_info.version_type,
         source_version_name=version_info.version_name,
+        description=description,
         advanced_options=dict(
             **(advanced_options or {}),
             source_dir=get_source_dir(module, operator=operator, version_info=version_info),

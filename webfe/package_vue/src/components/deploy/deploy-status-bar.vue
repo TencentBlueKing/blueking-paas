@@ -38,6 +38,8 @@
           {{ $t('登录调试') }}
         </bk-button>
       </span>
+      <!-- 部署日志在「重新部署」左侧插入 AI 诊断 -->
+      <slot name="before-actions" />
       <slot
         name="actions"
         :theme="actionTheme"

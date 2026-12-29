@@ -1,6 +1,6 @@
 <template>
   <bk-sideslider
-    :width="920"
+    :width="isAiAdvisorOpen ? 'min(1320px, calc(100vw - 40px))' : 920"
     :is-show.sync="historySideslider.isShow"
     :quick-close="true"
     ext-cls="deploy-history-sideslider"
@@ -32,62 +32,106 @@
     <div
       slot="content"
       v-bkloading="{ isLoading: isLogLoading || isTimelineLoading || isDebugStatusLoading, opacity: 1 }"
-      class="deploy-detail"
+      class="deploy-log-layout"
     >
-      <template v-if="!(isLogLoading || isTimelineLoading || isDebugStatusLoading)">
-        <!-- 部署状态栏 -->
-        <deploy-status-bar
-          v-if="isDeployOperation"
-          :app-code="appCode"
-          :module-id="moduleId"
-          :deployment="currentDeployment"
-          :possible-reason="errorTips.possible_reason"
-          :show-debug-action="isBuildDebugEnabled"
-          :debug-available="isBuildDebugAvailable"
-          :debug-disabled="!currentDeployment.isLatestDeployment"
-          @redeploy="handleRedeploy"
-          @back="handleBack"
-        />
-        <div class="deploy-log-content">
-          <deploy-timeline
-            v-if="timeLineList.length"
-            :list="timeLineList"
-            :disabled="true"
-            style="min-width: 250px; margin-right: 24px"
-          />
-          <div class="paas-log-box">
-            <deploy-status-bar
-              v-if="!isDeployOperation && isMatchedSolutionsFound"
-              :deployment="{ status: 'failed' }"
-              :show-actions="false"
-              class="legacy-error-summary"
-            >
-              <template slot="description">
-                <span class="reason mr5">{{ errorTips.possible_reason }}</span>
-                <span
-                  v-for="(help, index) in errorTips.helpers"
-                  :key="index"
-                >
-                  <a
-                    :href="help.link"
-                    target="_blank"
-                    class="mr10"
-                  >
-                    {{ help.text }}
-                  </a>
-                </span>
-              </template>
-            </deploy-status-bar>
-            <bk-alert
-              v-else-if="!isMatchedSolutionsFound"
-              class="log-stage-alert"
-              type="warning"
-              :title="$t('仅展示准备阶段、构建阶段日志')"
+      <!-- advisorVisible 只控制面板。侧栏加宽用 isAiAdvisorOpen，切换记录时两者不必一起关。 -->
+      <bk-resize-layout
+        ref="aiResizeLayout"
+        ext-cls="deploy-ai-resize-layout"
+        placement="right"
+        :initial-divide="advisorVisible ? 400 : 0"
+        :min="320"
+        :max="advisorMax"
+        :border="false"
+        :immediate="true"
+        :disabled="!advisorVisible"
+        :class="{ 'is-advisor-closed': !advisorVisible }"
+      >
+        <div
+          v-if="!(isLogLoading || isTimelineLoading || isDebugStatusLoading)"
+          slot="main"
+          class="deploy-detail"
+        >
+          <!-- 部署状态栏 -->
+          <deploy-status-bar
+            v-if="isDeployOperation"
+            :app-code="appCode"
+            :module-id="moduleId"
+            :deployment="currentDeployment"
+            :possible-reason="errorTips.possible_reason"
+            :show-debug-action="isBuildDebugEnabled"
+            :debug-available="isBuildDebugAvailable"
+            :debug-disabled="!currentDeployment.isLatestDeployment"
+            @redeploy="handleRedeploy"
+            @back="handleBack"
+          >
+            <deploy-ai-button
+              v-if="canDiagnoseDeployment"
+              slot="before-actions"
+              @click="$refs.deployAiAdvisor.open()"
             />
-            <log-display :content="curDeployLog" />
+          </deploy-status-bar>
+          <div class="deploy-log-content">
+            <deploy-timeline
+              v-if="timeLineList.length"
+              :list="timeLineList"
+              :disabled="true"
+              style="min-width: 250px; margin-right: 24px"
+            />
+            <div class="paas-log-box">
+              <deploy-status-bar
+                v-if="!isDeployOperation && isMatchedSolutionsFound"
+                :deployment="{ status: 'failed' }"
+                :show-actions="false"
+                class="legacy-error-summary"
+              >
+                <template slot="description">
+                  <span class="reason mr5">{{ errorTips.possible_reason }}</span>
+                  <span
+                    v-for="(help, index) in errorTips.helpers"
+                    :key="index"
+                  >
+                    <a
+                      :href="help.link"
+                      target="_blank"
+                      class="mr10"
+                    >
+                      {{ help.text }}
+                    </a>
+                  </span>
+                </template>
+              </deploy-status-bar>
+              <bk-alert
+                v-else-if="!isMatchedSolutionsFound"
+                class="log-stage-alert"
+                type="warning"
+                :title="$t('仅展示准备阶段、构建阶段日志')"
+              />
+              <log-display
+                ref="logDisplay"
+                :content="curDeployLog"
+                :ansi-content="rawDeployLog || ''"
+                :interactive="canDiagnoseDeployment && hasDeployLogs"
+              />
+            </div>
           </div>
         </div>
-      </template>
+        <!-- 按部署 ID 重建会话，避免沿用上一条记录的诊断 -->
+        <deploy-ai-advisor
+          v-if="canDiagnoseDeployment && historySideslider.isShow"
+          slot="aside"
+          :key="currentDeployment.deployment_id"
+          ref="deployAiAdvisor"
+          :app-code="appCode"
+          :module-id="currentDeployment.moduleName || moduleId"
+          :environment="currentDeployment.environment"
+          :deployment-id="currentDeployment.deployment_id"
+          :has-logs="hasDeployLogs"
+          @open="handleAdvisorOpen"
+          @close="handleAdvisorClose"
+          @locate="$refs.logDisplay.locate()"
+        />
+      </bk-resize-layout>
     </div>
   </bk-sideslider>
 </template>
@@ -95,17 +139,24 @@
 <script>
 import deployTimeline from './deploy-timeline';
 import DeployStatusBar from './deploy-status-bar.vue';
+import DeployAiAdvisor from './deploy-ai-advisor.vue';
+import DeployAiButton from './deploy-ai-button.vue';
+import { deployAiAgentUrl } from '@/common/deploy-ai';
 import LogDisplay from '@/components/log-display';
 import UserDisplay from '@/components/user/user-display.vue';
+import deployAiResizeMixin from './deploy-ai-resize-mixin';
 import { mapGetters } from 'vuex';
 
 export default {
   components: {
     deployTimeline,
     DeployStatusBar,
+    DeployAiAdvisor,
+    DeployAiButton,
     LogDisplay,
     UserDisplay,
   },
+  mixins: [deployAiResizeMixin],
   props: {
     appCode: {
       type: [String, Number],
@@ -114,6 +165,11 @@ export default {
     moduleId: {
       type: [String, Number],
       default: '',
+    },
+    // 仅云原生部署历史传入。镜像构建等调用方保持关闭。
+    enableAiAdvisor: {
+      type: Boolean,
+      default: false,
     },
   },
 
@@ -126,6 +182,8 @@ export default {
       isBuildDebugAvailable: false,
       ansiUp: null,
       curDeployLog: '',
+      rawDeployLog: null,
+      isAiAdvisorOpen: false,
       timeLineList: [],
       historySideslider: {
         title: '',
@@ -147,7 +205,29 @@ export default {
     isDeployOperation() {
       return this.currentDeployment.operation_type === 'online';
     },
+    // rawDeployLog 为 null 表示日志未返回或请求失败，空字符串才是空日志
+    canDiagnoseDeployment() {
+      return !!deployAiAgentUrl
+        && this.enableAiAdvisor
+        && this.isDeployOperation
+        && this.currentDeployment.status === 'failed'
+        && this.rawDeployLog !== null;
+    },
+    // 空日志仍展示入口，打开后只提示并保留手动输入
+    hasDeployLogs() {
+      return !!this.rawDeployLog?.trim();
+    },
     ...mapGetters(['isMultiTenantDisplayMode']),
+  },
+
+  watch: {
+    // 只收起面板，侧栏宽度留给 isAiAdvisorOpen。
+    'currentDeployment.deployment_id'() {
+      this.advisorVisible = false;
+    },
+    canDiagnoseDeployment(value) {
+      if (!value) this.advisorVisible = false;
+    },
   },
 
   mounted() {
@@ -157,6 +237,17 @@ export default {
   },
 
   methods: {
+    handleAdvisorOpen() {
+      // 同时加宽侧栏和展开面板。收起面板不一定把侧栏缩回去。
+      this.isAiAdvisorOpen = true;
+      this.advisorVisible = true;
+    },
+
+    handleAdvisorClose() {
+      this.isAiAdvisorOpen = false;
+      this.advisorVisible = false;
+    },
+
     /**
      * 获取部署阶段详情
      */
@@ -215,10 +306,11 @@ export default {
           moduleId: params.moduleName || this.moduleId,
           deployId: params.deployment_id,
         });
-        if (res.logs && res.logs === '\n') {
-          res.logs = this.$t('暂无日志');
-        }
-        this.curDeployLog = this.ansiUp ? this.ansiUp.ansi_to_html(res.logs) : res.logs;
+        const logs = res.logs || '';
+        // 失败部署保留原文供逐行识别。请求失败时不赋值，维持 null，不当作空日志。
+        this.rawDeployLog = this.enableAiAdvisor && params.status === 'failed' ? logs : null;
+        const logContent = logs === '\n' ? this.$t('暂无日志') : logs;
+        this.curDeployLog = this.ansiUp ? this.ansiUp.ansi_to_html(logContent) : logContent;
         this.errorTips = Object.assign({}, res.error_tips);
       } catch (e) {
         this.curDeployLog = '';
@@ -363,6 +455,8 @@ export default {
     handleSidesliderHidden() {
       this.errorTips = {};
       this.currentDeployment = {};
+      this.isAiAdvisorOpen = false;
+      this.advisorVisible = false;
       this.isBuildDebugEnabled = false;
       this.isBuildDebugAvailable = false;
     },
@@ -376,6 +470,7 @@ export default {
         return false;
       }
       this.currentDeployment = row;
+      this.rawDeployLog = null;
 
       const { operator, created: time, moduleName, environment, operation_type: operationType } = row;
 
@@ -439,10 +534,16 @@ export default {
 .deploy-history-sideslider :deep(.bk-sideslider-content) {
   overflow: unset;
 }
+.deploy-log-layout {
+  display: flex;
+  height: 100%;
+}
 .deploy-detail {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
   height: 100%;
   padding: 20px 24px;
 

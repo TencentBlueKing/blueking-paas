@@ -400,13 +400,14 @@
       </section>
     </bk-dialog>
 
-    <!-- 部署日志侧栏 -->
+    <!-- 部署日志侧栏。顾问展开后加宽，关闭时收回 -->
     <bk-sideslider
       :is-show.sync="isShowSideslider"
       :title="$t('部署日志')"
-      :width="920"
+      :width="isAiAdvisorOpen ? 'min(1320px, calc(100vw - 40px))' : 920"
       :quick-close="true"
       :before-close="handleCloseProcessWatch"
+      @hidden="isAiAdvisorOpen = false"
     >
       <div
         slot="content"
@@ -419,6 +420,7 @@
           :deployment-info="deploymentInfoBackUp"
           :rv-data="rvData"
           :show-debug-action="deployedDebugEnabled"
+          @advisor-visibility-change="isAiAdvisorOpen = $event"
           @close="handleCloseSideslider"
           @redeploy="handleRedeploy"
         ></deploy-status-detail>
@@ -584,6 +586,7 @@ export default {
       branchesMap: {},
       curSelectData: {},
       isShowSideslider: false,
+      isAiAdvisorOpen: false,
       deploymentId: '',
       pagination: {
         current: 1,

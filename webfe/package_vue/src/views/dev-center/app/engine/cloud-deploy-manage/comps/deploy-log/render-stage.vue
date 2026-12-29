@@ -9,12 +9,21 @@
         ref="content"
         class="content"
       >
-        <pre
-          v-for="(item, index) in data"
-          :key="index"
-          class="log-item"
-          v-dompurify-html="item"
+        <log-display
+          v-if="interactive"
+          ref="logDisplay"
+          :ansi-content="ansiContent"
+          class="stage-log-display"
+          interactive
         />
+        <template v-else>
+          <pre
+            v-for="(item, index) in data"
+            :key="index"
+            class="log-item"
+            v-dompurify-html="item.html"
+          />
+        </template>
       </section>
       <div
         v-if="isShowFullScreen"
@@ -46,15 +55,20 @@
           v-for="(item, index) in data"
           :key="index"
           class="log-item"
-          v-dompurify-html="item"
+          v-dompurify-html="item.html"
         />
       </div>
     </bk-dialog>
   </div>
 </template>
 <script>
+import LogDisplay from '@/components/log-display';
+
 export default {
   name: '',
+  components: {
+    LogDisplay,
+  },
   props: {
     title: {
       type: String,
@@ -72,6 +86,10 @@ export default {
       type: String,
       default: '',
     },
+    interactive: {
+      type: Boolean,
+      default: false,
+    },
   },
   data() {
     return {
@@ -79,6 +97,10 @@ export default {
     };
   },
   computed: {
+    // 流式日志按行存放。交互模式拼回一份 ANSI，供逐行识别报错。
+    ansiContent() {
+      return this.data.map(log => log.line.replace(/\r?\n$/, '')).join('\n');
+    },
     isShowFullScreen() {
       return this.canFullScreen && this.data.length > 0;
     },
@@ -87,6 +109,9 @@ export default {
     },
   },
   methods: {
+    locate() {
+      return this.$refs.logDisplay?.locate();
+    },
     handleScrollToBottom() {
       this.$refs.content.scrollTop = this.$refs.content.scrollHeight;
       if (this.fullDialogVisiable) {
@@ -101,6 +126,11 @@ export default {
 };
 </script>
 <style lang="scss" scoped>
+    .stage-log-display {
+        padding: 0;
+        color: #c4c6cc;
+    }
+
     .paas-deploy-log-stage-wrapper {
         .title {
             display: inline-block;

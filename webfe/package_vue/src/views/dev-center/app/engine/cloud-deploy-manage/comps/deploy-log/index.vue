@@ -6,6 +6,7 @@
       :class="{ 'fill-remaining-stage': !isShowBuild && !isShowRelease }"
       :title="$t('准备阶段')"
       :data="readyList"
+      :interactive="interactive"
     />
     <stage-item
       v-if="isShowBuild"
@@ -14,6 +15,7 @@
       :title="$t('构建阶段')"
       can-full-screen
       :data="buildList"
+      :interactive="interactive"
       style="margin-top: 8px"
     />
     <deploy-stage-item
@@ -22,6 +24,7 @@
       :loading="processLoading"
       :release-list="releaseList"
       :data="processList"
+      :interactive="interactive"
       style="margin-top: 8px"
       :environment="environment"
     />
@@ -76,6 +79,10 @@ export default {
       type: String,
       default: 'stag',
     },
+    interactive: {
+      type: Boolean,
+      default: false,
+    },
   },
   data() {
     return {};
@@ -87,8 +94,9 @@ export default {
     isShowBuild() {
       return this.stateProcess.includes('build');
     },
+    // 失败日志可能先于阶段标记到达，已有发布阶段内容时仍展示报错行
     isShowRelease() {
-      return this.stateProcess.includes('release');
+      return this.stateProcess.includes('release') || (this.interactive && this.releaseList.length > 0);
     },
   },
   watch: {
@@ -102,6 +110,11 @@ export default {
     },
   },
   methods: {
+    // 按部署阶段顺序定位首条报错
+    locate() {
+      const { readyStageRef, buildStageRef, nowStageRef } = this.$refs;
+      return [readyStageRef, buildStageRef, nowStageRef].some(stage => stage?.locate());
+    },
     handleScrollToLocation(type) {
       const $dom = document.querySelector('.paas-deploy-log-wrapper');
       if (type === 'preparation') {

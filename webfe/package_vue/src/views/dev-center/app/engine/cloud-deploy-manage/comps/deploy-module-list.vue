@@ -254,12 +254,14 @@
       @redeploy="handleRedeploy"
     ></deploy-dialog>
 
+    <!-- 部署日志侧栏。顾问展开后加宽，关闭时收回 -->
     <bk-sideslider
       :is-show.sync="isShowSideslider"
       :title="$t('部署日志')"
-      :width="820"
+      :width="isAiAdvisorOpen ? 'min(1220px, calc(100vw - 40px))' : 820"
       :quick-close="true"
       :before-close="handleCloseProcessWatch"
+      @hidden="isAiAdvisorOpen = false"
     >
       <div slot="content">
         <!-- :deployment-id="curDeploymentInfoItem.state.deployment.pending.id" -->
@@ -272,6 +274,7 @@
           :show-debug-action="
             curDeploymentInfoItem.state?.deployment?.pending?.advanced_options?.debug_enabled === true
           "
+          @advisor-visibility-change="isAiAdvisorOpen = $event"
           @close="handleCloseSideslider"
           @redeploy="handleStatusRedeploy"
         ></deploy-status-detail>
@@ -326,6 +329,7 @@ export default {
       isWatchOfflineing: false, // 下架中
       isWatctDeploying: false,
       isShowSideslider: false,
+      isAiAdvisorOpen: false,
       initPage: false, // 第一次进入页面
       rvData: {},
       intervalTimer: null,

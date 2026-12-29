@@ -20,8 +20,6 @@ import time
 from http import HTTPStatus
 from typing import Dict, Iterable, List, Sequence
 
-from django.conf import settings
-
 from paasng.infras.iam import utils
 from paasng.infras.iam.base.backends import BaseManagementBackend
 from paasng.infras.iam.base.constants import V4_MAX_PERMISSION_DAYS
@@ -90,8 +88,6 @@ class BKIAMV4ManagementBackend(BaseManagementBackend, BKIAMV4BaseClient):
 
     def add_management_space_members(self, space_id: int, usernames: List[str], operator: str | None = None):
         """向管理空间添加管理员，重复的管理员由权限中心自动去重"""
-        # 参考 v3 逻辑，admin 用户拥有全量权限，不需要成为管理员
-        usernames = [name for name in usernames if name != settings.ADMIN_USERNAME]
         if not usernames:
             return
 
@@ -358,7 +354,6 @@ class BKIAMV4ManagementBackend(BaseManagementBackend, BKIAMV4BaseClient):
 
     def _mutate_group_members(self, operation, user_group_id: int, usernames: List[str], operator: str | None = None):
         """批量增删组成员"""
-        usernames = [name for name in usernames if name != settings.ADMIN_USERNAME]
         if not usernames:
             return
 
@@ -372,8 +367,7 @@ class BKIAMV4ManagementBackend(BaseManagementBackend, BKIAMV4BaseClient):
 
 
 def _to_user_members(usernames: List[str]) -> List[Dict]:
-    # 参考 v3 逻辑，admin 用户拥有全量权限，不应占用配额也不需要授权
-    return [{"id": name, "type": "user"} for name in usernames if name != settings.ADMIN_USERNAME]
+    return [{"id": name, "type": "user"} for name in usernames]
 
 
 def _build_space_permission_scope(app_code: str, bk_space_id: str | None = None) -> List[Dict]:

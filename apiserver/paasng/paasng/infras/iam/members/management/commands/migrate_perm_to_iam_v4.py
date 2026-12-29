@@ -126,8 +126,7 @@ class Command(BaseCommand):
     ):
         self.dry_run = dry_run
         self.skip_observability_scope = skip_observability_scope
-        # admin 拥有全量权限，不占用配额也无需授权，与 V4 backend 内部的过滤保持一致
-        self.exclude_users = set(exclude_users) | {settings.ADMIN_USERNAME}
+        self.exclude_users = set(exclude_users)
         self.fallback_manager = fallback_manager or None
         if self.fallback_manager and self.fallback_manager in self.exclude_users:
             raise CommandError(f"--fallback-manager ({self.fallback_manager}) 不能是被排除的账号")

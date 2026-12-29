@@ -280,15 +280,14 @@ class TestManagementSpaceMembers:
         assert backend.call.call_args.args[0].name == "add_space_manager"
         kwargs = backend.call.call_args.kwargs
         assert kwargs["path_params"] == {"system_id": "bk_paas3", "space_id": 42}
-        assert kwargs["data"] == {"usernames": ["alice", "bob"]}
+        assert kwargs["data"] == {"usernames": ["alice", "admin", "bob"]}
         assert kwargs["for_write"] is True
         assert kwargs["operator"] == "someone-else"
 
-    def test_add_only_platform_admin_skips_request(self, backend, mocker, settings):
-        settings.ADMIN_USERNAME = "admin"
+    def test_add_empty_skips_request(self, backend, mocker):
         mocker.patch.object(backend, "call", return_value={})
 
-        backend.add_management_space_members(42, ["admin"])
+        backend.add_management_space_members(42, [])
 
         backend.call.assert_not_called()
 
@@ -332,7 +331,7 @@ class TestCreateBuiltinUserGroups:
         assert all(call["for_write"] is True for call in calls)
 
         admin_payload, dev_payload, ops_payload = [call["data"] for call in calls]
-        assert admin_payload["members"] == [{"id": "alice", "type": "user"}]
+        assert admin_payload["members"] == [{"id": "alice", "type": "user"}, {"id": "admin", "type": "user"}]
         assert dev_payload["members"] == []
         assert ops_payload["members"] == []
 
@@ -367,24 +366,29 @@ class TestCreateBuiltinUserGroups:
 
 
 class TestUserGroupMembers:
-    def test_delete_members_uses_operator_override(self, backend, mocker):
+    def test_delete_members_uses_operator_override(self, backend, mocker, settings):
+        settings.ADMIN_USERNAME = "admin"
         mocker.patch.object(backend, "call", return_value={})
 
-        backend.delete_user_group_members(7, ["alice"], operator="someone-else")
+        backend.delete_user_group_members(7, ["alice", "admin"], operator="someone-else")
 
         assert backend.call.call_count == 1
         assert backend.operator == "creator"
         assert backend.call.call_args.kwargs["for_write"] is True
         assert backend.call.call_args.kwargs["operator"] == "someone-else"
-        assert backend.call.call_args.kwargs["data"] == {"members": [{"id": "alice", "type": "user"}]}
+        assert backend.call.call_args.kwargs["data"] == {
+            "members": [{"id": "alice", "type": "user"}, {"id": "admin", "type": "user"}]
+        }
 
-    def test_skips_platform_admin_username(self, backend, mocker, settings):
+    def test_add_platform_admin(self, backend, mocker, settings):
         settings.ADMIN_USERNAME = "admin"
         mocker.patch.object(backend, "call", return_value={"data": None})
 
         backend.add_user_group_members(7, ["admin"], NEVER_EXPIRE_DAYS)
 
-        backend.call.assert_not_called()
+        backend.call.assert_called_once()
+        assert backend.call.call_args.args[0].name == "add_group_member"
+        assert backend.call.call_args.kwargs["data"] == {"members": [{"id": "admin", "type": "user"}]}
 
 
 class TestFetchUserGroupMembers:

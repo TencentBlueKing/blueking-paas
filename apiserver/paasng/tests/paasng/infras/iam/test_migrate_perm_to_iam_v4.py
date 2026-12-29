@@ -31,6 +31,7 @@ from paasng.infras.iam.base.dto import UserGroup
 from paasng.infras.iam.constants import APP_DEFAULT_ROLES
 from paasng.infras.iam.exceptions import BKIAMApiHTTPError
 from paasng.infras.iam.members.models import ApplicationGradeManager, ApplicationUserGroup
+from paasng.infras.iam.v4.management import BKIAMV4ManagementBackend
 from paasng.platform.applications.constants import ApplicationRole
 from paasng.platform.applications.models import Application
 from tests.utils.helpers import create_app
@@ -50,7 +51,7 @@ V4_GROUP_IDS = {ApplicationRole.ADMINISTRATOR: 902, ApplicationRole.DEVELOPER: 9
 
 # V3 侧各角色的存量成员
 V3_MEMBERS = {
-    ApplicationRole.ADMINISTRATOR: ["admin1"],
+    ApplicationRole.ADMINISTRATOR: ["admin1", "admin"],
     ApplicationRole.DEVELOPER: ["dev1", "dev2"],
     ApplicationRole.OPERATOR: ["ops1"],
 }
@@ -123,7 +124,6 @@ def v3_backend() -> mock.Mock:
     by_group_id = {V3_GROUP_IDS[role]: usernames for role, usernames in V3_MEMBERS.items()}
 
     backend = mock.Mock()
-    # admin 拥有全量权限，不该被迁移，命令需要把它过滤掉
     backend.fetch_management_space_members.return_value = ["admin1", "admin"]
     backend.fetch_user_group_members.side_effect = lambda group_id: list(by_group_id.get(group_id, []))
     return backend
@@ -172,11 +172,11 @@ class TestMigrate:
 
         # 管理空间的管理员只能在创建时写齐
         kwargs = v4_backend.create_management_space.call_args.kwargs
-        assert kwargs["init_members"] == ["admin1"]
+        assert kwargs["init_members"] == ["admin1", "admin"]
         assert kwargs["bk_space_id"] == "-100"
 
         assert _added_members(v4_backend) == {
-            V4_GROUP_IDS[ApplicationRole.ADMINISTRATOR]: ["admin1"],
+            V4_GROUP_IDS[ApplicationRole.ADMINISTRATOR]: ["admin1", "admin"],
             V4_GROUP_IDS[ApplicationRole.DEVELOPER]: ["dev1", "dev2"],
             V4_GROUP_IDS[ApplicationRole.OPERATOR]: ["ops1"],
         }
@@ -259,9 +259,26 @@ class TestMigrate:
         v4_backend.grant_user_group_policies_in_bk_log.assert_not_called()
 
     def test_exclude_users_are_not_migrated(self, migrate, bk_app_with_v3_perm, v4_backend):
-        migrate("--exclude-users", "dev2")
+        migrate("--exclude-users", "admin", "dev2")
 
+        assert v4_backend.create_management_space.call_args.kwargs["init_members"] == ["admin1"]
+        assert _added_members(v4_backend)[V4_GROUP_IDS[ApplicationRole.ADMINISTRATOR]] == ["admin1"]
         assert _added_members(v4_backend)[V4_GROUP_IDS[ApplicationRole.DEVELOPER]] == ["dev1"]
+
+    def test_writes_platform_admin_to_v4_group(self, migrate, settings, bk_app_with_v3_perm, v4_backend):
+        """校验实际发给 V4 的成员名单，避免后端再次过滤 admin。"""
+        settings.ADMIN_USERNAME = "admin"
+        backend = BKIAMV4ManagementBackend(bk_app_with_v3_perm.tenant_id)
+        v4_backend.add_user_group_members.side_effect = backend.add_user_group_members
+
+        with mock.patch.object(backend, "call", return_value={}) as call:
+            migrate()
+
+        members = {c.kwargs["path_params"]["group_id"]: c.kwargs["data"]["members"] for c in call.call_args_list}
+        assert members[V4_GROUP_IDS[ApplicationRole.ADMINISTRATOR]] == [
+            {"id": "admin1", "type": "user"},
+            {"id": "admin", "type": "user"},
+        ]
 
 
 @pytest.mark.usefixtures("_mock_backends")
@@ -333,7 +350,7 @@ class TestVerifyOnly:
     def test_reports_identical(self, migrate, bk_app_with_v3_perm, v4_backend):
         migrate()
 
-        v4_backend.fetch_management_space_members.return_value = ["admin1"]
+        v4_backend.fetch_management_space_members.return_value = ["admin1", "admin"]
         v4_backend.fetch_user_group_members.side_effect = lambda group_id: {
             V4_GROUP_IDS[role]: list(members) for role, members in V3_MEMBERS.items()
         }[group_id]
@@ -343,17 +360,19 @@ class TestVerifyOnly:
     def test_reports_missing_members(self, migrate, bk_app_with_v3_perm, v4_backend):
         migrate()
 
-        v4_backend.fetch_management_space_members.return_value = ["admin1"]
-        # V4 的开发者组少了 dev2
-        v4_backend.fetch_user_group_members.side_effect = lambda group_id: (
-            ["dev1"] if group_id == V4_GROUP_IDS[ApplicationRole.DEVELOPER] else []
-        )
+        v4_backend.fetch_management_space_members.return_value = ["admin1", "admin"]
+        # V4 的管理者组少了 admin，开发者组少了 dev2
+        v4_backend.fetch_user_group_members.side_effect = lambda group_id: {
+            V4_GROUP_IDS[ApplicationRole.ADMINISTRATOR]: ["admin1"],
+            V4_GROUP_IDS[ApplicationRole.DEVELOPER]: ["dev1"],
+            V4_GROUP_IDS[ApplicationRole.OPERATOR]: ["ops1"],
+        }[group_id]
 
         with pytest.raises(CommandError, match="有差异"):
             migrate("--verify-only")
 
-        assert "DEVELOPER" in migrate.output
-        assert "dev2" in migrate.output
+        assert "[ADMINISTRATOR] V3 有而 V4 缺: ['admin']" in migrate.output
+        assert "[DEVELOPER] V3 有而 V4 缺: ['dev2']" in migrate.output
 
     def test_app_without_migration_record_is_not_silently_passed(self, migrate, bk_app_with_v3_perm):
         with pytest.raises(CommandError, match="无迁移记录"):

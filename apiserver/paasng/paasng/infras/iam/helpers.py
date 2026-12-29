@@ -20,9 +20,10 @@ from typing import Dict, List, Union
 from bkpaas_auth.core.encoder import user_id_encoder
 from django.conf import settings
 
+from paasng.infras.iam.base.constants import IAMVersion
 from paasng.infras.iam.constants import APP_DEFAULT_ROLES, NEVER_EXPIRE_DAYS
 from paasng.infras.iam.members.models import ApplicationGradeManager, ApplicationUserGroup
-from paasng.infras.iam.shim import get_management_backend
+from paasng.infras.iam.shim import get_iam_version, get_management_backend
 from paasng.platform.applications.constants import ApplicationRole
 from paasng.platform.applications.tenant import get_tenant_id_for_app
 
@@ -107,8 +108,10 @@ def delete_role_members(
 
 
 def fetch_user_roles(app_code: str, username: str) -> List[ApplicationRole]:
-    """原实现中用户只会有一个角色，但是接入权限中心后，角色表现为用户组，同一用户可能有多个角色"""
-    if username == settings.ADMIN_USERNAME:
+    """原实现中用户只会有一个角色，但是接入权限中心后，角色表现为用户组，同一用户可能有多个角色
+    仅 IamV3 会默认将 admin 作为管理员， V4 下的 admin 可以认为是一个普通用户
+    """
+    if username == settings.ADMIN_USERNAME and get_iam_version() == IAMVersion.V3:
         return [ApplicationRole.ADMINISTRATOR]
 
     user_roles = []
@@ -126,7 +129,7 @@ def fetch_user_roles(app_code: str, username: str) -> List[ApplicationRole]:
 
 def fetch_user_main_role(app_code: str, username: str) -> ApplicationRole:
     """获取用户在某个应用中最高优先级的角色"""
-    if username == settings.ADMIN_USERNAME:
+    if username == settings.ADMIN_USERNAME and get_iam_version() == IAMVersion.V3:
         return ApplicationRole.ADMINISTRATOR
 
     tenant_id = get_tenant_id_for_app(app_code)

@@ -700,7 +700,7 @@ BK_APP_SECRET = settings.get("BK_APP_SECRET", "")
 # 是否启用多租户模式，本配置项仅支持在初次部署时配置，部署后不支持动态调整
 ENABLE_MULTI_TENANT_MODE = settings.get("ENABLE_MULTI_TENANT_MODE", False)
 
-# 管理者用户：拥有全量应用权限（经权限中心鉴权）
+# 平台管理员用户名。IAM V3 下默认视为应用管理员，V4 下按实际用户组成员关系确定应用角色。
 # 多租户模式下使用 bk-admin，非多租户模式下使用 admin（保持向后兼容）
 _DEFAULT_ADMIN_USERNAME = "bk-admin" if ENABLE_MULTI_TENANT_MODE else "admin"
 ADMIN_USERNAME = settings.get("ADMIN_USERNAME", _DEFAULT_ADMIN_USERNAME)

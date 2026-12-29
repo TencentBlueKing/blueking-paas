@@ -85,6 +85,23 @@ class TranscriptRecorder(AbstractCapability[Any]):
         self._sent = list(messages)
         return request_context
 
+    async def prepare_model_request(
+        self,
+        ctx: RunContext[Any],
+        request_context: ModelRequestContext,
+    ) -> ModelRequestContext:
+        """补录异步执行 before_model_request 期间收到的用户输入。"""
+
+        # 所有前置钩子执行完后，pydantic-ai 会再投递一次 asap 消息，重试时不会重复投递。
+        # 这些消息也要补进快照，否则会把消息数量的变化误判为上下文压缩。
+        if self._sent is not None and request_context.attempt == 1:
+            late = [m for m in ctx.messages[len(self._sent) :] if self._is_run_prompt(m)]
+            if late:
+                await self._record(late)
+                self._sent.extend(late)
+
+        return request_context
+
     async def after_model_request(
         self,
         ctx: RunContext[Any],
@@ -130,7 +147,9 @@ class TranscriptRecorder(AbstractCapability[Any]):
         if self._settled is None:
             if self._initial_message_count is not None:
                 return list(messages[self._initial_message_count :])
-            return []
+
+            # 轮首的用户输入已提前记录，首次请求前投递的追加消息还需要补录。
+            return [m for m in messages if self._is_run_prompt(m)]
 
         recorded = {id(message) for message in self._settled}
         appended = 0
@@ -139,6 +158,9 @@ class TranscriptRecorder(AbstractCapability[Any]):
                 break
             appended += 1
         return list(messages[len(messages) - appended :]) if appended else []
+
+    def _is_run_prompt(self, message: ModelMessage) -> bool:
+        return message.run_id == self._run_id and "queued_prompt" in (message.metadata or {})
 
     def _was_compacted(self, settled: Sequence[ModelMessage]) -> bool:
         """Return whether compaction replaced or resized ctx.messages (rewritten entries are new objects)."""

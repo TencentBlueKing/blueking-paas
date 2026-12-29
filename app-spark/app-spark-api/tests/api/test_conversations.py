@@ -910,6 +910,42 @@ async def test_a_turn_can_be_stopped_while_it_runs(aapi_client, project, slow_ag
     assert json.loads(unknown.content)["code"] == "RUN_NOT_FOUND"
 
 
+async def test_running_prompts_survive_reload_and_only_delivered_text_reaches_history(
+    aapi_client, project, slow_agent
+):
+    number = (await create_conversation(aapi_client))["number"]
+    browser = BrowserReading(await post_run(aapi_client, number, "original"))
+    run_id = await browser.started()
+    base = f"/api/projects/{PROJECT_ID}/conversations/{number}/runs/{run_id}"
+
+    async def change(**command):
+        return await aapi_client.post(f"{base}/prompts/", command, content_type="application/json")
+
+    assert (await change(content=" ", priority="asap")).status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    first = (await change(content="withdraw", priority="when_idle")).json()[0]
+    both = (await change(content="steer", priority="when_idle")).json()
+
+    # 刷新只断开订阅，重新查询应看到同一轮的队列，撤回后也不能再提优。
+    await browser.close()
+    assert (await read_state(aapi_client, number))["queued_prompts"] == both
+    assert (await change(id=first["id"], action="remove")).json() == both[1:]
+    assert (await change(id=first["id"], action="promote")).json()["code"] == "PROMPT_NOT_PENDING"
+    assert (await change(id=both[1]["id"], action="promote")).json() == [{**both[1], "priority": "asap"}]
+
+    events = await collect_events(await aapi_client.get(f"{base}/stream/"))
+    assert "Thinking about: steer" in assistant_reply(events)
+    assert (await wait_for_replication(aapi_client, number))["queued_prompts"] == []
+    assert (await change(content="late", priority="asap")).json()["code"] == "RUN_NOT_RUNNING"
+
+    # 同轮输入只从回执回放，不在轮首重复插入普通用户消息。
+    history = await read_history(aapi_client, number)
+    assert [row["user_message"]["content"] for row in history if row["user_message"]] == ["original"]
+    stored = [row["ui_event"]["event"] for row in history if row["ui_event"]]
+    assert [e["messageId"] for e in stored if e.get("activityType") == "pydantic_ai_enqueued_messages"] == [
+        both[1]["id"]
+    ]
+
+
 async def test_a_client_can_attach_to_a_run_stream_in_progress(aapi_client, project, slow_agent):
     state = await create_conversation(aapi_client)
     number = state["number"]

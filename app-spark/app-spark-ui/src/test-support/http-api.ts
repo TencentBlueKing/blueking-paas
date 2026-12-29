@@ -23,6 +23,7 @@ const route = (name: string) => async (...args: unknown[]) => {
   return handler(...args);
 };
 
+export const changeConversationPrompt = route('changeConversationPrompt');
 export const clearPublicationUnseenResult = route('clearPublicationUnseenResult');
 export const closeConversation = route('closeConversation');
 export const createConversation = route('createConversation');

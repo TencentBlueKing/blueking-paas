@@ -26,6 +26,8 @@ import type {
   ProjectRenameRequest,
   ProjectResponse,
   ProjectVersionResponse,
+  PromptCommand,
+  QueuedPrompt,
   RunStopResponse,
   RuntimeStateResponse,
   StartRunRequest,
@@ -84,6 +86,7 @@ export type {
   ProjectResponse,
   ProjectVersionResponse,
   ProjectVersionSummaryStatus,
+  QueuedPrompt,
   RunStopResponse,
   RuntimeStateResponse,
   StartRunRequest,
@@ -340,6 +343,17 @@ export const uploadConversationAttachment = async (
   if (!response.ok) throw await createRequestError(response, '文件上传失败');
   return response.json();
 };
+
+export const changeConversationPrompt = (
+  projectId: string,
+  number: number,
+  runId: string,
+  payload: PromptCommand,
+): Promise<QueuedPrompt[]> => http.post(
+  `${apiPrefix}/projects/${projectId}/conversations/${number}/runs/${encodeURIComponent(runId)}/prompts/`,
+  payload,
+  { globalError: false },
+);
 
 /**
  * 请求停止正在跑的那一轮，不等它收尾就返回。

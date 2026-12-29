@@ -11,6 +11,7 @@ import { MAX_ATTACHMENT_COUNT } from '@/components/project/interaction/attachmen
 import { toAttachmentBlock } from '@/components/project/interaction/message-attachment';
 import { usePageVisibility } from '@/composables/use-page-visibility';
 import {
+  changeConversationPrompt,
   closeConversation,
   createConversation,
   getConversation,
@@ -31,6 +32,8 @@ import type {
   DeliveryHint,
   PendingQuestion,
   ProjectIntRenamingResponse,
+  PromptCommand,
+  QueuedPrompt,
   RuntimeStateResponse,
   StartRunRequest,
 } from '@/http/types';
@@ -56,6 +59,9 @@ import { useModelCatalogStore } from '@/store/model-catalog';
 
 export type ProjectStatus = 'idle' | 'thinking' | 'streaming';
 export type ProjectIntRenamingStatus = 'idle' | ProjectIntRenamingResponse['status'];
+
+// 打断重发由前端串联停止和发送，不属于 Runtime 的队列优先级。
+export const REPLACE_PROMPT = 'replace';
 
 type VisibilityRecovery = {
   kind: 'incremental';
@@ -116,6 +122,15 @@ export const useProjectStore = defineStore('project', () => {
   const running = ref(false);
   /** 正在跑的那一轮的 ID，停止时要点名它。直播时取自 RUN_STARTED，其余时候取自会话状态。 */
   const runId = ref<string | null>(null);
+  const draft = ref('');
+  const queuedPrompts = ref<QueuedPrompt[]>([]);
+  const changingPrompt = ref(false);
+  // 断线重连仍是同一会话，只有离开会话才清掉正在编辑的内容。
+  watch(conversationId, () => {
+    draft.value = '';
+    queuedPrompts.value = [];
+    changingPrompt.value = false;
+  }, { flush: 'sync' });
   /** 上一轮通过 ask_user_question 暂停后挂起、等待用户回答的问题。 */
   const pendingQuestions = ref<PendingQuestion[]>([]);
   const hasPendingQuestions = computed(() => pendingQuestions.value.length > 0);
@@ -169,18 +184,20 @@ export const useProjectStore = defineStore('project', () => {
     loadingEarlier.value = false;
     skippedHistoryRunId = null;
   };
-  const busy = computed(() => status.value !== 'idle' || entering.value || settlingRunError.value);
+  const busy = computed(() => status.value !== 'idle' || entering.value || settlingRunError.value || changingPrompt.value);
   /**
    * 眼前这一轮能不能停。只剩回写（`replication_pending`）时这一轮已经跑完，没有可停的。
    * 还在等 Runtime 接受时也算能停：先记下，拿到 run ID 再发，见 :func:`stopRun`。
    */
   const canStop = computed(() => (
     status.value !== 'idle'
+    && !changingPrompt.value
     && !entering.value
     && isLive.value
     && !stopping.value
     && (runId.value != null || awaitingRunStart.value)
   ));
+  const canPrompt = computed(() => canStop.value && Boolean(runId.value) && !awaitingRunStart.value);
   /** 还有更早的历史可以往前翻。 */
   const hasEarlierHistory = computed(() => historyCursor.value !== null);
   /** 正在翻看归档：会话已经结束，只能读，发不出新的一轮对话。 */
@@ -358,12 +375,18 @@ export const useProjectStore = defineStore('project', () => {
     void requestStop(runId.value);
   };
 
+  const applyQueue = (items: QueuedPrompt[]) => {
+    // 投递事件可能抢在 HTTP 响应前到达，已画到对话中的消息不能再排一次。
+    queuedPrompts.value = items.filter(item => !applyCtx.byId.has(item.id));
+  };
+
   const applyState = (state: RuntimeStateResponse, options?: { syncEventSeq?: boolean }) => {
     conversationNumber.value = state.number;
     conversationId.value = state.conversation_id;
     isLive.value = state.is_live;
     running.value = state.running;
     runId.value = state.run_id ?? null;
+    applyQueue(state.queued_prompts ?? []);
     pendingQuestions.value = state.pending_questions ?? [];
     if (pendingQuestions.value.length) {
       hydratePendingAskUsers(messages.value, pendingQuestions.value);
@@ -444,6 +467,14 @@ export const useProjectStore = defineStore('project', () => {
     { trackStatus = true }: { trackStatus?: boolean } = {},
   ) => {
     if (trackStatus && result.status) status.value = result.status;
+    if (result.deliveredPromptId && ctx === applyCtx) {
+      queuedPrompts.value = queuedPrompts.value.filter(item => item.id !== result.deliveredPromptId);
+    }
+    // 已确认停轮或模型报错时，未投递输入放回草稿。单纯断流要等重连，不能重复发送。
+    if (trackStatus && (result.stopped || runEndedWithError.value) && queuedPrompts.value.length) {
+      draft.value = [draft.value, ...queuedPrompts.value.map(item => item.content)].filter(Boolean).join('\n');
+      queuedPrompts.value = [];
+    }
     const assistant = currentTurnAssistant(ctx.messages);
     if (assistant && result.progress !== undefined) {
       assistant.progress = result.progress;
@@ -464,8 +495,7 @@ export const useProjectStore = defineStore('project', () => {
   /**
    * 把一页展示历史回放成消息，落到给定的 ctx 上。
    *
-   * 事件一律按 `ignoreUser` 处理：用户那一侧已经由 `user_message` 记录负责，事件流里万一也混进
-   * 用户消息，渲染出来就是重复的一条。
+   * ignoreUser 跳过轮首已有 user_message 的输入，同轮插话由投递快照定位。
    */
   const replayHistoryPage = (ctx: AgUiApplyContext, records: ConversationHistoryRecord[]) => {
     for (const record of records) {
@@ -535,8 +565,7 @@ export const useProjectStore = defineStore('project', () => {
   /**
    * 回放会话**最新**的一页展示历史。
    *
-   * 走 history 而不是 ui-events：用户发过什么不在 AG-UI 事件流里——Runtime 只回写自己产生的事
-   * 件，用户输入由后端单独存着——只有 history 会把两者按对话顺序合成一条流交回来。
+   * 轮首的用户输入单独存储，只有 history 会把它和事件按对话顺序合并。
    *
    * 只拉一页，更早的由 `loadEarlierHistory` 按需往前取：一个长会话里 `TOOL_CALL_ARGS` 事件带着完
    * 整的工具参数（write_file 的参数就是整份文件），全量拉的代价跟对话长度成正比，而用户一打开只
@@ -1005,7 +1034,11 @@ export const useProjectStore = defineStore('project', () => {
     }
     const recovery = visibilityRecovery;
     visibilityRecovery = null;
-    if (!recovery) return;
+    if (!recovery) {
+      // 回到前台只补其他页面对队列的修改，正在读取的 SSE 不需要重连。
+      if (canPrompt.value) void refreshQueue();
+      return;
+    }
     if (recovery.kind === 'incremental') {
       // 后台期间状态可能已经结束，先立即按服务端最新状态追一次，再决定是否继续每 2 秒补齐。
       scheduleCatchUp(true, { immediate: true, force: true });
@@ -1697,6 +1730,71 @@ export const useProjectStore = defineStore('project', () => {
     }
   };
 
+  const refreshQueue = async () => {
+    if (!conversationNumber.value || !runId.value) return;
+    const queue = queuedPrompts.value;
+    const state = await getConversation(projectId.value, conversationNumber.value, { globalError: false })
+      .catch(() => null);
+    if (state && state.run_id === runId.value && queue === queuedPrompts.value) applyQueue(state.queued_prompts ?? []);
+  };
+
+  const stopBeforeResend = async (project: string, number: number, id: string, token: number) => {
+    // 停止只返回 202，等旧轮释放工作区并完成回写后才能发送。
+    await stopConversationRun(project, number, id);
+    const deadline = Date.now() + 15000;
+    while (token === enterToken) {
+      const state = await getConversation(project, number, { globalError: false });
+      if (token !== enterToken) return;
+      if (state.run_id && state.run_id !== id) throw new Error('当前会话已开始新一轮，请确认后重发');
+      if (!state.running && !state.replication_pending) {
+        // 停止回执比 SSE 先到时，按完整历史收尾，避免旧回调覆盖新轮。
+        if (isLiveStreamActive() || status.value !== 'idle') await bindConversation(state);
+        return;
+      }
+      if (Date.now() >= deadline) throw new Error('上一轮尚未停止，请稍后重试');
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  };
+
+  const changePrompt = async (command: PromptCommand | { content: string; priority: typeof REPLACE_PROMPT }) => {
+    const id = runId.value;
+    const number = conversationNumber.value;
+    if (!canPrompt.value || !id || number === null) return;
+    const project = projectId.value;
+    const token = enterToken;
+    const restore = () => {
+      if (token === enterToken && 'content' in command) {
+        draft.value = [draft.value, command.content].filter(Boolean).join('\n');
+      }
+    };
+
+    changingPrompt.value = true;
+    if ('content' in command) draft.value = '';
+    try {
+      if ('priority' in command && command.priority === REPLACE_PROMPT) {
+        await stopBeforeResend(project, number, id, token);
+        if (token !== enterToken) return;
+        changingPrompt.value = false;
+        void sendMessage(command.content, [], modelCatalogStore.requestModelId, { onRejected: restore });
+        return;
+      }
+
+      const items = await changeConversationPrompt(project, number, id, command);
+      if (token !== enterToken || runId.value !== id) return;
+      applyQueue(items);
+      return true;
+    } catch (error) {
+      if (token !== enterToken) return;
+      restore();
+      let message = error instanceof Error ? error.message : '操作失败，请确认后重试';
+      if (isApiError(error, ApiErrorCode.PROMPT_QUEUE_FULL)) message = '队列已满，请先删除部分消息';
+      Message({ theme: 'warning', message });
+      await refreshQueue();
+    } finally {
+      if (token === enterToken) changingPrompt.value = false;
+    }
+  };
+
   const removeMessagesById = (ids: string[]) => {
     const idSet = new Set(ids);
     for (let index = messages.value.length - 1; index >= 0; index--) {
@@ -1731,6 +1829,7 @@ export const useProjectStore = defineStore('project', () => {
     failedRunMayHaveChangedWorkspace.value = false;
     status.value = 'thinking';
     runId.value = null;
+    queuedPrompts.value = [];
     awaitingRunStart.value = true;
 
     // 本轮开始输出或已经失败后就不再提示：迟到的状态查询不能把提示又盖回去。
@@ -2053,6 +2152,11 @@ export const useProjectStore = defineStore('project', () => {
     uiEventSeq,
     running,
     runId,
+    canPrompt,
+    changingPrompt,
+    draft,
+    queuedPrompts,
+    changePrompt,
     pendingQuestions,
     hasPendingQuestions,
     stopping,

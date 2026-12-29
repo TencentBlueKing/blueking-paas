@@ -64,6 +64,7 @@ from app_spark_api.agent.runtime import (
     AgentUnavailableError,
     EventPage,
     GitRemote,
+    PromptChangeFailure,
     StateCallback,
 )
 from app_spark_api.agent.runtime.factory import get_agent_runtime_provider
@@ -71,6 +72,7 @@ from app_spark_api.agent.runtime.lifetime import extend_lifetime_quietly
 from app_spark_api.error_mappings import capture_safe_error
 from app_spark_api.repository.git.factory import get_repo_server_config
 from app_spark_api.repository.git.services import arequire_project_git_ready
+from app_spark_api.utils.api_errors.error_codes import error_codes
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -83,6 +85,7 @@ if TYPE_CHECKING:
         PreviewTarget,
         RuntimeHealth,
     )
+    from app_spark_api.agent.runtime.entities import QueuedPrompt
     from app_spark_api.core.projects.models import Project
     from app_spark_api.infras.bk_access_token import UserCredential
     from app_spark_api.repository.git.models import ProjectGitRepository
@@ -139,6 +142,7 @@ class ConversationState:
     run_id: str | None = None
     pending_questions: tuple[PendingQuestion, ...] = ()
     delivery_hint: DeliveryHint | None = None
+    queued_prompts: tuple[QueuedPrompt, ...] = ()
 
 
 async def get_dev_server_status(conversation: Conversation) -> str | None:
@@ -447,6 +451,7 @@ async def get_state(conversation: Conversation) -> ConversationState:
         dev_server_status=health.dev_server_status,
         run_id=health.run_id,
         pending_questions=health.pending_questions,
+        queued_prompts=health.queued_prompts,
         # 有一轮在跑时 ensure 不会换掉它（超龄也一样），下一轮要么复用、要么因忙被拒，都不用准备。
         runtime_ready=health.running or not await provider.needs_replacement(str(conversation.id)),
     )
@@ -502,6 +507,27 @@ async def read_ui_events(
     page_size = min(limit or DEFAULT_UI_EVENT_PAGE_SIZE, MAX_UI_EVENT_PAGE_SIZE)
     records, last_seq = await state.aread_ui_events(conversation.id, since=since, limit=page_size)
     return EventPage(since=since, last_seq=last_seq, records=records)
+
+
+async def change_prompt(conversation: Conversation, run_id: str, command: dict[str, str]) -> tuple[QueuedPrompt, ...]:
+    """只向原轮次转发队列操作，不拉起新沙箱，也不在新一轮重试。"""
+
+    if not conversation.is_live:
+        raise error_codes.CONVERSATION_CLOSED
+
+    client = await _require_live_run_client(conversation, run_id)
+    result = await client.change_prompt(run_id, command)
+
+    if result is PromptChangeFailure.RUN_ENDED:
+        raise error_codes.RUN_NOT_RUNNING
+
+    if result is PromptChangeFailure.PROMPT_NOT_PENDING:
+        raise error_codes.PROMPT_NOT_PENDING
+
+    if result is PromptChangeFailure.QUEUE_FULL:
+        raise error_codes.PROMPT_QUEUE_FULL
+
+    return result
 
 
 async def stop_run(conversation: Conversation, run_id: str) -> None:

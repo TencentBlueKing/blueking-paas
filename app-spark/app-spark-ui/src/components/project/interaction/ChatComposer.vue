@@ -6,7 +6,7 @@
     @dragover.prevent
     @drop.prevent="handleDrop"
   >
-    <div v-if="attachments.length" class="chat-composer__previews">
+    <div v-if="idle && attachments.length" class="chat-composer__previews">
       <div
         v-for="attachment in attachments"
         :key="attachment.localId"
@@ -69,15 +69,55 @@
         </button>
       </div>
     </div>
-    <div class="chat-composer__box">
+    <details v-if="running && queuedPrompts.length" class="prompt-queue" open>
+      <summary aria-live="polite">队列 {{ queuedPrompts.length }}</summary>
+      <div class="prompt-list">
+        <div v-for="item in queuedPrompts" :key="item.id" class="prompt-row">
+          <span class="prompt-text" :title="item.content">{{ item.content }}</span>
+          <div class="prompt-actions">
+            <button
+              v-if="item.priority === PromptPriority.WHEN_IDLE"
+              v-bk-tooltips="{ content: '引导会话，不中断当前任务', placement: 'top' }"
+              type="button"
+              class="prompt-action"
+              :disabled="queueDisabled"
+              :aria-label="`引导：${item.content}`"
+              @click="projectStore.changePrompt({ id: item.id, action: PromptEditAction.PROMOTE })"
+            >
+              <AppIcon name="navigation-up" />
+            </button>
+            <button
+              type="button"
+              class="prompt-action"
+              :disabled="queueDisabled"
+              title="取回编辑"
+              :aria-label="`取回编辑：${item.content}`"
+              @click="editPrompt(item)"
+            >
+              <AppIcon name="pencil" />
+            </button>
+            <button
+              type="button"
+              class="prompt-action prompt-remove"
+              :disabled="queueDisabled"
+              title="删除"
+              :aria-label="`删除：${item.content}`"
+              @click="projectStore.changePrompt({ id: item.id, action: PromptEditAction.REMOVE })"
+            >
+              <AppIcon name="trash" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </details>
+    <div class="chat-composer__box" :class="{ 'is-running': running }">
       <textarea
         ref="inputRef"
         v-model="draft"
         class="chat-composer__input"
-        rows="2"
+        :rows="inputRows"
         :disabled="disabled"
         :placeholder="placeholder"
-        @input="resizeInput"
         @keydown="handleKeydown"
       />
       <div class="chat-composer__bar">
@@ -91,6 +131,7 @@
           @change="handleFileChange"
         >
         <span
+          v-if="idle"
           class="composer__tool-wrap"
           v-bk-tooltips="{
             content: attachmentToolHint,
@@ -110,7 +151,7 @@
             <AppIcon name="plus-line" />
           </button>
         </span>
-        <ModelSelector placement="top-start" />
+        <ModelSelector v-if="idle" placement="top-start" />
         <span
           class="composer__send-wrap"
           v-bk-tooltips="{
@@ -119,6 +160,38 @@
             disabled: !sendTooltip || running,
           }"
         >
+          <template v-if="running && draft.trim()">
+            <bk-popover trigger="click" placement="top-end" theme="light" :arrow="false" :padding="4">
+              <button type="button" class="prompt-action" aria-label="更多发送方式" title="更多发送方式">
+                <AppIcon name="more" />
+              </button>
+              <template #content>
+                <div class="prompt-menu">
+                  <button type="button" class="prompt-action" :disabled="queueDisabled" @click="sendPrompt(PromptPriority.ASAP)">
+                    引导
+                  </button>
+                  <button
+                    type="button"
+                    class="prompt-action prompt-remove"
+                    :disabled="queueDisabled"
+                    @click="sendPrompt(REPLACE_PROMPT)"
+                  >
+                    打断并发送
+                  </button>
+                </div>
+              </template>
+            </bk-popover>
+            <button
+              type="button"
+              class="prompt-action"
+              :disabled="queueDisabled"
+              title="加入队列 (Enter)"
+              aria-label="加入队列"
+              @click="handleSend"
+            >
+              <AppIcon name="arrow-up" />
+            </button>
+          </template>
           <button
             v-if="running"
             type="button"
@@ -153,12 +226,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import AppIcon from '@/components/AppIcon.vue';
 import ModelSelector from '@/components/model/ModelSelector.vue';
+import { PromptEditAction, PromptPriority, type QueuedPrompt } from '@/http/types';
 import { useModelCatalogStore } from '@/store/model-catalog';
-import { useProjectStore } from '@/store/project';
+import { REPLACE_PROMPT, useProjectStore } from '@/store/project';
 import {
   formatAttachmentSize,
   MAX_ATTACHMENT_COUNT,
@@ -171,14 +245,14 @@ import { useMessageAttachments } from './use-message-attachments';
 const props = defineProps<{
   disabled?: boolean;
   enableUpload?: boolean;
-  hint?: string;
   placeholder?: string;
-  /** 有一轮正在跑：发送按钮换成停止按钮。与 `disabled` 无关，输入框锁着时也要能停。 */
   running?: boolean;
   canStop?: boolean;
 }>();
 
-const enableUpload = computed(() => props.enableUpload !== false);
+const idle = computed(() => !props.running);
+const inputRows = computed(() => (props.running ? 1 : 2));
+const enableUpload = computed(() => idle.value && props.enableUpload !== false);
 
 const emit = defineEmits<{
   (
@@ -193,7 +267,8 @@ const emit = defineEmits<{
 
 const modelCatalogStore = useModelCatalogStore();
 const projectStore = useProjectStore();
-const { projectId, conversationNumber } = storeToRefs(projectStore);
+const { projectId, conversationNumber, draft, queuedPrompts, canPrompt } = storeToRefs(projectStore);
+const queueDisabled = computed(() => props.disabled || !canPrompt.value);
 const {
   attachments,
   attachmentLimitReached,
@@ -210,7 +285,6 @@ const INPUT_LINE_HEIGHT = 22;
 const INPUT_MIN_HEIGHT = INPUT_LINE_HEIGHT * 2;
 const INPUT_MAX_HEIGHT = 300;
 
-const draft = ref('');
 const fileRef = ref<HTMLInputElement>();
 const inputRef = ref<HTMLTextAreaElement>();
 const rejectedVisionModelId = ref('');
@@ -226,6 +300,7 @@ const resizeInput = () => {
 };
 
 onMounted(resizeInput);
+watch([draft, inputRows], resizeInput, { flush: 'post' });
 const effectiveImageModelId = computed(() => (
   modelCatalogStore.imageInputModel?.id || '__default__'
 ));
@@ -265,7 +340,7 @@ const openFile = () => {
 };
 
 const addFiles = (files: File[]) => {
-  if (props.disabled) return;
+  if (props.disabled || !enableUpload.value) return;
   if (!files.length) return;
   queueFiles(files);
 };
@@ -292,7 +367,27 @@ const handleDrop = (event: DragEvent) => {
   addFiles(Array.from(event.dataTransfer?.files || []));
 };
 
+const editPrompt = async (item: QueuedPrompt) => {
+  // 只取回撤回成功的消息，避免编辑时恰好投递导致重复发送。
+  const removed = await projectStore.changePrompt({ id: item.id, action: PromptEditAction.REMOVE });
+  if (!removed) return;
+  draft.value = [draft.value, item.content].filter(Boolean).join('\n');
+  await nextTick();
+  inputRef.value?.focus();
+  inputRef.value?.setSelectionRange(draft.value.length - item.content.length, draft.value.length);
+};
+
+const sendPrompt = (priority: PromptPriority | typeof REPLACE_PROMPT) => {
+  if (queueDisabled.value || !draft.value.trim()) return;
+  void projectStore.changePrompt({ content: draft.value.trim(), priority });
+  inputRef.value?.focus();
+};
+
 const handleSend = () => {
+  if (props.running) {
+    sendPrompt(PromptPriority.WHEN_IDLE);
+    return;
+  }
   if (props.disabled || !canSend.value) return;
   const submittedDraft = draft.value.trim();
   const submittedAttachments = [...sendableAttachments.value];
@@ -310,9 +405,9 @@ const handleSend = () => {
   const lifecycle: ChatSendLifecycle = {
     onRejected: () => {
       if (!stillSameConversation()) return;
-      draft.value = submittedDraft;
+      // 运行中还能继续输入，迟到的拒绝响应不能覆盖下一条草稿。
+      draft.value = [draft.value, submittedDraft].filter(Boolean).join('\n');
       restoreSubmittedAttachments(submittedAttachments, originalAttachmentOrder);
-      void nextTick(resizeInput);
     },
     onAttachmentsInvalid: (invalidIds) => {
       if (stillSameConversation()) removeSubmittedAttachments(invalidIds);
@@ -327,7 +422,6 @@ const handleSend = () => {
   // 已进入本轮发送范围的内容立即移出草稿；非多模态模型下被排除的图片继续保留。
   draft.value = '';
   removeSubmittedAttachments(attachmentIds);
-  void nextTick(resizeInput);
   emit(
     'send',
     submittedDraft,
@@ -612,12 +706,130 @@ const handleKeydown = (event: KeyboardEvent) => {
   padding: 6px 10px 10px;
 }
 
+.chat-composer__box.is-running {
+  flex-direction: row;
+  align-items: flex-end;
+}
+
+.is-running textarea {
+  min-width: 0;
+  padding: 11px 0 11px 14px;
+}
+
+.is-running .chat-composer__bar {
+  flex-shrink: 0;
+  padding: 6px;
+}
+
+.prompt-queue {
+  margin-bottom: 8px;
+  padding: 4px 6px;
+  color: var(--muted);
+  font-size: 13px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.prompt-queue:not([open]) {
+  width: fit-content;
+  padding-block: 0;
+  border-radius: 16px;
+}
+
+.prompt-queue summary {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 8px;
+  line-height: 28px;
+  cursor: pointer;
+}
+
+.prompt-queue[open] summary::after {
+  font-size: 16px;
+  content: '−';
+}
+
+.prompt-list {
+  max-height: min(160px, 20vh);
+  overflow: auto;
+}
+
+.prompt-row {
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 4px 0 8px;
+  border-radius: 6px;
+}
+
+.prompt-row:hover,
+.prompt-row:focus-within {
+  background: var(--subtle-bg);
+}
+
+.prompt-actions {
+  display: flex;
+}
+
+/* 触屏没有悬停，始终留出操作入口。键盘聚焦时也要能展开。 */
+@media (hover: hover) and (pointer: fine) {
+  .prompt-row:not(:hover, :focus-within) .prompt-actions {
+    position: absolute;
+    pointer-events: none;
+    opacity: 0;
+  }
+}
+
+.prompt-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.prompt-action,
 .composer__tool,
 .composer__send {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border: 0;
+}
+
+.prompt-menu {
+  display: grid;
+}
+
+.prompt-action {
+  height: 28px;
+  padding: 0 6px;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+  background: transparent;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.prompt-action .app-icon {
+  font-size: 15px;
+}
+
+.prompt-action:disabled {
+  color: var(--faint);
+  cursor: not-allowed;
+}
+
+.prompt-action:hover:where(:enabled) {
+  color: var(--check);
+  background: var(--accent-soft);
+}
+
+.prompt-remove:hover:not(:disabled) {
+  color: var(--danger-hover);
+  background: var(--danger-soft);
 }
 
 .composer__tool-wrap {
@@ -659,6 +871,8 @@ const handleKeydown = (event: KeyboardEvent) => {
 
 .composer__send-wrap {
   display: inline-flex;
+  align-items: center;
+  gap: 6px;
   margin-left: auto;
 }
 
@@ -683,6 +897,7 @@ const handleKeydown = (event: KeyboardEvent) => {
   fill: currentColor;
 }
 
+.prompt-action:focus-visible,
 .composer__send:focus-visible,
 .composer__tool:focus-visible {
   outline: 2px solid var(--accent-focus);

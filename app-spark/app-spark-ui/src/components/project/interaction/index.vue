@@ -66,9 +66,8 @@
       ref="composerRef"
       :disabled="composerDisabled"
       :enable-upload="true"
-      :hint="composerHint"
       :placeholder="composerPlaceholder"
-      :running="status !== 'idle'"
+      :running="running"
       :can-stop="canStop"
       @send="handleSend"
       @stop="handleStop"
@@ -124,6 +123,8 @@ const {
   canReturnToLive,
   canStop,
   stopping,
+  runId,
+  changingPrompt,
 } = storeToRefs(projectStore);
 const scrollerRef = ref<HTMLElement>();
 const composerRef = ref<InstanceType<typeof ChatComposer>>();
@@ -149,26 +150,20 @@ onBeforeUnmount(clearPendingImageCleanups);
 const pendingAskUserIds = computed(() => pendingQuestions.value.map(item => item.tool_call_id));
 const askUserContextKey = computed(() => `${projectId.value}:${conversationNumber.value ?? ''}`);
 
+const running = computed(() => status.value !== 'idle' || changingPrompt.value);
 const composerDisabled = computed(() => (
-  busy.value || !isLive.value || !conversationNumber.value
+  entering.value || (!running.value && busy.value) || !isLive.value || !conversationNumber.value
 ));
 
 const canInteractWithMessageActions = computed(() => (
-  !composerDisabled.value && !viewingArchive.value
+  !busy.value && !composerDisabled.value && !viewingArchive.value
 ));
 
-const composerPlaceholder = computed(() => (
-  hasPendingQuestions.value
-    ? '可在上方卡片确认细节，或直接输入新消息继续'
-    : undefined
-));
-
-const composerHint = computed(() => {
-  if (!conversationNumber.value) return '正在准备会话…';
-  if (!isLive.value) return '归档会话只能查看，不能发送消息';
+const composerPlaceholder = computed(() => {
   if (stopping.value) return '正在停止…';
-  if (busy.value) return '正在回复，完成后可以继续';
-  return 'Shift + Enter 换行';
+  if (running.value) return runId.value ? '继续输入…' : '正在准备…';
+  if (hasPendingQuestions.value) return '可在上方卡片确认细节，或直接输入新消息继续';
+  return undefined;
 });
 
 const distanceFromBottom = (el: HTMLElement) => (

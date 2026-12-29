@@ -9,10 +9,11 @@ audit reads. A client that sees a credential in its own stream is a client that 
 one.
 """
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from enum import StrEnum
 
 from ag_ui.core import (
+    ActivitySnapshotEvent,
     BaseEvent,
     ReasoningMessageContentEvent,
     ReasoningMessageEndEvent,
@@ -42,18 +43,23 @@ async def record_ui_events(
     *,
     log: AppendLog,
     run_id: str,
+    user_prompt_ids: Collection[str] = (),
 ) -> AsyncIterator[BaseEvent]:
-    """Forward every AG-UI event untouched while persisting a coalesced copy of the stream.
+    """向前端转发可见的 AG-UI 事件，合并增量后保存到日志。"""
 
-    The client keeps its token-by-token deltas; the log stores one assembled event per streamed
-    message instead of thousands of one-token rows. What is stored is still a valid AG-UI event
-    sequence, so replaying it on a cold start reproduces the same UI -- which is the only way to
-    get there, since message ids are random UUIDs generated per stream and cannot be recomputed
-    from the model history.
-    """
+    # 消息 ID 由每次流式响应随机生成，无法从模型历史还原。前端照常接收增量，
+    # 日志按消息合并后保留原始 ID，既能在冷启动后回放，也不用为每个 token 单独写一行。
     buffers: _Buffers = {}
     try:
         async for event in stream:
+            # 只过滤工具入队的内部消息，其他类型的快照照常转发和记录。
+            if (
+                isinstance(event, ActivitySnapshotEvent)
+                and event.activity_type == "pydantic_ai_enqueued_messages"
+                and event.message_id not in user_prompt_ids
+            ):
+                continue
+
             yield event
             await _persist(_coalesce(event, buffers), log=log, run_id=run_id)
     finally:

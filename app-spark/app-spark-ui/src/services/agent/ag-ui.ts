@@ -48,6 +48,7 @@ export interface AgUiApplyResult {
   status?: AgUiRunStatus;
   progress?: string;
   errorText?: string;
+  deliveredPromptId?: string;
   done?: boolean;
   /** 这一轮是被停下的，不是自己跑完的 */
   stopped?: boolean;
@@ -119,9 +120,9 @@ const upsertMessage = (
   messageId: string,
   role: ChatMessage['role'],
 ) => {
-  if (messageId && ctx.byId.has(messageId)) {
-    return ctx.byId.get(messageId);
-  }
+  // 用户插话后，后续增量即便沿用旧 messageId，也不能续写到插话之前的助手气泡。
+  const existing = messageId && ctx.byId.get(messageId);
+  if (existing && (role === 'user' || existing === ctx.messages[ctx.messages.length - 1])) return existing;
 
   if (role === 'assistant') {
     const last = ctx.messages[ctx.messages.length - 1];
@@ -138,7 +139,7 @@ const upsertMessage = (
   }
 
   const message: ChatMessage = {
-    id: messageId || createLocalId(),
+    id: messageId && !existing ? messageId : createLocalId(),
     role,
     blocks: [{ type: 'text', text: '' }],
   };
@@ -313,6 +314,19 @@ export const applyAgUiEvent = (
   }
 
   switch (type) {
+    case 'ACTIVITY_SNAPSHOT': {
+      // 投递快照的 messageId 就是入队 ID，直播和历史回放共用同一个去重键。
+      if (event.activityType !== 'pydantic_ai_enqueued_messages' || !messageId || ctx.byId.has(messageId)) return {};
+      const input = (event.content as { messages?: { role: string; content: unknown }[] })?.messages?.[0];
+      if (input?.role !== 'user' || typeof input.content !== 'string' || !input.content) return {};
+
+      // 首次输出前插话时，空的助手占位不能留在两条用户消息之间。
+      const assistant = currentTurnAssistant(ctx.messages);
+      if (assistant && !messageHasContent(assistant)) ctx.messages.pop();
+      const message = upsertMessage(ctx, messageId, 'user');
+      getTextBlock(message).text = input.content;
+      return { deliveredPromptId: messageId };
+    }
     case 'TEXT_MESSAGE_START': {
       upsertMessage(ctx, messageId, chatRole);
       return chatRole === 'assistant' ? { status: 'thinking' } : {};

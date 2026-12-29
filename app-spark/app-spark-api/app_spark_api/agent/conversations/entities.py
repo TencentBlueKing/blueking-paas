@@ -22,6 +22,7 @@ from uuid import UUID
 from ninja import Field, Schema
 from pydantic import StringConstraints, model_validator
 
+from app_spark_api.agent.runtime.constants import PromptEditAction, PromptPriority
 from app_spark_api.agent.runtime.entities import AskUserAnswerInput, AskUserResponseInput, PendingQuestion
 
 # 用户单轮输入的字符上限。
@@ -155,6 +156,20 @@ class DeliveryHint(StrEnum):
     UNCONFIRMED = "unconfirmed"
 
 
+class AddPrompt(Schema, extra="forbid"):
+    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_RUN_CONTENT_LENGTH)]
+    priority: PromptPriority
+
+
+class EditPrompt(Schema, extra="forbid"):
+    id: str = Field(min_length=1, max_length=64)
+    action: PromptEditAction
+
+
+class QueuedPromptResponse(AddPrompt):
+    id: str
+
+
 class RuntimeStateResponse(Schema):
     """一个会话，包含服务端的持久化状态如上下文版本、UI 事件游标等。
 
@@ -215,6 +230,7 @@ class RuntimeStateResponse(Schema):
             "unconfirmed 表示已超过等待上限且仍无运行或回写证据；null 表示无需等待"
         ),
     )
+    queued_prompts: list[QueuedPromptResponse] = Field(default_factory=list, description="当前轮次尚未投递的输入")
 
 
 class PreviewResponse(Schema):

@@ -26,17 +26,20 @@ from uuid import UUID  # noqa: TC003
 
 from django.http import HttpResponse
 from django.utils.http import content_disposition_header
-from ninja import File, Path, Query, Router, Status, UploadedFile
+from ninja import Body, File, Path, Query, Router, Status, UploadedFile
 from ninja.pagination import paginate
 
 from app_spark_api.agent.conversations import attachments, history, preview, services
 from app_spark_api.agent.conversations.entities import (
+    AddPrompt,
     AttachmentResponse,
     ConversationHistoryResponse,
     ConversationResponse,
+    EditPrompt,
     PendingQuestionSchema,
     PreviewResponse,
     PreviewStartResponse,
+    QueuedPromptResponse,
     RunStopResponse,
     RuntimeStateResponse,
     StartRunRequest,
@@ -153,7 +156,7 @@ async def start_run(
 ):
     """把用户本轮内容发送给 Agent，并把 AG-UI 的 SSE 事件流原样透传回去。
 
-    - client 需要等待每轮会话结束后，再发送新的内容；
+    - 同时只能启动一轮，运行中追加输入请使用对应 run 的 prompts 接口；
     - 已结束的会话不能再推进，会返回 409；
     - 这条 SSE 只是在「看」这一轮：client 断开（刷新页面、网络中断）不会打断它，它会照常跑完并入库。
       重新进入会话后，用会话状态的 `running` 判断是否还在跑，用 ui-events 接口补上错过的事件；
@@ -292,6 +295,25 @@ async def stream_run(
         content_type="text/event-stream",
         headers=SSE_RESPONSE_HEADERS,
     )
+
+
+@router.post(
+    "{number}/runs/{run_id}/prompts/",
+    response={**ERROR_RESPONSES, HTTPStatus.OK: list[QueuedPromptResponse]},
+    summary="向当前轮追加输入、提升为插话或撤回",
+)
+async def change_prompt(
+    request: HttpRequest,
+    number: int,
+    run_id: UUID,
+    payload: Body[AddPrompt | EditPrompt],
+    project_id: str = PROJECT_ID,
+):
+    """when_idle 等当前任务结束，asap 在下次模型请求时插话，返回操作后的待投递列表。"""
+
+    conversation = await _get_conversation(request, project_id, number)
+    # Ninja 将长度为二的 tuple 解释为状态码和响应体，队列统一返回列表。
+    return list(await services.change_prompt(conversation, str(run_id), payload.model_dump(mode="json")))
 
 
 @router.post(
@@ -564,4 +586,5 @@ def _to_state(conversation: Conversation, state: ConversationState) -> RuntimeSt
         run_id=state.run_id,
         pending_questions=[PendingQuestionSchema.from_runtime(item) for item in state.pending_questions],
         delivery_hint=state.delivery_hint,
+        queued_prompts=[QueuedPromptResponse.model_validate(item) for item in state.queued_prompts],
     )

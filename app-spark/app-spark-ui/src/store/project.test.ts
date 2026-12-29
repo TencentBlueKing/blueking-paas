@@ -261,6 +261,80 @@ const enterRunningConversation = async () => {
   return sse;
 };
 
+const prompt = { id: 'p-1', content: '增加帮助入口', priority: 'when_idle' } as const;
+
+test('刷新从运行状态恢复队列，提优和撤回后用返回的队列替换', async () => {
+  serverState = conversationState({ running: true, run_id: RUN, queued_prompts: [prompt] });
+  handlers.streamConversationRun = () => controlledSse().response;
+  await store.enterProject(PROJECT, NUMBER);
+  assert.deepEqual(store.queuedPrompts, [prompt]);
+  handlers.changeConversationPrompt = () => [{ ...prompt, priority: 'asap' }];
+  await store.changePrompt({ id: prompt.id, action: 'promote' });
+  assert.equal(store.queuedPrompts[0].priority, 'asap');
+  handlers.changeConversationPrompt = () => [];
+  assert.equal(await store.changePrompt({ id: prompt.id, action: 'remove' }), true);
+  assert.deepEqual(store.queuedPrompts, []);
+  assert.equal(callsOf('startConversationRun').length, 0);
+
+  // 另一端已经投递时不可把原文再取回输入框。
+  handlers.changeConversationPrompt = () => { throw new RequestError('PROMPT_NOT_PENDING', '已投递'); };
+  serverState = { ...serverState, queued_prompts: [] };
+  assert.ok(!await store.changePrompt({ id: prompt.id, action: 'remove' }));
+});
+
+test('投递先于入队响应到达时不重复排队，回放时也只有一条用户消息', async () => {
+  const stream = await enterRunningConversation();
+  let accept!: (items: typeof prompt[]) => void;
+  handlers.changeConversationPrompt = () => new Promise((resolve) => { accept = resolve; });
+  const pending = store.changePrompt({ content: prompt.content, priority: 'when_idle' });
+  const delivery = {
+    type: 'ACTIVITY_SNAPSHOT',
+    activityType: 'pydantic_ai_enqueued_messages',
+    messageId: prompt.id,
+    content: { messages: [{ role: 'user', content: prompt.content }] },
+  };
+  stream.send(delivery);
+  await settle();
+  accept([prompt]);
+  await pending;
+  assert.deepEqual(store.queuedPrompts, []);
+  assert.equal(store.messages.filter(item => item.id === prompt.id).length, 1);
+
+  serverState = conversationState();
+  handlers.listHistory = () => ({ records: [delivery, delivery].map(event => ({ ui_event: { event } })) });
+  await store.enterProject(PROJECT, NUMBER);
+  assert.deepEqual(store.messages.map(item => item.blocks[0].text), [prompt.content]);
+});
+
+test('打断重发等旧轮收尾，只发新指令，未投递项留在草稿', async () => {
+  const stream = await enterRunningConversation();
+  handlers.changeConversationPrompt = () => [prompt];
+  await store.changePrompt({ content: prompt.content, priority: 'when_idle' });
+  const next = controlledSse();
+  handlers.startConversationRun = () => next.response;
+  const replacement = store.changePrompt({ content: '改做首页', priority: 'replace' });
+  await settle();
+  assert.deepEqual(callsOf('stopConversationRun'), [[PROJECT, NUMBER, RUN]]);
+  assert.deepEqual(callsOf('startConversationRun'), []);
+  serverState = conversationState();
+  stream.send({ type: 'RUN_FINISHED', outcome: { type: 'cancelled' } });
+  stream.close();
+  await replacement;
+  assert.equal(store.draft, prompt.content);
+  assert.deepEqual(callsOf('startConversationRun').map(args => args[2]), [{ content: '改做首页' }]);
+});
+
+test('队列被拒不盖掉新草稿，切会话不带走草稿', async () => {
+  await enterRunningConversation();
+  handlers.changeConversationPrompt = () => { throw new RequestError('RUN_NOT_RUNNING', '本轮已结束'); };
+  const pending = store.changePrompt({ content: '补充', priority: 'asap' });
+  store.draft = '新草稿';
+  await pending;
+  assert.equal(store.draft, '新草稿\n补充');
+  store.reset();
+  assert.equal(store.draft, '');
+});
+
 test('要停的那一轮已经结束，不算失败', async () => {
   await enterRunningConversation();
   handlers.stopConversationRun = async () => {

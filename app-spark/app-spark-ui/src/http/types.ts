@@ -226,6 +226,20 @@ export interface AskUserResponseInput {
 
 export type DeliveryHint = 'sending' | 'unconfirmed';
 
+export const PromptPriority = { WHEN_IDLE: 'when_idle', ASAP: 'asap' } as const;
+export type PromptPriority = typeof PromptPriority[keyof typeof PromptPriority];
+
+export const PromptEditAction = { PROMOTE: 'promote', REMOVE: 'remove' } as const;
+export type PromptEditAction = typeof PromptEditAction[keyof typeof PromptEditAction];
+
+export interface QueuedPrompt {
+  id: string;
+  content: string;
+  priority: PromptPriority;
+}
+
+export type PromptCommand = Omit<QueuedPrompt, 'id'> | { id: string; action: PromptEditAction };
+
 export interface RuntimeStateResponse {
   number: number;
   conversation_id: string;
@@ -252,6 +266,8 @@ export interface RuntimeStateResponse {
    * 刷新过页面就没有 SSE 里的 runId 了，只能从这里拿。
    */
   run_id?: string | null;
+  /** 仅当前 Runtime 正在执行的这一轮有队列。 */
+  queued_prompts?: QueuedPrompt[];
   /** 上一轮通过 ask_user_question 暂停后挂起、等待用户回答的问题列表。 */
   pending_questions?: PendingQuestion[];
   /** 最新一条后台预写消息的只读发送提示：`sending` 表示等待发送中，`unconfirmed` 表示超过等待窗口未确认。 */
@@ -340,10 +356,7 @@ export interface UiEventPageResponse {
 }
 
 /**
- * 历史里的一条用户输入。
- *
- * AG-UI 事件流里没有它：Runtime 只回写自己产生的事件，用户发过什么由后端单独存一张表，只有
- * history 接口会把两者按对话顺序合在一起交回来。
+ * 发起新一轮的用户输入单独存储；同轮追加的输入只出现在 AG-UI 投递事件中。
  */
 export interface UserMessageRecord {
   /** 后端的消息 ID，可用于去重 */

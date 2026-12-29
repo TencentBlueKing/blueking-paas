@@ -9,7 +9,7 @@ being a model behind it.
 import asyncio
 from collections.abc import AsyncIterator
 
-from app_spark_agent.server.run_task import RunEvents, RunStopper, RunSupervisor
+from app_spark_agent.server.run_task import RunControl, RunEvents, RunSupervisor
 from app_spark_agent.server.runtime import RunGuard
 
 
@@ -89,7 +89,7 @@ async def test_the_run_winds_down_before_its_stream_ends() -> None:
 
     run = supervisor.start(
         run_id="r1",
-        stopper=RunStopper(),
+        control=RunControl(),
         events=chunks_of("a", "b"),
         finish=seen.finish,
         release=seen.release,
@@ -113,7 +113,7 @@ async def test_a_broken_stream_ends_in_an_error_event_and_still_frees_the_slot()
     seen = Recorder()
     run = supervisor.start(
         run_id="r1",
-        stopper=RunStopper(),
+        control=RunControl(),
         events=breaking(),
         finish=seen.finish,
         release=seen.release,
@@ -136,7 +136,7 @@ async def test_a_wind_down_that_fails_still_frees_the_slot() -> None:
 
     run = supervisor.start(
         run_id="r1",
-        stopper=RunStopper(),
+        control=RunControl(),
         events=chunks_of("a"),
         finish=failing_finish,
         release=lambda: released.append(True),
@@ -158,7 +158,7 @@ async def test_a_stop_names_the_run_it_means() -> None:
     seen = Recorder()
     run = supervisor.start(
         run_id="r1",
-        stopper=RunStopper(),
+        control=RunControl(),
         events=held(),
         finish=seen.finish,
         release=seen.release,
@@ -166,10 +166,10 @@ async def test_a_stop_names_the_run_it_means() -> None:
     )
 
     assert supervisor.request_stop("another") is False
-    assert run.stopper.requested is False
+    assert run.control.stop_requested is False
     assert supervisor.request_stop("r1") is True
     assert supervisor.request_stop("r1") is True
-    assert run.stopper.requested is True
+    assert run.control.stop_requested is True
 
     gate.set()
     await run.task
@@ -189,7 +189,7 @@ async def test_shutdown_cancels_a_run_that_does_not_stop_in_time() -> None:
     seen = Recorder()
     run = supervisor.start(
         run_id="r1",
-        stopper=RunStopper(),
+        control=RunControl(),
         events=stuck(),
         finish=seen.finish,
         release=seen.release,
@@ -226,7 +226,7 @@ async def test_shutdown_stops_waiting_for_a_wind_down_that_overruns_its_bound() 
     supervisor = RunSupervisor()
     run = supervisor.start(
         run_id="r1",
-        stopper=RunStopper(),
+        control=RunControl(),
         events=stuck(),
         finish=slow_finish,
         release=lambda: calls.append("release"),

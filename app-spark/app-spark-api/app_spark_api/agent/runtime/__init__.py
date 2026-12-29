@@ -28,7 +28,14 @@ The Django app also records E2B sandbox ownership so workers can reconnect after
 """
 
 from app_spark_api.agent.runtime.client import AgentRun, AgentRuntimeClient
-from app_spark_api.agent.runtime.constants import AgentRuntimeProviderType, ModelSource, PreviewStartOutcome
+from app_spark_api.agent.runtime.constants import (
+    AgentRuntimeProviderType,
+    ModelSource,
+    PreviewStartOutcome,
+    PromptChangeFailure,
+    PromptEditAction,
+    PromptPriority,
+)
 from app_spark_api.agent.runtime.entities import (
     AgentRuntimeHandle,
     AskUserAnswerInput,
@@ -100,6 +107,9 @@ __all__ = [
     "PendingQuestion",
     "PreviewStartOutcome",
     "PreviewTarget",
+    "PromptChangeFailure",
+    "PromptEditAction",
+    "PromptPriority",
     "RuntimeHealth",
     "StateCallback",
 ]

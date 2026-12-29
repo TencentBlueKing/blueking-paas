@@ -1,5 +1,6 @@
 """HTTP views: health, drain, context, preview start, and the AG-UI run."""
 
+import asyncio
 import json
 from collections.abc import Callable
 from typing import Annotated, Any, cast
@@ -26,7 +27,7 @@ from app_spark_agent.observability import log as logger
 from app_spark_agent.recorder import TranscriptRecorder
 from app_spark_agent.server.run_input import ALLOWED_FILE_URL_SCHEMES, PreparedRun, prepare_run, request_with_body
 from app_spark_agent.server.run_prepare import prepare_run_opening
-from app_spark_agent.server.run_task import RunStopper, RuntimeClosingError
+from app_spark_agent.server.run_task import AddPrompt, EditPrompt, RunControl, RuntimeClosingError
 from app_spark_agent.server.runtime import ConversationRuntime, RuntimeBusyError
 from app_spark_agent.server.utils import inject_after_run_started
 from app_spark_agent.state import (
@@ -91,12 +92,16 @@ async def health(runtime: RuntimeDep) -> dict[str, object]:
     context = runtime.context_store.context
     replicator = runtime.replicator
     saver = runtime.saver
+    dev_server_status = await runtime.app_supervisor.dev_server_status()
+    # 读取轮次和队列之间不能有 await，否则可能拿到不同轮次的数据。
+    active = runtime.runs.current
     return {
         "version": VERSION,
         "model_ready": settings.is_model_ready(),
         "running": runtime.run_guard.busy,
-        "run_id": runtime.runs.current.run_id if runtime.runs.current is not None else None,
-        "dev_server_status": await runtime.app_supervisor.dev_server_status(),
+        "run_id": active.run_id if active else None,
+        "queued_prompts": active.control.list_prompts() if active else [],
+        "dev_server_status": dev_server_status,
         "model": settings.MODEL,
         "conversation_id": context.conversation_id,
         "context_version": context.context_version,
@@ -344,6 +349,26 @@ async def stream_run(run_id: str, runtime: RuntimeDep) -> StreamingResponse:
     )
 
 
+@router.post("/runs/{run_id}/prompts", dependencies=[Depends(require_bearer)])
+async def change_prompt(run_id: str, command: AddPrompt | EditPrompt, runtime: RuntimeDep) -> list[dict[str, str]]:
+    """在当前轮次追加文本、提高消息优先级或撤回消息。"""
+
+    active = runtime.runs.get(run_id)
+    try:
+        changed = await active.control.change_prompt(command) if active else None
+    except asyncio.QueueFull as exc:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Prompt queue full.") from exc
+
+    if active is None or changed is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such run in progress.")
+
+    # 消息可能已经投递，修改失败时不能把它重新入队。
+    if not changed:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Prompt is no longer available.")
+
+    return active.control.list_prompts()
+
+
 @router.post("/runs/{run_id}/stop", dependencies=[Depends(require_bearer)])
 async def stop_run(run_id: str, runtime: RuntimeDep) -> JSONResponse:
     """Ask the turn in progress to stop, and return without waiting for it to.
@@ -462,7 +487,7 @@ async def _start_run(
         run_id=prepared.run_id,
         initial_message_count=opening.initial_message_count,
     )
-    stopper = RunStopper()
+    control = RunControl()
 
     # 本轮模型读不了图时一张图也不发：最近几轮的图本来会照发，换了纯文本模型之后发过去只会让
     # 模型调用失败。说明照样给，模型仍知道文件在哪。
@@ -498,6 +523,9 @@ async def _start_run(
         )
 
     async def finish(stream_completed: bool) -> None:
+        # 启动失败时可能根本没进入 wrap_run，也要让等待中的请求结束。
+        control.close()
+
         # Local, fast, and deterministic, which is what makes it safe here: this also runs for
         # a turn cancelled outright at shutdown, where a network push could not be relied on
         # to finish. Pushing is the background saver's job.
@@ -520,7 +548,7 @@ async def _start_run(
             )
 
     usage_limits, limit_warning = build_run_usage_limits()
-    run_capabilities: list[AbstractCapability[Any]] = [recorder, stopper, attachment_resolver]
+    run_capabilities: list[AbstractCapability[Any]] = [recorder, control, attachment_resolver]
     if limit_warning is not None:
         run_capabilities.append(limit_warning)
 
@@ -538,6 +566,10 @@ async def _start_run(
     )
     if opening.opening_ui_events:
         events = inject_after_run_started(events, opening.opening_ui_events)
+
+    events = record_ui_events(
+        events, log=runtime.ui_events, run_id=prepared.run_id, user_prompt_ids=control.user_prompt_ids
+    )
     encoder = adapter.build_event_stream()
 
     async def end_with_error(message: str) -> str:
@@ -553,8 +585,8 @@ async def _start_run(
 
     run = runtime.runs.start(
         run_id=prepared.run_id,
-        stopper=stopper,
-        events=encoder.encode_stream(record_ui_events(events, log=runtime.ui_events, run_id=prepared.run_id)),
+        control=control,
+        events=encoder.encode_stream(events),
         finish=finish,
         release=release,
         record_error=end_with_error,

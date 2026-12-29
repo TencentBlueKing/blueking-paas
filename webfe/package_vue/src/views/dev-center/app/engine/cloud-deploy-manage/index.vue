@@ -118,12 +118,12 @@ export default {
           {
             value: 'web_form_priority',
             label: this.$t('以页面配置为准'),
-            tips: this.$t('重新部署时，忽略应用描述文件中的副本数，保持当前线上副本数不变。'),
+            tips: this.$t('重新部署时忽略应用描述文件中的副本数，保持线上副本数不变。仅对源码模块生效。'),
           },
           {
             value: 'app_desc_priority',
             label: this.$t('以应用描述文件为准'),
-            tips: this.$t('重新部署时，进程副本数恢复为应用描述文件中定义的数量。如未指定，则使用页面上的副本数。'),
+            tips: this.$t('重新部署时按应用描述文件恢复进程副本数，未指定则使用页面配置。仅对源码模块生效。'),
           },
         ],
       },
@@ -136,11 +136,14 @@ export default {
       return this.$route.meta.history;
     },
     isReplicasPolicySupported() {
-      // S-mart 应用与普通云原生源码应用支持副本数策略; 自定义镜像应用不解析应用描述文件, 不支持
+      // 副本数策略按应用维度生效: S-mart 应用或包含源码模块的云原生应用展示入口
       if (this.isSmartApp) {
         return true;
       }
-      return this.isCloudNativeApp && this.curAppModule?.web_config?.runtime_type !== 'custom_image';
+      return (
+        this.isCloudNativeApp
+        && this.curAppModuleList.some(item => item.web_config?.runtime_type !== 'custom_image')
+      );
     },
     currentReplicasPolicy() {
       return this.replicasPolicyConfig.options.find(item => item.value === this.replicasPolicyConfig.policy);

@@ -27,6 +27,7 @@ from django.db import transaction
 from django.utils.translation import gettext_lazy as _
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status, viewsets
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
@@ -91,6 +92,11 @@ class ApplicationCreateViewSet(viewsets.ViewSet):
         if not params["engine_enabled"]:
             return self.create_third_party(request)
 
+        if params["type"] == ApplicationType.CLOUD_NATIVE.value and not AccountFeatureFlag.objects.has_feature(
+            request.user, AFF.ALLOW_CREATE_CLOUD_NATIVE_APP
+        ):
+            raise ValidationError(_("你无法创建云原生应用"))
+
         engine_params = params.get("engine_params", {})
         source_origin = SourceOrigin(engine_params["source_origin"])
 
@@ -113,6 +119,9 @@ class ApplicationCreateViewSet(viewsets.ViewSet):
         responses={status.HTTP_201_CREATED: ApplicationCreateOutputSLZ()},
     )
     def create_cloud_native(self, request):
+        if not AccountFeatureFlag.objects.has_feature(request.user, AFF.ALLOW_CREATE_CLOUD_NATIVE_APP):
+            raise ValidationError(_("你无法创建云原生应用"))
+
         slz = CloudNativeAppCreateInputSLZ(data=request.data, context={"user": request.user})
         slz.is_valid(raise_exception=True)
         params = slz.validated_data

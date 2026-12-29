@@ -29,6 +29,8 @@ from django.conf import settings
 from django.urls import reverse
 
 from paasng.accessories.publish.market.models import MarketConfig, Tag
+from paasng.infras.accounts.constants import AccountFeatureFlag
+from paasng.infras.accounts.models import AccountFeatureFlag as AccountFeatureFlagModel
 from paasng.platform.applications.models import Application, SMartAppExtraInfo
 from paasng.platform.sourcectl.utils import compress_directory
 
@@ -67,6 +69,21 @@ def _mock_dispatch_smart_app():
 
 class TestCreateSMartApp:
     """Test creating S-Mart application"""
+
+    def test_forbidden_by_default_when_feature_missing(self, api_client, bk_user):
+        """部署默认关闭且用户没有特性记录时, S-mart 上传/确认接口均被拒绝"""
+        assert not AccountFeatureFlagModel.objects.filter(
+            user=bk_user.pk, name=AccountFeatureFlag.ALLOW_CREATE_CLOUD_NATIVE_APP.value
+        ).exists()
+        with mock.patch.dict(
+            AccountFeatureFlag._defaults, {AccountFeatureFlag.ALLOW_CREATE_CLOUD_NATIVE_APP.value: False}
+        ):
+            upload_resp = api_client.post("/api/bkapps/s-mart/")
+            confirm_resp = api_client.post("/api/bkapps/s-mart/confirm/", data={"code": "demo", "name": "demo"})
+        assert upload_resp.status_code == 400
+        assert upload_resp.json()["code"] == "VALIDATION_ERROR"
+        assert confirm_resp.status_code == 400
+        assert confirm_resp.json()["code"] == "VALIDATION_ERROR"
 
     def test_upload_and_create(self, api_client, tmp_path, random_name):
         app_code = f"demo-{random_name}"

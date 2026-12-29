@@ -285,10 +285,28 @@ async def test_the_end_of_a_turn_renews_its_runtime(provider, conversation):
 
 
 async def test_a_turn_that_broke_mid_stream_still_renews_its_runtime(provider, conversation):
-    chunks = await collect_stream(FakeRun([b"data: {}\n\n"], error=RuntimeError("reset")), conversation)
+    chunks = await collect_stream(
+        FakeRun([b"data: {}\n\n"], error=RuntimeError("internal-secret-reset")), conversation
+    )
 
     assert b"RUN_ERROR" in chunks[-1]
+    assert b"internal-secret-reset" not in chunks[-1]
+    assert services.STREAM_BROKEN_MESSAGE.encode() in chunks[-1]
     assert provider.extended == [str(conversation.id)]
+
+
+async def test_a_turn_that_broke_with_domain_error_emits_safe_error_message(provider, conversation):
+    from app_spark_api.agent.runtime.exceptions import AgentUnavailableError
+    from app_spark_api.utils.api_errors.error_codes import error_codes
+
+    chunks = await collect_stream(
+        FakeRun([b"data: {}\n\n"], error=AgentUnavailableError("http://secret.internal:9999 dropped")),
+        conversation,
+    )
+
+    assert b"RUN_ERROR" in chunks[-1]
+    assert b"secret.internal" not in chunks[-1]
+    assert str(error_codes.AGENT_UNAVAILABLE.message).encode() in chunks[-1]
 
 
 async def test_a_failed_renewal_does_not_break_the_finished_turn(provider, conversation, caplog):
@@ -326,3 +344,29 @@ async def test_closing_streaming_response_closes_inner_stream_on_mid_stream_disc
     assert run.closed is True
     assert run.close_count >= 1
     assert provider.extended == [str(conversation.id)]
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_terminate_runtime_still_stops_provider_when_conversation_row_was_deleted(provider, conversation):
+    """并发删项目已经删除 Conversation 行时，revoke_state_access 不得抛 DoesNotExist 阻断回收 Runtime。"""
+    conversation_id = str(conversation.id)
+    await Conversation.objects.filter(pk=conversation.pk).adelete()
+
+    await services.terminate_runtime(conversation)
+
+    assert provider.terminated == [conversation_id]
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_reject_if_closed_meanwhile_terminates_runtime_when_conversation_was_deleted(provider, conversation):
+    """后台建沙箱期间项目被删除时，必须按 ConversationClosedError 退出并回收刚建好的 Runtime。"""
+    from app_spark_api.agent.conversations.exceptions import ConversationClosedError
+    from app_spark_api.agent.conversations.lifecycle.utils import reject_if_closed_meanwhile
+
+    conversation_id = str(conversation.id)
+    await Conversation.objects.filter(pk=conversation.pk).adelete()
+
+    with pytest.raises(ConversationClosedError):
+        await reject_if_closed_meanwhile(conversation)
+
+    assert provider.terminated == [conversation_id]

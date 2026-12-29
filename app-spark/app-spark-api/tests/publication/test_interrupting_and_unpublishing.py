@@ -16,6 +16,8 @@
 
 """The owner interrupts a running deployment or unpublishes the Project; the state follows the developer center."""
 
+import asyncio
+
 import pytest
 from django.utils import timezone
 
@@ -28,7 +30,7 @@ from app_spark_api.infras.bk_paas import (
 from app_spark_api.publication import services, steps
 from app_spark_api.publication.constants import PublicationTaskStatus
 from app_spark_api.publication.exceptions import PublicationInterruptConflictError
-from app_spark_api.publication.models import PublicationTask
+from app_spark_api.publication.models import PublicationTask, PublicationTaskQuerySet
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -77,7 +79,9 @@ async def test_interrupt(project, bkpaas):
     await interrupt(project)
     assert bkpaas.called("interrupt_deployment") == []
     assert not await steps.prepare_deployment(task.pk, bkpaas)
-    assert (await services.get_publication_state(project)).online.version_id == "v1"
+    online = (await services.get_publication_state(project)).online
+    assert online is not None
+    assert online.version_id == "v1"
 
     # 已提交：只发一次。中断生效后线上仍是 v1，不算失败。
     bkpaas.calls.clear()
@@ -90,6 +94,7 @@ async def test_interrupt(project, bkpaas):
     bkpaas.queue("get_deployment_result", DeploymentResult("interrupted"))
     await poll_deployment_once(task, bkpaas)
     state = await services.get_publication_state(project)
+    assert state.online is not None
     assert state.online.version_id == "v1"
     assert state.last_failure is None
 
@@ -104,6 +109,33 @@ async def test_interrupt(project, bkpaas):
     await PublicationTask.objects.filter(pk=task.pk).aupdate(stage="deploying", deploy_requested_at=timezone.now())
     with pytest.raises(PublicationInterruptConflictError, match=steps.MSG_INTERRUPT_SUBMITTING):
         await interrupt(project)
+
+
+async def test_disconnect_while_claiming_interrupt_still_notifies_developer_center(project, bkpaas, monkeypatch):
+    task = await start_deploying(project, bkpaas)
+    claimed = asyncio.Event()
+    release = asyncio.Event()
+    update = PublicationTaskQuerySet.aupdate
+
+    async def pause_after_claim(queryset, **kwargs):
+        changed = await update(queryset, **kwargs)
+        if kwargs.get("interrupt_sent"):
+            # 模拟数据库已提交、调用方还没拿到更新结果时断连。
+            claimed.set()
+            await release.wait()
+        return changed
+
+    monkeypatch.setattr(PublicationTaskQuerySet, "aupdate", pause_after_claim)
+    request = asyncio.create_task(interrupt(project))
+    await asyncio.wait_for(claimed.wait(), timeout=2)
+    request.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+
+    (sent,) = bkpaas.called("interrupt_deployment")
+    assert sent["deployment_id"] == task.deployment_id
 
 
 async def test_unpublish(project, bkpaas, queued):
@@ -133,4 +165,6 @@ async def test_unpublish(project, bkpaas, queued):
     bkpaas.queue("archive", BkPaaSApiError(400, "x", code=ARCHIVE_ALREADY_IN_PROGRESS_CODE))
     task = await unpublish(project)
     assert task.error == steps.MSG_UNPUBLISH_ALREADY_RUNNING
-    assert (await services.get_publication_state(project)).online.version_id == "v2"
+    online = (await services.get_publication_state(project)).online
+    assert online is not None
+    assert online.version_id == "v2"

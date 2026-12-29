@@ -97,4 +97,6 @@ export interface ChatMessage {
   tone?: 'error';
   /** 这一轮是被用户停下的，见 RUN_FINISHED 的 `outcome` */
   stopped?: boolean;
+  /** 后台预写用户消息明确的发送失败原因；非空时展示在对应用户消息下并支持手动重发。 */
+  deliveryError?: string;
 }

@@ -15,10 +15,16 @@
 # to the current version of the project delivered to anyone in the future.
 
 from datetime import datetime
+from typing import Annotated
 
 from ninja import Field, Schema
+from pydantic import StringConstraints
 
-from app_spark_api.agent.conversations.entities import MAX_RUN_CONTENT_LENGTH, ConversationResponse
+from app_spark_api.agent.conversations.entities import (
+    MAX_MODEL_ID_LENGTH,
+    MAX_RUN_CONTENT_LENGTH,
+    ConversationResponse,
+)
 from app_spark_api.core.projects.constants import PROJECT_ID_PATTERN, IntRenamingStatus
 
 
@@ -48,15 +54,25 @@ class ProjectResponse(Schema):
 
 
 class ProjectFromPromptRequest(Schema):
-    """用第一句话创建一个 Project。"""
+    """用第一句话创建一个 Project，并在后台自动发起第一轮对话。"""
 
-    # 和 runs 接口用同一个上限：这句话随后要原样作为第一轮对话发出去，所以只校验、不去掉首尾空白。
+    # 和 runs 接口用同一个上限：这句话会直接作为第一轮对话发出，所以只校验、不去掉首尾空白。
     # 纯空白建不出有意义的项目，也没有起名素材，直接 422。
     content: str = Field(
         min_length=1,
         max_length=MAX_RUN_CONTENT_LENGTH,
         pattern=r"\S",
-        description="用户的第一句话，客户端随后要把它作为第一轮对话发出",
+        description="用户的第一句话，服务端将在后台自动把它作为第一轮对话发出",
+    )
+    # 与 StartRunRequest.model_id 保持同一约束，提前拦截不可用模型，避免建出空项目后才失败。
+    model_id: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_MODEL_ID_LENGTH)] | None
+    ) = Field(
+        None,
+        description=(
+            "第一轮对话使用的模型 ID，取自模型列表接口的 models[].id；不传则用沙箱默认模型。"
+            "不在可选列表里、或 direct 来源下不是内置模型时返回 422 MODEL_NOT_AVAILABLE"
+        ),
     )
 
 
@@ -64,7 +80,7 @@ class ProjectFromPromptResponse(Schema):
     """从一句话建出来的 Project，以及承接第一轮对话的会话。"""
 
     project: ProjectResponse = Field(description="新建的 Project，名称暂时与 ID 相同")
-    conversation: ConversationResponse = Field(description="新建的会话，用它的 number 发起第一轮对话")
+    conversation: ConversationResponse = Field(description="新建的会话，首轮对话已在后台启动")
 
 
 class ProjectIntRenamingResponse(Schema):

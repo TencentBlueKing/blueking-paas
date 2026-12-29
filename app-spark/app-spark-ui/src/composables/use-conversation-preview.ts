@@ -103,7 +103,7 @@ export const useConversationPreview = (panelOpen: Ref<boolean>) => {
     for (let index = list.length - 1; index >= 0; index -= 1) {
       const message = list[index];
       if (message.role !== 'assistant') continue;
-      if (message.id === 'welcome' || message.id === 'history-error') continue;
+      if (message.id === 'history-error') continue;
       return message.blocks.map((block) => {
         if (block.type === 'text') return block.text || '';
         if (block.type === 'tool') return `${block.tool?.id || ''}:${block.tool?.state || ''}`;

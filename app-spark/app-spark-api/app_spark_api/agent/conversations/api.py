@@ -51,6 +51,7 @@ from app_spark_api.entities import ERROR_RESPONSES
 from app_spark_api.infras.accounts.auth import get_authenticated_user, login_required
 from app_spark_api.infras.accounts.credentials import get_user_credential
 from app_spark_api.utils.api_errors.error_codes import error_codes
+from app_spark_api.utils.concurrency import defer_cancellation
 from app_spark_api.utils.http import ClosingStreamingHttpResponse
 
 if TYPE_CHECKING:
@@ -336,7 +337,8 @@ async def close_conversation(
     """
     conversation = await _get_conversation(request, project_id, number)
     # 已经结束的会话会抛 ConversationClosedError，由 `app_spark_api.api` 里的统一处理器翻成 409。
-    await services.close_conversation(conversation)
+    # 会话一旦标记结束，重试就不会再回收 Runtime。
+    await defer_cancellation(services.close_conversation(conversation))
     return conversation
 
 
@@ -388,7 +390,6 @@ async def list_history(
     exclude_run_id: str | None = Query(
         None,
         min_length=1,
-        max_length=64,
         description="排除指定 run（通常为正在附着的实时流）的 ui_event 并从其首条事件之前切页，保留该轮用户输入",
     ),
 ) -> ConversationHistoryResponse:
@@ -562,4 +563,5 @@ def _to_state(conversation: Conversation, state: ConversationState) -> RuntimeSt
         runtime_ready=state.runtime_ready,
         run_id=state.run_id,
         pending_questions=[PendingQuestionSchema.from_runtime(item) for item in state.pending_questions],
+        delivery_hint=state.delivery_hint,
     )

@@ -22,8 +22,14 @@ from typing import TYPE_CHECKING
 from ninja import Path, Router, Status
 from ninja.pagination import paginate
 
-from app_spark_api.core.projects import services, tasks
-from app_spark_api.core.projects.constants import COLLECTION_ACTIONS_SEGMENT, PROJECT_ID_PATTERN
+from app_spark_api.agent.conversations.delivery import deliverer as message_delivery
+from app_spark_api.agent.model_catalog.services import resolve_run_model_id
+from app_spark_api.core.projects import creation, services, tasks
+from app_spark_api.core.projects.constants import (
+    COLLECTION_ACTIONS_SEGMENT,
+    DELETE_PROJECT_TIMEOUT_SECONDS,
+    PROJECT_ID_PATTERN,
+)
 from app_spark_api.core.projects.entities import (
     ProjectCreateRequest,
     ProjectFromPromptRequest,
@@ -45,6 +51,7 @@ from app_spark_api.infras.accounts.auth import get_authenticated_user, login_req
 from app_spark_api.infras.accounts.credentials import get_user_credential
 from app_spark_api.infras.bk_paas.registration import aregister_user_profile
 from app_spark_api.utils.api_errors.error_codes import error_codes
+from app_spark_api.utils.concurrency import defer_cancellation
 
 if TYPE_CHECKING:
     from django.http import HttpRequest
@@ -71,13 +78,15 @@ async def create_project(request: HttpRequest, payload: ProjectCreateRequest):
     # 失败只记日志，不挡住这次创建；下次再建项目还会再试。
     await aregister_user_profile(request)
 
+    creator = creation.ManualProjectCreator(
+        project_id=payload.id,
+        name=payload.name,
+        owner=user.pk,
+        tenant_id=get_tenant(user).id,
+    )
     try:
-        project = await services.create_project(
-            project_id=payload.id,
-            name=payload.name,
-            owner=user.pk,
-            tenant_id=get_tenant(user).id,
-        )
+        # 建仓在项目事务提交之后，断连可能留下没有仓库的项目。
+        project = await defer_cancellation(creator.create())
     except ProjectIdTakenError as exc:
         raise error_codes.PROJECT_ID_TAKEN.f(project_id=payload.id) from exc
     return Status(HTTPStatus.CREATED, project)
@@ -90,27 +99,40 @@ async def create_project(request: HttpRequest, payload: ProjectCreateRequest):
     summary="用第一句话创建一个 Project",
 )
 async def create_project_from_prompt(request: HttpRequest, payload: ProjectFromPromptRequest):
-    """用用户的第一句话创建一个 Project，并开好承接这句话的会话。
+    """用用户的第一句话创建一个 Project，开好第一个会话，并在后台自动发出第一条消息。
 
     - 项目 ID 由服务端生成，名称暂时与 ID 相同，之后会在后台自动改成更好认的名字；
-    - 这句话不会由本接口发给 Agent。客户端拿到响应后，用返回的项目 ID 和会话编号调用
-      `POST /projects/{project_id}/conversations/{number}/runs/` 把它作为第一轮对话发出，
-      之后的交互与手动创建项目完全一致；
-    - 本接口不拉起 Agent Runtime，准备运行环境的耗时落在第一轮对话上；
+    - 第一条用户消息与项目在同一事务内落库，并由进程内后台任务在响应返回后拉起 Runtime 发出；
+      客户端进入项目页后按普通会话流程查询状态（`delivery_hint` / `running`）并附着到实时流；
+    - 若指定了 `model_id`，会在建项目之前先校验模型可用性，不可用直接返回 422；
     - 自动命名在后台执行，客户端可轮询 `GET /projects/{project_id}/int-renaming/` 获取结果。
     """
     user = get_authenticated_user(request)
+    credential = get_user_credential(request)
+
+    # 先校验 model_id 再建项目：不可用的模型当场返回 422，不留下空项目。
+    forwarded_model_id = await resolve_run_model_id(payload.model_id, credential)
 
     # 和手动建项目一样：注册失败只记日志，不挡住这次创建。
     await aregister_user_profile(request)
 
-    created = await services.create_project_from_prompt(
+    creator = creation.PromptProjectCreator(
         content=payload.content,
         owner=user.pk,
         tenant_id=get_tenant(user).id,
     )
-    # 换 access_token 需要用户登录态，只有这里拿得到，所以要赶在响应之前把命名任务排好。
-    await tasks.start_int_renaming(created.project, credential=get_user_credential(request))
+
+    async def create_and_schedule() -> creation.PromptProjectCreation:
+        created = await creator.create()
+        # 先发消息再排自动命名，两者都需要当前用户的登录态换票。
+        await message_delivery.start_message_delivery(
+            created.user_message, model_id=forwarded_model_id, credential=credential
+        )
+        await tasks.start_int_renaming(created.project, credential=credential)
+        return created
+
+    # 首条消息随项目落库，建仓期间断连也要完成派发。
+    created = await defer_cancellation(create_and_schedule())
     return Status(HTTPStatus.CREATED, {"project": created.project, "conversation": created.conversation})
 
 
@@ -182,7 +204,8 @@ async def delete_project(request: HttpRequest, project_id: str = PROJECT_ID):
     project = await aget_project_or_404(request, project_id)
 
     try:
-        await services.delete_project(project)
+        # 外部资源清理后还要软删除项目，避免留下仍可访问的空项目。
+        await defer_cancellation(services.delete_project(project), grace_seconds=DELETE_PROJECT_TIMEOUT_SECONDS)
     except ProjectAlreadyDeletedError as exc:
         # 并发删除已经完成后，该项目与请求开始前就已删除的项目保持相同的不可见响应。
         raise error_codes.RESOURCE_NOT_FOUND from exc

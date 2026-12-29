@@ -37,9 +37,10 @@ stateDiagram-v2
 | --- | --- |
 | 会话还能不能继续 | 会话是否已结束 |
 | 这一轮是否还在跑 | 会话状态接口的 `running` |
-| 这一轮是否已经全部落库 | `running` 与 `replication_pending` 都回到 `false`，见[复制是最终一致的](#复制是最终一致的) |
+| 这一轮是否已经全部落库 | `running` 与 `replication_pending` 都回到 `false`，且没有等待中的后台发送（`delivery_hint != "sending"`），见[复制是最终一致的](#复制是最终一致的) |
 | 下一轮能否直接复用现有 Runtime | `runtime_ready`，前端据此显示「正在准备运行环境」 |
 | 是否暂停在澄清提问上 | 会话状态接口的 `pending_questions`（非空时等待用户回答或发送新消息旁路） |
+| 后台预写消息是否还在等待发送 | 会话状态接口的 `delivery_hint`（`sending` / `unconfirmed`）与历史中用户消息的 `delivery_error` |
 
 会话列表刻意不报运行情况，否则一页 20 条就是 20 次对 Runtime 的健康检查。
 
@@ -51,6 +52,13 @@ stateDiagram-v2
 本轮的实时 SSE 流（从本轮首条事件起回放并持续跟进），并配合 `GET .../conversations/<n>/history/?exclude_run_id=<run_id>`
 拉取该轮开始前的历史、分页游标与事件水位，避免与完整实时回放重叠；若这一轮已经结束（返回 409 `RUN_NOT_RUNNING`）或仅剩回写，
 再用历史与事件接口补齐已入库的内容。
+
+从一句话创建项目时，第一条用户输入随项目同步落库，由 API 进程内后台任务异步拉起 Runtime 发出。
+发送期间状态接口只读返回 `delivery_hint="sending"`（并阻止并发发起新轮次）；明确失败时原因写入该条消息的 `delivery_error`；
+若因进程重启等原因超过等待期仍未确认，状态接口返回 `delivery_hint="unconfirmed"`，由用户检查后手动重发。
+
+历史分页以本次读取开始时的事件序号为上限。读取期间回写的新事件由后续 `ui-events/?since=<last_seq>`
+补齐，附着成功的当前轮由 SSE 完整回放。
 
 要提前结束，就显式停止这一轮。停止只对正在跑的 Runtime 发请求，不会为了停一轮去拉起一个；被停下的一轮照常收尾，
 已做的部分仍然写入上下文，下一轮的模型看得到。

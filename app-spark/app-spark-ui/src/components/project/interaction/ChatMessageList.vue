@@ -1,16 +1,7 @@
 <template>
   <div class="chat-message-list">
-    <div v-if="isFresh" class="chat-empty">
-      <h3>描述你的需求</h3>
-      <ul class="chat-empty__samples">
-        <li>“开发一个番茄钟小工具，使用活泼的配色风格。”</li>
-        <li>“开发一个抽奖小工具，可录入抽奖名单，奖品固定为一台 Switch 2。”</li>
-        <li>……</li>
-      </ul>
-    </div>
-
     <article
-      v-for="message in visibleMessages"
+      v-for="(message, messageIndex) in messages"
       :key="message.id"
       :class="[
         'chat-message',
@@ -112,6 +103,21 @@
         <span v-if="message.progress">{{ message.progress }}</span>
       </p>
       <p v-if="message.stopped" class="chat-message__stopped">已停止</p>
+      <div
+        v-if="message.role === 'user' && message.deliveryError"
+        class="chat-message__delivery-error"
+        role="alert"
+      >
+        <span>发送失败：{{ message.deliveryError }}</span>
+        <button
+          v-if="canInteract && messageIndex === messages.length - 1 && messageText(message)"
+          type="button"
+          class="chat-message__action-link"
+          @click="$emit('resend', messageText(message))"
+        >
+          重新发送
+        </button>
+      </div>
     </article>
     <article
       v-if="awaitingFirstReply"
@@ -119,11 +125,38 @@
     >
       <p
         class="chat-message__pending"
-        role="status"
-        aria-label="正在回复"
+        :role="pendingText ? undefined : 'status'"
+        :aria-label="pendingText ? undefined : '正在回复'"
       >
         <SparkPending />
+        <span v-if="pendingText">{{ pendingText }}</span>
       </p>
+    </article>
+    <article
+      v-if="showUnconfirmedNotice"
+      class="chat-message chat-message--assistant chat-message--notice"
+      role="status"
+    >
+      <p class="chat-message__notice-text">
+        消息发送状态确认失败，消息可能未送达，建议重新检查状态，或重新发送。
+      </p>
+      <div v-if="canInteract" class="chat-message__notice-actions">
+        <button
+          type="button"
+          class="chat-message__action-link"
+          @click="$emit('recheck')"
+        >
+          重新检查
+        </button>
+        <button
+          v-if="lastUserMessageText"
+          type="button"
+          class="chat-message__action-link"
+          @click="$emit('resend', lastUserMessageText)"
+        >
+          重新发送
+        </button>
+      </div>
     </article>
     <ImageLightbox
       :open="Boolean(previewImage)"
@@ -138,6 +171,7 @@
 import { computed, ref } from 'vue';
 import { Done } from 'bkui-vue/lib/icon';
 import AppIcon from '@/components/AppIcon.vue';
+import type { DeliveryHint } from '@/http/types';
 import { currentTurnAssistant, messageHasContent } from '@/services/agent/ag-ui';
 import type { ProjectStatus } from '@/store/project';
 import AskUserBlock from './AskUserBlock.vue';
@@ -154,23 +188,32 @@ const props = defineProps<{
   status?: ProjectStatus;
   /** 当前仍由服务端挂起的 tool_call_id，用于给消息流中的历史摘要标记当前状态。 */
   pendingAskUserIds?: string[];
+  deliveryHint?: DeliveryHint | null;
+  /** 是否允许在消息提示上触发重查/重发（活跃会话且空闲时为真）。 */
+  canInteract?: boolean;
+}>();
+
+defineEmits<{
+  (e: 'recheck'): void;
+  (e: 'resend', content: string): void;
 }>();
 
 const previewImage = ref<{ src: string; alt: string } | null>(null);
 const pendingAskUserIdSet = computed(() => new Set(props.pendingAskUserIds || []));
 
+const messageText = (message: ChatMessage | undefined) => (
+  message?.blocks.find(block => block.type === 'text' && block.text)?.text?.trim() || ''
+);
+
+const lastMessage = computed(() => props.messages[props.messages.length - 1]);
+const lastUserMessageText = computed(() => (
+  lastMessage.value?.role === 'user' ? messageText(lastMessage.value) : ''
+));
+
 const isAskUserActive = (toolCallId: string, state: ChatAskUserState) => (
   state === 'pending'
   && pendingAskUserIdSet.value.has(toolCallId)
 );
-
-const visibleMessages = computed(() => (
-  props.messages.filter(message => message.id !== 'welcome')
-));
-
-const isFresh = computed(() => (
-  !visibleMessages.value.some(message => message.role === 'user' || messageHasContent(message))
-));
 
 /**
  * 正在进行的那一轮的助手消息，空闲或这一轮还没有助手消息时为 null。
@@ -188,10 +231,20 @@ const liveMessageId = computed(() => (
  * 本页发出的一轮会先摆好一条空的助手消息，不会走到这里；刷新页面或从别处切进来时，模型还没开口
  * 的那一轮在历史里只有用户那句话，得替它摆等待标记，否则只剩输入框上的「正在回复」。
  */
-const awaitingFirstReply = computed(() => {
-  const last = visibleMessages.value[visibleMessages.value.length - 1];
-  return props.status !== 'idle' && last?.role === 'user';
-});
+const awaitingFirstReply = computed(() => (
+  props.status !== 'idle' && lastMessage.value?.role === 'user'
+));
+
+const pendingText = computed(() => (
+  props.deliveryHint === 'sending' ? '正在准备运行环境…' : ''
+));
+
+const showUnconfirmedNotice = computed(() => (
+  props.status === 'idle'
+  && props.deliveryHint === 'unconfirmed'
+  && lastMessage.value?.role === 'user'
+  && !lastMessage.value.deliveryError
+));
 
 /**
  * 助手消息末尾要不要挂「还在进行」的等待标记（有进度时后面跟着进度文字）。
@@ -212,30 +265,6 @@ const isPending = (message: ChatMessage) => (
   flex-direction: column;
   gap: 14px;
   padding: 12px 16px 24px;
-}
-
-.chat-empty {
-  max-width: 22em;
-  padding: 4px 4px 8px;
-}
-
-.chat-empty h3 {
-  margin: 0 0 6px;
-  color: #6f7886;
-  font-size: 15px;
-  font-weight: 500;
-  letter-spacing: -0.02em;
-}
-
-.chat-empty__samples {
-  margin: 0;
-  padding-left: 1.2em;
-}
-
-.chat-empty__samples li {
-  color: #8b93a0;
-  font-size: 13px;
-  line-height: 1.6;
 }
 
 .chat-message {
@@ -368,6 +397,53 @@ const isPending = (message: ChatMessage) => (
 
 .chat-message__stopped:not(:first-child) {
   margin-top: 6px;
+}
+
+.chat-message__delivery-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 6px;
+  color: #a93232;
+  font-size: 12px;
+  line-height: 1.5;
+  border-top: 1px solid rgba(169, 50, 50, 0.16);
+}
+
+.chat-message--notice {
+  color: #6b5324;
+  background: #fffaf0;
+  border: 1px solid #f0dfb8;
+  box-shadow: none;
+}
+
+.chat-message__notice-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.chat-message__notice-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.chat-message__action-link {
+  padding: 0;
+  color: var(--accent, #3d6dff);
+  font-size: 12px;
+  font-weight: 500;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.chat-message__action-link:hover {
+  text-decoration: underline;
 }
 
 .chat-message__image {

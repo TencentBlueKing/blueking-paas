@@ -337,6 +337,18 @@ const handleSend = () => {
   );
 };
 
+const fillDraft = (content: string) => {
+  const trimmed = content.trim();
+  if (props.disabled || !trimmed) return;
+  draft.value = trimmed;
+  void nextTick(() => {
+    resizeInput();
+    inputRef.value?.focus();
+  });
+};
+
+defineExpose({ fillDraft });
+
 const handleStop = () => {
   if (props.canStop) emit('stop');
 };

@@ -290,12 +290,17 @@ def test_an_input_still_waiting_for_its_events_is_on_the_newest_page(conversatio
 
 def test_a_conversation_whose_events_never_arrived_reads_in_one_page(conversation) -> None:
     """Nothing to count turns by, so there is no earlier page to offer."""
-    ConversationUserMessage.objects.create_for_conversation(conversation, content="first")
+    first = ConversationUserMessage.objects.create_for_conversation(conversation, content="first")
+    ConversationUserMessage.objects.filter(pk=first.pk).update(delivery_error="runtime unavailable")
     ConversationUserMessage.objects.create_for_conversation(conversation, content="second")
 
     page = history.read_page(conversation, runs=1)
 
     assert [identify(record) for record in page.records] == [("input", "first"), ("input", "second")]
+    assert page.records[0].user_message is not None
+    assert page.records[0].user_message.delivery_error == "runtime unavailable"
+    assert page.records[1].user_message is not None
+    assert page.records[1].user_message.delivery_error == ""
     assert page.next_cursor is None
 
 
@@ -339,6 +344,35 @@ def test_a_single_oversized_turn_is_cut_rather_than_sent_whole(conversation, mon
 
 
 # --- Excluding an actively attached live run -------------------------------------------------
+
+
+@pytest.mark.parametrize("exclude_run_id", [None, "live"])
+def test_replication_between_watermark_and_page_scan_waits_for_catch_up(conversation, monkeypatch, exclude_run_id):
+    add_turn(conversation, content="first", events=2)
+    ConversationUserMessage.objects.create_for_conversation(conversation, content="pending", run_id="live")
+    original = history._resolve_page_start
+
+    def replicate_then_scan(events, *, runs):
+        state.append_records(
+            conversation.id,
+            state.UI_EVENT_CHANNEL,
+            [{"seq": 3, "run_id": "live", "timestamp": TIMESTAMP, "event": {"type": "RUN_STARTED"}}],
+        )
+        return original(events, runs=runs)
+
+    monkeypatch.setattr(history, "_resolve_page_start", replicate_then_scan)
+    page = history.read_page(conversation, runs=1, exclude_run_id=exclude_run_id)
+
+    assert page.last_seq == 2
+    assert page.next_cursor is None
+    assert [identify(record) for record in page.records] == [
+        ("input", "first"),
+        ("event", 1),
+        ("event", 2),
+        ("input", "pending"),
+    ]
+    records, _ = state.read_ui_events(conversation.id, since=page.last_seq, limit=10)
+    assert [record["seq"] for record in records] == [3]
 
 
 def test_exclude_run_id_skips_oversized_active_run_and_aligns_cursor_and_last_seq(conversation, monkeypatch) -> None:

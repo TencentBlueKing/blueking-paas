@@ -46,3 +46,7 @@ class AttachmentStorageError(Exception):
 
 class ModelImageInputUnsupportedError(Exception):
     """这一轮带了图片，但本轮所用的模型不支持图片输入。"""
+
+
+class ConversationStateError(Exception):
+    """Raised when pushed state cannot be stored as it stands, or archived state cannot be read."""

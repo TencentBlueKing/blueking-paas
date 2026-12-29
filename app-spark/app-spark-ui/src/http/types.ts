@@ -43,6 +43,7 @@ export interface ProjectResponse {
 
 export interface ProjectFromPromptRequest {
   content: string;
+  model_id?: string;
 }
 
 export interface ProjectFromPromptResponse {
@@ -201,6 +202,8 @@ export interface AskUserResponseInput {
   cancelled?: boolean;
 }
 
+export type DeliveryHint = 'sending' | 'unconfirmed';
+
 export interface RuntimeStateResponse {
   number: number;
   conversation_id: string;
@@ -229,6 +232,8 @@ export interface RuntimeStateResponse {
   run_id?: string | null;
   /** 上一轮通过 ask_user_question 暂停后挂起、等待用户回答的问题列表。 */
   pending_questions?: PendingQuestion[];
+  /** 最新一条后台预写消息的只读发送提示：`sending` 表示等待发送中，`unconfirmed` 表示超过等待窗口未确认。 */
+  delivery_hint?: DeliveryHint | null;
 }
 
 /**
@@ -327,6 +332,8 @@ export interface UserMessageRecord {
   created_at: string;
   content: string;
   attachments: ConversationAttachment[];
+  /** 后台预写消息被 Runtime 明确拒绝或准备失败时记录的错误信息；其余情况为空串。 */
+  delivery_error?: string;
 }
 
 /** 一条展示历史，两个字段恰好一个非空。 */

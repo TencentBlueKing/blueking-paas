@@ -43,6 +43,7 @@ from django.utils.dateparse import parse_datetime
 
 from app_spark_api.agent.conversations import checkpoints
 from app_spark_api.agent.conversations.context_storage import blob_location
+from app_spark_api.agent.conversations.exceptions import ConversationStateError
 
 # `models` imports `state_models`, never this module, so this direction cannot cycle.
 from app_spark_api.agent.conversations.models import Conversation, ConversationUserMessage
@@ -86,10 +87,6 @@ CHANNELS: dict[str, ChannelSpec] = {
 
 MESSAGE_CHANNEL = "message"
 UI_EVENT_CHANNEL = "ui_event"
-
-
-class ConversationStateError(Exception):
-    """Raised when pushed state cannot be stored as it stands."""
 
 
 def last_seq(conversation_id: Any, channel: str) -> int:

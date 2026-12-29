@@ -100,16 +100,15 @@ const getTextBlock = (message: ChatMessage) => {
 };
 
 /**
- * 这一轮正在往下写的那条助手消息：列表末尾、且不是欢迎语 / 历史失败占位。
+ * 这一轮正在往下写的那条助手消息：列表末尾、且不是历史失败占位。
  *
  * 一轮用户消息只对应一条助手气泡。模型工具返回后再开口会换新的 AG-UI `messageId`，不能据此再
- * 开一张白卡片，否则一次回答会被切成许多小气泡。欢迎语和历史失败提示也是助手角色，但不能把真
- * 正的回复写进去。
+ * 开一张白卡片，否则一次回答会被切成许多小气泡。历史失败提示也是助手角色，但不能把真正的回复
+ * 写进去。
  */
 const isReusableTurnAssistant = (message: ChatMessage | undefined): message is ChatMessage => (
   Boolean(message)
   && message.role === 'assistant'
-  && message.id !== 'welcome'
   && message.id !== 'history-error'
 );
 
@@ -412,19 +411,11 @@ export const appendUserMessage = (
         url: attachment.url,
       })),
     ],
+    ...(record.delivery_error ? { deliveryError: record.delivery_error } : {}),
   };
   ctx.messages.push(message);
   return message;
 };
-
-export const createWelcomeMessage = (): ChatMessage => ({
-  id: 'welcome',
-  role: 'assistant',
-  blocks: [{
-    type: 'text',
-    text: '用自然语言描述你想做的改动。发送后我会改应用，中间预览会跟着更新。',
-  }],
-});
 
 /**
  * 这条消息在界面上有没有看得见的东西。
@@ -489,18 +480,14 @@ export const collectPendingAskUsers = (message: ChatMessage | undefined): Pendin
   return items;
 };
 
-export const hasConversationContent = (messages: ChatMessage[]) => (
-  messages.some(message => message.id !== 'welcome' && messageHasContent(message))
-);
-
 /**
- * 这一轮的可复用助手消息：最后一条用户消息之后、且不是欢迎语 / 历史失败占位的那条，没有就是 undefined。
+ * 这一轮的可复用助手消息：最后一条用户消息之后、且不是历史失败占位的那条，没有就是 undefined。
  *
  * 不能越过用户消息往前找：一轮在模型开口之前就失败了，历史里只有 RUN_STARTED / RUN_ERROR，
  * 没有任何助手文本事件，回放时这一轮根本没有自己的助手消息。往前找会找到上一轮的回复，把这一
  * 轮的报错接到它末尾。
  *
- * 同样要排除 `welcome` 与 `history-error` 占位，和 `upsertMessage` / `currentAssistant` 保持同一套
+ * 同样要排除 `history-error` 占位，和 `upsertMessage` / `currentAssistant` 保持同一套
  * 口径，避免历史失败后作答待确认问题时把续跑进度写到报错占位卡片上。
  */
 export const currentTurnAssistant = (messages: ChatMessage[]) => {

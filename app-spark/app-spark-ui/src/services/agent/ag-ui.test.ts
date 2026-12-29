@@ -8,7 +8,6 @@ import {
   applyAgUiEvent,
   collectPendingAskUsers,
   createApplyContext,
-  createWelcomeMessage,
   currentTurnAssistant,
   hydratePendingAskUsers,
   markRunStopped,
@@ -117,21 +116,19 @@ test('连续两段正文不会黏成一段，下一条用户消息之后才新�
   assert.equal(ctx.messages[3].blocks[0].text, '下一轮');
 });
 
-test('欢迎语不是这一轮的助手消息，回复不能写进去', () => {
-  const ctx = createApplyContext([createWelcomeMessage()]);
+test('历史加载失败的提示不接收助手回复', () => {
+  const ctx = createApplyContext([assistant('history-error', '会话历史加载失败')]);
   applyAgUiEvent(ctx, { type: 'TEXT_MESSAGE_START', messageId: 'a', role: 'assistant' });
   applyAgUiEvent(ctx, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: '你好' });
 
-  assert.equal(ctx.messages[0].id, 'welcome');
-  assert.equal(ctx.messages[0].blocks[0].text?.includes('用自然语言'), true);
+  assert.equal(ctx.messages[0].blocks[0].text, '会话历史加载失败');
   assert.equal(ctx.messages[1].role, 'assistant');
   assert.equal(ctx.messages[1].blocks[0].text, '你好');
 });
 
-test('这一轮的助手消息不越过用户消息往前找，且跳过欢迎语与历史失败占位', () => {
+test('这一轮的助手消息不越过用户消息往前找，且跳过历史失败占位', () => {
   assert.equal(currentTurnAssistant([assistant('a1'), user('u2')]), undefined);
   assert.equal(currentTurnAssistant([user('u1'), assistant('a1')])?.id, 'a1');
-  assert.equal(currentTurnAssistant([createWelcomeMessage()]), undefined);
   assert.equal(
     currentTurnAssistant([{
       id: 'history-error',

@@ -48,6 +48,10 @@
         :messages="messages"
         :status="status"
         :pending-ask-user-ids="pendingAskUserIds"
+        :delivery-hint="deliveryHint"
+        :can-interact="canInteractWithMessageActions"
+        @recheck="handleRecheck"
+        @resend="handleResend"
       />
     </div>
     <AskUserDock
@@ -59,6 +63,7 @@
     />
     <ChatComposer
       v-if="!viewingArchive"
+      ref="composerRef"
       :disabled="composerDisabled"
       :enable-upload="true"
       :hint="composerHint"
@@ -109,6 +114,7 @@ const {
   busy,
   conversationNumber,
   isLive,
+  deliveryHint,
   pendingQuestions,
   hasPendingQuestions,
   loadingEarlier,
@@ -120,6 +126,7 @@ const {
   stopping,
 } = storeToRefs(projectStore);
 const scrollerRef = ref<HTMLElement>();
+const composerRef = ref<InstanceType<typeof ChatComposer>>();
 const pinnedToBottom = ref(true);
 const loadEarlierFailed = ref(false);
 /** 距顶部小于该阈值且正在向上滚动时预加载更早历史，减少撞顶停顿。 */
@@ -144,6 +151,10 @@ const askUserContextKey = computed(() => `${projectId.value}:${conversationNumbe
 
 const composerDisabled = computed(() => (
   busy.value || !isLive.value || !conversationNumber.value
+));
+
+const canInteractWithMessageActions = computed(() => (
+  !composerDisabled.value && !viewingArchive.value
 ));
 
 const composerPlaceholder = computed(() => (
@@ -204,6 +215,22 @@ watch([projectId, conversationNumber], () => {
 const handleSend: typeof projectStore.sendMessage = (...args) => {
   pinnedToBottom.value = true;
   return projectStore.sendMessage(...args);
+};
+
+const handleRecheck = async () => {
+  try {
+    await projectStore.recheckConversation();
+  } catch (error) {
+    Message({
+      theme: 'error',
+      message: error instanceof Error ? error.message : '重新检查状态失败',
+    });
+  }
+};
+
+const handleResend = (content: string) => {
+  if (!content || composerDisabled.value) return;
+  composerRef.value?.fillDraft(content);
 };
 
 const handleAnswerQuestions = (responses: AskUserResponseInput[]) => {

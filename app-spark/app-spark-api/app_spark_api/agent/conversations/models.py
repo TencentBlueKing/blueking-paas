@@ -16,11 +16,13 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from typing import TYPE_CHECKING
 
 from django.db import models, transaction
 from django.db.models import F
+from django.utils import timezone
 
 from app_spark_api.agent.conversations.state_models import (
     ConversationMessage,
@@ -33,11 +35,14 @@ from app_spark_api.utils.models import OwnerTimestampedModel
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from uuid import UUID
 
     from app_spark_api.core.projects.models import Project
 
 # Django 只会 import `<app>.models`，所以拆出去的状态表必须从这里能够到，否则不会被注册。
 # 它们通过字符串引用 Conversation，因此这个方向的 import 不会成环。
+logger = logging.getLogger(__name__)
+
 __all__ = [
     "Conversation",
     "ConversationAttachment",
@@ -49,6 +54,7 @@ __all__ = [
     "ConversationUiEvent",
     "ConversationUserMessage",
     "ConversationUserMessageManager",
+    "ConversationUserMessageQuerySet",
 ]
 
 
@@ -203,8 +209,23 @@ class Conversation(OwnerTimestampedModel):
         return self.closed_at is None
 
 
+class ConversationUserMessageQuerySet(models.QuerySet["ConversationUserMessage"]):
+    """ConversationUserMessage 的纯查询集。"""
+
+    def latest_first(self, conversation_id: UUID) -> ConversationUserMessageQuerySet:
+        """按写入先后倒序返回指定会话的用户消息，最新一条在前。"""
+        return self.filter(conversation_id=conversation_id).order_by("-id")
+
+
 class ConversationUserMessageManager(models.Manager["ConversationUserMessage"]):
     """保存用户输入及创建时的 UI event 游标。"""
+
+    def get_queryset(self) -> ConversationUserMessageQuerySet:
+        return ConversationUserMessageQuerySet(self.model, using=self._db)
+
+    def latest_first(self, conversation_id: UUID) -> ConversationUserMessageQuerySet:
+        """按写入先后倒序返回指定会话的用户消息，最新一条在前。"""
+        return self.get_queryset().latest_first(conversation_id)
 
     def create_for_conversation(
         self,
@@ -213,6 +234,7 @@ class ConversationUserMessageManager(models.Manager["ConversationUserMessage"]):
         content: str,
         run_id: str | None = None,
         attachment_ids: Sequence[uuid.UUID] = (),
+        pending_delivery: bool = False,
     ) -> ConversationUserMessage:
         """在同一个事务里固定用户输入的位置、保存原文，并把附件绑定到这条输入上。
 
@@ -220,6 +242,7 @@ class ConversationUserMessageManager(models.Manager["ConversationUserMessage"]):
         :param content: 用户输入原文，只带附件时可以为空串。
         :param run_id: 即将用来提交这条输入的 run，由调用方在请求 Runtime 之前生成。
         :param attachment_ids: 本轮引用的附件，必须属于这个会话且尚未被任何一轮使用。
+        :param pending_delivery: 是否等待服务端后台异步发送给 Runtime；仅后台创建的消息为 ``True``。
         :return: 带租户、所有者和 after_seq 的消息；空事件频道使用游标 0。
         :raises APIError: ATTACHMENT_NOT_FOUND 或 ATTACHMENT_ALREADY_USED，见 select_unsent。
         """
@@ -243,6 +266,7 @@ class ConversationUserMessageManager(models.Manager["ConversationUserMessage"]):
                 content=content,
                 run_id=run_id,
                 after_seq=after_seq or 0,
+                pending_delivery=pending_delivery,
                 tenant_id=locked.tenant_id,
                 owner=locked.owner,
             )
@@ -255,7 +279,10 @@ class ConversationUserMessageManager(models.Manager["ConversationUserMessage"]):
 
 
 class ConversationUserMessage(OwnerTimestampedModel):
-    """用户提交的原始输入，独立于模型内部记录；Runtime 明确拒绝时删除。"""
+    """用户提交的原始输入，独立于模型内部记录；普通消息被 Runtime 明确拒绝时删除，后台消息保留并记录失败原因。"""
+
+    DELIVERY_ERROR_MAX_LENGTH = 2000
+    DEFAULT_DELIVERY_FAILED_MESSAGE = "Failed to send the message to the Agent Runtime."
 
     conversation = models.ForeignKey(
         Conversation,
@@ -263,11 +290,16 @@ class ConversationUserMessage(OwnerTimestampedModel):
         on_delete=models.CASCADE,
         related_name="user_messages",
     )
-    # 发送前随消息一起写入，Runtime 拒绝时连同消息删除。不参与历史定位，但它是「这一轮属于这个会话」
+    # 发送前随消息一起写入，普通消息被 Runtime 拒绝时连同消息删除。不参与历史定位，但它是「这一轮属于这个会话」
     # 的凭据：stop_run 靠它校验客户端传来的 run_id 的归属，所以不能删，也不能改成可由客户端补写。
     run_id = models.CharField(verbose_name="接受该输入的 run", max_length=64, null=True, default=None)
     content = models.TextField(verbose_name="用户输入原文")
     after_seq = models.PositiveIntegerField(verbose_name="插入位置之前的 UI event 序号", default=0)
+    # 仅「从一句话创建项目」等服务端后台发送场景初始为 True；接受、放弃或明确失败后置为 False。
+    # 业务语义上仅同一会话最新一条消息的 pending_delivery 有效：被新消息取代或结果不确定的旧行
+    # 可能保留 True，读路径（delivery.hint / delivery.state）一律只检查最新一条消息。
+    pending_delivery = models.BooleanField(verbose_name="是否等待服务端后台发送", default=False)
+    delivery_error = models.TextField(verbose_name="后台发送失败原因", blank=True, default="")
     tenant_id = tenant_id_field_factory(db_index=False)
 
     objects = ConversationUserMessageManager()
@@ -277,6 +309,59 @@ class ConversationUserMessage(OwnerTimestampedModel):
             models.UniqueConstraint(fields=["conversation", "run_id"], name="uniq_conversation_user_run"),
         ]
         indexes = [models.Index(fields=["conversation", "after_seq", "id"])]
+
+    async def clear_pending_delivery(self) -> bool:
+        """Clear ``pending_delivery`` on this message without touching its content or history order.
+
+        Used both when the Runtime accepts the turn and when delivery is abandoned (e.g. the
+        conversation was closed or the project was deleted). Uses a conditional update so a
+        message that already reached a terminal delivery state is never overwritten.
+
+        :return: ``True`` if this call transitioned the row out of ``pending_delivery``.
+        """
+        changed = (
+            await type(self)
+            .objects.filter(pk=self.pk, pending_delivery=True)
+            .aupdate(pending_delivery=False, delivery_error="", updated_at=timezone.now())
+        )
+        if changed:
+            self.pending_delivery = False
+            self.delivery_error = ""
+        return bool(changed)
+
+    async def mark_delivery_failed(self, error: str = DEFAULT_DELIVERY_FAILED_MESSAGE) -> bool:
+        """Clear ``pending_delivery`` and store a user-safe failure reason if still pending.
+
+        :param error: User-safe failure description; truncated to :attr:`DELIVERY_ERROR_MAX_LENGTH`.
+        :return: ``True`` if this call transitioned the row out of ``pending_delivery``.
+        """
+        truncated = error[: self.DELIVERY_ERROR_MAX_LENGTH]
+        changed = (
+            await type(self)
+            .objects.filter(pk=self.pk, pending_delivery=True)
+            .aupdate(
+                pending_delivery=False,
+                delivery_error=truncated,
+                updated_at=timezone.now(),
+            )
+        )
+        if changed:
+            self.pending_delivery = False
+            self.delivery_error = truncated
+        return bool(changed)
+
+    async def record_delivery_failure(self, error: str = DEFAULT_DELIVERY_FAILED_MESSAGE) -> None:
+        """Best-effort variant of :meth:`mark_delivery_failed` that logs DB errors instead of raising.
+
+        Intended for exception or cancellation handlers so a secondary database error never masks
+        the original failure or aborts outer cleanup.
+
+        :param error: User-safe failure description.
+        """
+        try:
+            await self.mark_delivery_failed(error)
+        except Exception:
+            logger.exception("Recording delivery failure for user message %s failed", self.pk)
 
 
 class ConversationAttachmentQuerySet(models.QuerySet["ConversationAttachment"]):

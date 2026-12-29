@@ -486,6 +486,8 @@ ensure-init-data() {
     python manage.py create_authed_app_user --bk_app_code=bk_lesscode --role=80
     # role=90:AIDev 系统专用角色，可以授权网关 API、构建沙箱镜像、创建 AI Agent 应用
     python manage.py create_authed_app_user --bk_app_code=bk_aidev --role=90
+    # role=110: AppScoped 关联角色，可以以应用态调用一些系统 API（现在主要是管理应用下沙箱相关的 API)
+    python manage.py create_authed_app_user --bk_app_code=bk_dbm --role=110
     python manage.py create_3rd_party_apps --source extra_fixtures/3rd_apps.yaml --app_codes "${PAAS_THIRD_APP_INIT_CODES}" --override=true
     # 将开发者中心注册到通知中心
     python manage.py register_to_bk_notice

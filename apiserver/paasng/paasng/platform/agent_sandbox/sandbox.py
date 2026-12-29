@@ -90,6 +90,7 @@ from paasng.platform.agent_sandbox.exceptions import (
 from paasng.platform.agent_sandbox.fs import SandboxFS
 from paasng.platform.agent_sandbox.image_validator import check_snapshot_image_exists
 from paasng.platform.agent_sandbox.models import Sandbox, SandboxAppSettings
+from paasng.platform.agent_sandbox.otel import resolve_otel_env_vars
 from paasng.platform.agent_sandbox.process import SandboxProcess
 from paasng.platform.agent_sandbox.volume import resolve_volume_mounts
 from paasng.platform.agent_sandbox.workload import (
@@ -268,7 +269,8 @@ def create_sandbox(
     :param application: The application that the sandbox belongs to.
     :param creator: The creator's user.pk for the user-facing API; empty for the sys API.
     :param name: The name of the sandbox, optional.
-    :param env_vars: The environment variables dict, optional.
+    :param env_vars: Optional caller-provided environment variables. Only these values
+        are persisted. They override BlueKing APM defaults at provisioning time.
     :param snapshot: The snapshot name, optional.
     :param snapshot_entrypoint: The snapshot entrypoint command list, optional.
     :param workspace: The workspace path, optional.
@@ -464,7 +466,9 @@ class AgentSandboxResManager:
         # TODO: 考虑增加一张关联表，记录 volume 被哪些沙箱使用了， 同时用于审计
         volume_mounts = resolve_volume_mounts(sandbox_obj.application, sandbox_obj.volume_mounts or None)
 
+        # APM 凭据仅注入工作负载，避免写入 Sandbox.env_vars 并通过 API 返回。
         env: dict[str, str] = {
+            **resolve_otel_env_vars(sandbox_obj.application),
             **copy.deepcopy(sandbox_obj.env_vars),
             "TOKEN": sandbox_obj.daemon_token,
             "SERVER_PORT": str(DAEMON_BIND_PORT),

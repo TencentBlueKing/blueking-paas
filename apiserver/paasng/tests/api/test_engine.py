@@ -380,15 +380,14 @@ class TestDeploymentViewSet:
 
 
 class TestDeploymentOperationsHistoryFilters:
-    """测试部署历史的关键字搜索和类型、状态过滤"""
+    """测试部署历史的类型、状态过滤"""
 
     @staticmethod
-    def _create_online_operation(module, *, description: str, status: str = JobStatus.SUCCESSFUL.value) -> Deployment:
+    def _create_online_operation(module, *, status: str = JobStatus.SUCCESSFUL.value) -> Deployment:
         """创建一条部署记录及其对应的操作记录"""
         deployment = create_fake_deployment(
             module,
             app_environment="stag",
-            description=description,
             status=status,
         )
         ModuleEnvironmentOperations.objects.create(
@@ -438,20 +437,9 @@ class TestDeploymentOperationsHistoryFilters:
             for item in resp.json()["results"]
         }
 
-    def test_filter_by_keyword(self, api_client, bk_module, history_url):
-        """按关键字匹配部署备注"""
-        target = self._create_online_operation(bk_module, description="fix login")
-        self._create_online_operation(bk_module, description="add search")
-        self._create_offline_operation(bk_module)
-
-        resp = api_client.get(history_url, data={"keyword": "login"})
-
-        assert resp.status_code == 200, resp.json()
-        assert self._result_ids(resp) == {str(target.id)}
-
     def test_filter_by_operation_type(self, api_client, bk_module, history_url):
         """按操作类型过滤"""
-        self._create_online_operation(bk_module, description="fix login")
+        self._create_online_operation(bk_module)
         offline = self._create_offline_operation(bk_module)
 
         resp = api_client.get(history_url, data={"operation_type": "offline"})
@@ -461,28 +449,17 @@ class TestDeploymentOperationsHistoryFilters:
 
     def test_filter_by_status(self, api_client, bk_module, history_url):
         """按结果状态过滤"""
-        self._create_online_operation(bk_module, description="fix login", status=JobStatus.SUCCESSFUL.value)
-        failed = self._create_online_operation(bk_module, description="add search", status=JobStatus.FAILED.value)
+        self._create_online_operation(bk_module, status=JobStatus.SUCCESSFUL.value)
+        failed = self._create_online_operation(bk_module, status=JobStatus.FAILED.value)
 
         resp = api_client.get(history_url, data={"status": JobStatus.FAILED.value})
 
         assert resp.status_code == 200, resp.json()
         assert self._result_ids(resp) == {str(failed.id)}
 
-    def test_filter_by_keyword_and_status(self, api_client, bk_module, history_url):
-        """同时传关键字和状态时按 AND 组合过滤"""
-        self._create_online_operation(bk_module, description="fix login", status=JobStatus.FAILED.value)
-        target = self._create_online_operation(bk_module, description="add search", status=JobStatus.FAILED.value)
-        self._create_online_operation(bk_module, description="add search", status=JobStatus.SUCCESSFUL.value)
-
-        resp = api_client.get(history_url, data={"keyword": "search", "status": JobStatus.FAILED.value})
-
-        assert resp.status_code == 200, resp.json()
-        assert self._result_ids(resp) == {str(target.id)}
-
     @pytest.mark.parametrize(
         "params",
-        [{"operation_type": "invalid"}, {"status": "invalid"}, {"keyword": "x" * 101}],
+        [{"operation_type": "invalid"}, {"status": "invalid"}],
     )
     def test_invalid_filter_value(self, api_client, history_url, params):
         """非法筛选值返回参数校验错误"""

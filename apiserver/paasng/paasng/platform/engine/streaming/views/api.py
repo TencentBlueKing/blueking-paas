@@ -29,6 +29,7 @@ from rest_framework.viewsets import ViewSet
 from paasng.core.core.storages.redisdb import get_default_redis
 from paasng.infras.accounts.permissions.application import application_perm_class
 from paasng.infras.iam.permissions.resources.application import AppAction
+from paasng.misc.tools.smart_app.models import SmartBuildRecord
 from paasng.platform.engine.models import Deployment
 from paasng.platform.engine.streaming.serializers import (
     HistoryEventsQuerySLZ,
@@ -56,8 +57,11 @@ class StreamViewSet(ViewSet):
 
     def get_subscriber(self, request, channel_id):
         # Do permission check to avoid user viewing logs of others by passing a random channel_id
-        app = get_channel_deployment(channel_id).app_environment.module.application
-        self.check_object_permissions(request, app)
+        if deployment := Deployment.objects.filter(pk=channel_id).first():
+            self.check_object_permissions(request, deployment.app_environment.module.application)
+        # S-Mart 在线构建也复用该接口，校验是否为本人发起的构建任务
+        elif not SmartBuildRecord.objects.filter(uuid=channel_id, operator=request.user).exists():
+            raise error_codes.CANNOT_GET_DEPLOYMENT
         return make_subscriber(channel_id)
 
     @rate_limits_by_user(UserAction.FETCH_DEPLOY_LOG, window_size=60, threshold=10)

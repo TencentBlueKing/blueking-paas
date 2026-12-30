@@ -32,6 +32,11 @@ pytestmark = pytest.mark.django_db
 class TestSmartBuildHistoryViewSet:
     """Test suite for `SmartBuildHistoryViewSet`"""
 
+    @pytest.fixture(autouse=True)
+    def enable_smart_app_builder(self, settings):
+        """Enable S-Mart online builder feature flag for history tests."""
+        settings.FE_FEATURE_SETTINGS_SMART_APP_BUILDER = True
+
     @pytest.fixture
     def smart_build_record(self, bk_user):
         """Create SmartBuild Record instance"""
@@ -151,3 +156,24 @@ class TestSmartBuildHistoryViewSet:
         response = api_client.get(url)
 
         assert response.status_code == 404
+
+
+def test_smart_app_builder_endpoints_blocked_when_disabled(api_client, bk_user, settings):
+    """When FE_FEATURE_SETTINGS_SMART_APP_BUILDER is False, all builder APIs and stream access are blocked."""
+    settings.FE_FEATURE_SETTINGS_SMART_APP_BUILDER = False
+    record = create_fake_smart_build(operator=bk_user)
+
+    for method, name, kwargs in [
+        ("post", "api.tools.s-mart.upload", {}),
+        ("post", "api.tools.s-mart.build", {}),
+        ("get", "api.tools.s-mart.build_records", {}),
+        ("get", "api.tools.s-mart.build_records.logs", {"uuid": record.uuid}),
+        ("get", "api.tools.s-mart.build_records.logs.download", {"uuid": record.uuid}),
+        ("get", "api.tools.s-mart.build_records.artifact.download", {"uuid": record.uuid}),
+    ]:
+        response = getattr(api_client, method)(reverse(name, kwargs=kwargs))
+        assert response.status_code == 403, name
+
+    stream_resp = api_client.get(reverse("streaming.stream", kwargs={"channel_id": record.uuid}))
+    assert stream_resp.status_code == 400
+    assert stream_resp.json()["code"] == "CANNOT_GET_DEPLOYMENT"

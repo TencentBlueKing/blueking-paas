@@ -1187,10 +1187,18 @@ router.beforeEach(async (to, from, next) => {
     }
     store.state.userFeature[featureKey] ? next() : next({ name: '404' });
   };
+  const checkPlatformFeature = async (featureKey) => {
+    if (store.state.platformFeature[featureKey] === undefined) {
+      await store.dispatch('getPlatformFeature');
+    }
+    store.state.platformFeature[featureKey] === true ? next() : next({ name: '404' });
+  };
   if (to.path.startsWith('/plugin-center')) {
     await checkUserFeature('ALLOW_PLUGIN_CENTER');
   } else if (to.path.startsWith('/plat-mgt')) {
     await checkUserFeature('PLATFORM_MANAGEMENT');
+  } else if (to.name === 'smartBuildTool') {
+    await checkPlatformFeature('SMART_APP_BUILDER');
   } else {
     next();
   }

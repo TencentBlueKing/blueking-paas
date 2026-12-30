@@ -19,6 +19,7 @@ import json
 from contextlib import closing
 
 from blue_krill.redis_tools.messaging import StreamChannelSubscriber
+from django.conf import settings
 from django.http import StreamingHttpResponse
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework.permissions import IsAuthenticated
@@ -59,8 +60,11 @@ class StreamViewSet(ViewSet):
         # Do permission check to avoid user viewing logs of others by passing a random channel_id
         if deployment := Deployment.objects.filter(pk=channel_id).first():
             self.check_object_permissions(request, deployment.app_environment.module.application)
-        # S-Mart 在线构建也复用该接口，校验是否为本人发起的构建任务
-        elif not SmartBuildRecord.objects.filter(uuid=channel_id, operator=request.user).exists():
+        # S-Mart 在线构建也复用该接口，仅在功能开启时校验是否为本人发起的构建任务
+        elif not (
+            settings.FE_FEATURE_SETTINGS_SMART_APP_BUILDER
+            and SmartBuildRecord.objects.filter(uuid=channel_id, operator=request.user).exists()
+        ):
             raise error_codes.CANNOT_GET_DEPLOYMENT
         return make_subscriber(channel_id)
 

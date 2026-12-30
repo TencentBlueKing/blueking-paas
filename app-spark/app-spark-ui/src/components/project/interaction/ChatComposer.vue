@@ -161,8 +161,21 @@
           }"
         >
           <template v-if="running && draft.trim()">
-            <bk-popover trigger="click" placement="top-end" theme="light" :arrow="false" :padding="4">
-              <button type="button" class="prompt-action" aria-label="更多发送方式" title="更多发送方式">
+            <bk-popover
+              trigger="click"
+              placement="top-end"
+              theme="light"
+              :arrow="false"
+              :padding="4"
+              :disabled="queueDisabled"
+            >
+              <button
+                type="button"
+                class="prompt-action"
+                :disabled="queueDisabled"
+                aria-label="更多发送方式"
+                title="更多发送方式"
+              >
                 <AppIcon name="more" />
               </button>
               <template #content>

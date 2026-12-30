@@ -122,8 +122,8 @@ const {
   viewingArchive,
   canReturnToLive,
   canStop,
+  canPrompt,
   stopping,
-  runId,
   changingPrompt,
 } = storeToRefs(projectStore);
 const scrollerRef = ref<HTMLElement>();
@@ -161,7 +161,7 @@ const canInteractWithMessageActions = computed(() => (
 
 const composerPlaceholder = computed(() => {
   if (stopping.value) return '正在停止…';
-  if (running.value) return runId.value ? '继续输入…' : '正在准备…';
+  if (running.value) return (canPrompt.value || changingPrompt.value) ? '继续输入…' : '正在准备…';
   if (hasPendingQuestions.value) return '可在上方卡片确认细节，或直接输入新消息继续';
   return undefined;
 });

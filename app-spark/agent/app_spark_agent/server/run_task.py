@@ -22,11 +22,13 @@ from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, Field
-from pydantic_ai.capabilities import AbstractCapability, WrapRunHandler
+from pydantic_ai import DeferredToolRequests
+from pydantic_ai.capabilities import AbstractCapability, AgentNode, NodeResult, WrapRunHandler
 from pydantic_ai.exceptions import UserError
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from pydantic_ai.run import AgentRunResult
 from pydantic_ai.tools import RunContext
+from pydantic_graph import End
 
 # Imported under a different name, as in routes: these lines carry run ids and error messages, and
 # only this logger masks credentials and labels them with the session.
@@ -76,6 +78,8 @@ class RunControl(AbstractCapability[Any]):
         self.stop_requested = False
         # 工具也能把内部消息放进队列，只允许用户操作自己提交的消息。
         self.user_prompt_ids: set[str] = set()
+        # 每次空闲收尾只放行队头一条 when_idle，其余暂存在这里保留原 enqueue_id 与顺序。
+        self._stashed_idle: list[Any] = []
 
     async def wrap_run(self, ctx: RunContext[Any], *, handler: WrapRunHandler) -> AgentRunResult[Any]:
         """在其他能力执行异步 before_run 钩子之前开始接收指令。"""
@@ -89,10 +93,77 @@ class RunControl(AbstractCapability[Any]):
 
         return await handler()
 
+    async def before_node_run(
+        self,
+        ctx: RunContext[Any],
+        *,
+        node: AgentNode[Any],
+    ) -> AgentNode[Any]:
+        """下一个节点开始前把暂存的排队消息放回队列，保持原 ID 和顺序。"""
+
+        self._restore_stashed(ctx)
+        return node
+
+    async def after_node_run(
+        self,
+        ctx: RunContext[Any],
+        *,
+        node: AgentNode[Any],
+        result: NodeResult[Any],
+    ) -> NodeResult[Any]:
+        """空闲收尾前只留队头一条 when_idle 给 pydantic-ai 出队，其余等下一次空闲再发。"""
+
+        if not isinstance(result, End):
+            return result
+
+        # 提问暂停时保留原有行为，不拆开挂起队列。
+        if isinstance(result.data.output, DeferredToolRequests):
+            return result
+
+        pending = ctx.pending_messages
+        if not pending:
+            return result
+
+        user_idle = [
+            item
+            for item in pending
+            if item.enqueue_id in self.user_prompt_ids and item.priority == PromptPriority.WHEN_IDLE.value
+        ]
+        if not user_idle:
+            return result
+
+        # 还有未投递的 asap 时先让它单独执行，所有 when_idle 都留到真正空闲后再逐条出队。
+        has_asap = any(item.priority == PromptPriority.ASAP.value for item in pending)
+        keep_count = 0 if has_asap else 1
+        for item in user_idle[keep_count:]:
+            if ctx.dequeue(item.enqueue_id):
+                self._stashed_idle.append(item)
+
+        return result
+
+    def _restore_stashed(self, ctx: RunContext[Any]) -> None:
+        """把上次收尾时暂存的排队消息按原序放回 ctx.pending_messages。"""
+
+        if not self._stashed_idle:
+            return
+
+        pending = ctx.pending_messages
+        stashed = self._stashed_idle
+        self._stashed_idle = []
+        if pending is None:
+            return
+
+        for item in stashed:
+            try:
+                pending.append(item)
+            except UserError:
+                return
+
     def close(self) -> None:
         """即使在进入 wrap_run 前启动失败，也要唤醒等待上下文的请求。"""
 
         self._ctx = None
+        self._stashed_idle.clear()
         self._ready.set()
 
     def list_prompts(self) -> list[dict[str, str]]:
@@ -101,6 +172,7 @@ class RunControl(AbstractCapability[Any]):
         if self._ctx is None:
             return []
 
+        self._restore_stashed(self._ctx)
         prompts: list[dict[str, str]] = []
         # 工具也会往队列里写内部消息，这里只展示用户提交的内容。
         for item in self._ctx.pending_messages or ():
@@ -121,6 +193,8 @@ class RunControl(AbstractCapability[Any]):
         ctx = self._ctx
         if self.stop_requested or ctx is None:
             return None
+
+        self._restore_stashed(ctx)
 
         if isinstance(command, EditPrompt):
             if command.id not in self.user_prompt_ids:

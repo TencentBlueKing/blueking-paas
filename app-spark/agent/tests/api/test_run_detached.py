@@ -256,6 +256,55 @@ async def test_prompts_follow_real_model_requests_and_only_delivered_text_is_str
         assert [event["content"]["messages"][0]["content"] for event in receipts] == expected[1:]
 
 
+async def test_when_idle_prompts_drain_one_by_one_and_keep_ids(tmp_path: Path) -> None:
+    first_started, release_first, second_started, release_second = (asyncio.Event() for _ in range(4))
+    seen: list[list[object]] = []
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        seen.append([part.content for msg in messages for part in msg.parts if isinstance(part, UserPromptPart)])
+        if len(seen) == 1:
+            first_started.set()
+            await release_first.wait()
+        elif len(seen) == 2:
+            second_started.set()
+            await release_second.wait()
+
+        yield f"reply-{len(seen)}"
+
+    test_client = build_test_client(tmp_path, model=FunctionModel(stream_function=stream))
+    run_id = str(uuid4())
+    url = f"/runs/{run_id}/prompts"
+    async with http_client(test_client) as client, asyncio.timeout(BUSY_TIMEOUT_SECONDS):
+        streaming = asyncio.create_task(post_run(client, run_id=run_id))
+        await first_started.wait()
+
+        first_idle = (await client.post(url, json={"content": "first idle", "priority": "when_idle"})).json()[-1]["id"]
+        second_idle = (await client.post(url, json={"content": "second idle", "priority": "when_idle"})).json()[-1][
+            "id"
+        ]
+        release_first.set()
+
+        # 第一条排队消息出队后，第二条仍留在队列里且保留原 ID，等第一条彻底回复完再出队。
+        await second_started.wait()
+        assert (await client.get("/health")).json()["queued_prompts"] == [
+            {"id": second_idle, "content": "second idle", "priority": "when_idle"}
+        ]
+        release_second.set()
+
+        events = sse_events((await streaming).text)
+        assert events[-1]["type"] == "RUN_FINISHED"
+        assert (await client.get("/health")).json()["queued_prompts"] == []
+        assert seen == [
+            ["hello"],
+            ["hello", "first idle"],
+            ["hello", "first idle", "second idle"],
+        ]
+
+        receipts = [event for event in events if event["type"] == "ACTIVITY_SNAPSHOT"]
+        assert [event["messageId"] for event in receipts] == [first_idle, second_idle]
+        assert [event["content"]["messages"][0]["content"] for event in receipts] == ["first idle", "second idle"]
+
+
 async def test_prompt_requests_require_auth_and_an_accepting_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

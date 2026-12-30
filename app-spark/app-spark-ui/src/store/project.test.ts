@@ -335,6 +335,96 @@ test('队列被拒不盖掉新草稿，切会话不带走草稿', async () => {
   assert.equal(store.draft, '');
 });
 
+test('准备运行环境期间支持本地排队、提优和撤回，拿到 RUN_STARTED 后按序补发', async () => {
+  const sse = controlledSse();
+  handlers.startConversationRun = async () => sse.response;
+  const sending = store.sendMessage('做个番茄钟');
+  await settle();
+
+  assert.equal(store.runId, null);
+  assert.equal(store.canPrompt, true);
+
+  store.draft = '第一条补充';
+  assert.equal(await store.changePrompt({ content: '第一条补充', priority: 'when_idle' }), true);
+  assert.equal(store.draft, '');
+  assert.equal(await store.changePrompt({ content: '第二条补充', priority: 'when_idle' }), true);
+  assert.equal(store.queuedPrompts.length, 2);
+  assert.equal(callsOf('changeConversationPrompt').length, 0);
+
+  const [first, second] = store.queuedPrompts;
+  assert.equal(await store.changePrompt({ id: first.id, action: 'promote' }), true);
+  assert.equal(await store.changePrompt({ id: second.id, action: 'remove' }), true);
+  assert.deepEqual(
+    store.queuedPrompts.map(({ content, priority }) => ({ content, priority })),
+    [{ content: '第一条补充', priority: 'asap' }],
+  );
+
+  handlers.changeConversationPrompt = () => [{ id: 'srv-1', content: '第一条补充', priority: 'asap' }];
+  sse.send({ type: 'RUN_STARTED', runId: RUN });
+  await settle();
+
+  assert.deepEqual(callsOf('changeConversationPrompt'), [
+    [PROJECT, NUMBER, RUN, { content: '第一条补充', priority: 'asap' }],
+  ]);
+  assert.deepEqual(store.queuedPrompts, [{ id: 'srv-1', content: '第一条补充', priority: 'asap' }]);
+
+  sse.send({ type: 'RUN_FINISHED' });
+  sse.close();
+  await sending;
+});
+
+test('准备运行环境期间停止退回草稿，打断重发等 RUN_STARTED 后停旧轮并发送新指令', async () => {
+  const firstSse = controlledSse();
+  handlers.startConversationRun = async () => firstSse.response;
+  const firstSending = store.sendMessage('初始指令');
+  await settle();
+
+  await store.changePrompt({ content: '排队中', priority: 'when_idle' });
+  await store.stopRun();
+  assert.equal(store.draft, '排队中');
+  assert.deepEqual(store.queuedPrompts, []);
+  firstSse.send({ type: 'RUN_STARTED', runId: RUN });
+  await settle();
+  assert.deepEqual(callsOf('stopConversationRun'), [[PROJECT, NUMBER, RUN]]);
+  assert.deepEqual(callsOf('changeConversationPrompt'), []);
+  firstSse.send({ type: 'RUN_FINISHED', outcome: { type: 'cancelled' } });
+  firstSse.close();
+  await firstSending;
+
+  store.draft = '';
+  const secondSse = controlledSse();
+  const thirdSse = controlledSse();
+  let starts = 0;
+  handlers.startConversationRun = async () => {
+    starts += 1;
+    return starts === 1 ? secondSse.response : thirdSse.response;
+  };
+  const secondSending = store.sendMessage('旧指令');
+  await settle();
+
+  await store.changePrompt({ content: '未发出补充', priority: 'when_idle' });
+  await store.changePrompt({ content: '改做首页', priority: 'replace' });
+  assert.equal(store.draft, '未发出补充');
+  assert.equal(store.stopping, true);
+
+  serverState = conversationState();
+  secondSse.send({ type: 'RUN_STARTED', runId: 'run-2' });
+  secondSse.send({ type: 'RUN_FINISHED', outcome: { type: 'cancelled' } });
+  secondSse.close();
+  await secondSending;
+  await settle();
+
+  assert.deepEqual(callsOf('stopConversationRun').at(-1), [PROJECT, NUMBER, 'run-2']);
+  assert.deepEqual(callsOf('startConversationRun').map(args => args[2]).slice(-2), [
+    { content: '旧指令' },
+    { content: '改做首页' },
+  ]);
+  assert.equal(store.draft, '未发出补充');
+  thirdSse.send({ type: 'RUN_FINISHED' });
+  thirdSse.close();
+  await settle();
+});
+
 test('要停的那一轮已经结束，不算失败', async () => {
   await enterRunningConversation();
   handlers.stopConversationRun = async () => {

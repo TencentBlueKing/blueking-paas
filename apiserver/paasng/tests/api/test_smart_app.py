@@ -26,6 +26,7 @@ from unittest import mock
 import pytest
 import yaml
 from django.conf import settings
+from django.test import override_settings
 from django.urls import reverse
 
 from paasng.accessories.publish.market.models import MarketConfig, Tag
@@ -189,6 +190,8 @@ class TestUpdateSMartApp:
 
 
 class TestSmartBuilder:
+    # The S-Mart online builder is disabled by default.
+    @override_settings(FE_FEATURE_SETTINGS_SMART_APP_BUILDER=True)
     def test_upload_package(self, api_client, tmp_path, random_name):
         app_code = f"demo-{random_name}"
 

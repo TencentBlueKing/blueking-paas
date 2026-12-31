@@ -39,7 +39,7 @@ export default {
     ...mapState(['userFeature', 'platformFeature']),
   },
   watch: {
-    'userFeature.SMART_APP_BUILDER': {
+    'platformFeature.SMART_APP_BUILDER': {
       handler() {
         this.initNavData();
       },
@@ -61,7 +61,7 @@ export default {
     initNavData() {
       const navData = JSON.parse(JSON.stringify(toolsNavigationData));
       const navVisibility = {
-        smartBuildTool: this.userFeature?.SMART_APP_BUILDER !== false,
+        smartBuildTool: this.platformFeature?.SMART_APP_BUILDER === true,
         serviceLesscode: this.platformFeature?.BK_LESSCODE_APP !== false,
       };
       const filteredNavData = navData.filter(item => navVisibility[item.name] !== false);

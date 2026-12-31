@@ -42,6 +42,7 @@ from .build import SmartBuildCoordinator, SmartBuildTaskRunner, create_smart_bui
 from .filters import SmartBuildRecordFilterBackend
 from .models import SmartBuildRecord
 from .output import get_all_logs
+from .permissions import SmartAppBuilderFeaturePermission
 from .serializers import (
     SmartBuildHistoryLogsOutputSLZ,
     SmartBuildHistoryOutputSLZ,
@@ -56,7 +57,11 @@ logger = logging.getLogger(__name__)
 
 
 class SmartBuilderViewSet(viewsets.GenericViewSet):
-    permission_classes = [IsAuthenticated, application_perm_class(AppAction.BASIC_DEVELOP)]
+    permission_classes = [
+        IsAuthenticated,
+        SmartAppBuilderFeaturePermission,
+        application_perm_class(AppAction.BASIC_DEVELOP),
+    ]
     queryset = SmartBuildRecord.objects.all()
     filter_backends = [SmartBuildRecordFilterBackend]
     pagination_class = LimitOffsetPagination

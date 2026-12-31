@@ -444,3 +444,82 @@ test('concurrent GET seeing publish win before POST interrupt 202 emits real res
   assert.equal(settlements.length, 1);
   assert.equal(settlements[0].type, 'result');
 });
+
+test('deploy sends selected historical version_id verbatim and supports omitting version_id for latest', async () => {
+  const onlineLatest = snapshot({ online: onlineV2, latest_version_id: 'v2' });
+  const deployingOld = snapshot({
+    online: onlineV2,
+    task: publishTask({ version_id: 'app-spark/checkpoint/run-1' }),
+    latest_version_id: 'v2',
+  });
+  let currentServer = onlineLatest;
+  handlers.getPublication = async () => currentServer;
+  handlers.publishProject = async (_id: string, payload: Record<string, unknown>) => {
+    currentServer = payload.version_id
+      ? deployingOld
+      : snapshot({ online: null, task: publishTask({ version_id: 'v2', is_update: false }) });
+    return currentServer;
+  };
+
+  const { api } = mountPublication();
+  await settle();
+
+  // 线上为较新版本 v2 时，选择旧版本（含路径的旧 tag）原样传回发布。
+  const oldRes = await api.deploy({ versionId: 'app-spark/checkpoint/run-1' });
+  assert.equal(oldRes.ok, true);
+  assert.deepEqual(callsOf('publishProject')[0], [
+    'p1',
+    { version_id: 'app-spark/checkpoint/run-1' },
+  ]);
+  assert.equal(api.publication.value?.task?.version_id, 'app-spark/checkpoint/run-1');
+
+  // 不传 versionId 时不带 version_id 字段，由后端发布最新版。
+  currentServer = snapshot({ online: null, task: null, latest_version_id: 'v2' });
+  await api.pull(true, { force: true });
+  const latestRes = await api.deploy();
+  assert.equal(latestRes.ok, true);
+  assert.deepEqual(callsOf('publishProject')[1], ['p1', {}]);
+});
+
+test('400 PUBLICATION_VERSION_NOT_FOUND surfaces detail, returns errorCode, and never falls back to latest', async () => {
+  handlers.getPublication = async () => snapshot({ online: onlineV2, latest_version_id: 'v2' });
+  handlers.publishProject = async () => {
+    throw new RequestError(
+      ApiErrorCode.PUBLICATION_VERSION_NOT_FOUND,
+      'Version `v-gone` does not belong to this project or cannot be published.',
+    );
+  };
+
+  const { api } = mountPublication();
+  await settle();
+
+  const res = await api.deploy({ versionId: 'v-gone' });
+  assert.equal(res.ok, false);
+  assert.equal(res.errorCode, ApiErrorCode.PUBLICATION_VERSION_NOT_FOUND);
+  assert.equal(
+    api.actionError.value,
+    'Version `v-gone` does not belong to this project or cannot be published.',
+  );
+  // 绝不自动改发最新版。
+  assert.equal(callsOf('publishProject').length, 1);
+  assert.deepEqual(callsOf('publishProject')[0], ['p1', { version_id: 'v-gone' }]);
+});
+
+test('409 PUBLICATION_VERSION_ALREADY_ONLINE surfaces detail and creates no task', async () => {
+  handlers.getPublication = async () => snapshot({ online: onlineV2, latest_version_id: 'v2' });
+  handlers.publishProject = async () => {
+    throw new RequestError(
+      ApiErrorCode.PUBLICATION_VERSION_ALREADY_ONLINE,
+      'This version is already online.',
+    );
+  };
+
+  const { api } = mountPublication();
+  await settle();
+
+  const res = await api.deploy({ versionId: 'v2' });
+  assert.equal(res.ok, false);
+  assert.equal(res.errorCode, ApiErrorCode.PUBLICATION_VERSION_ALREADY_ONLINE);
+  assert.equal(api.actionError.value, 'This version is already online.');
+  assert.equal(api.publication.value?.task, null);
+});

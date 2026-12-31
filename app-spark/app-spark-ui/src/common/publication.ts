@@ -1,4 +1,5 @@
 import type {
+  ProjectVersionResponse,
   PublicationDevCenterLinks,
   PublicationFailure,
   PublicationOnlineVersion,
@@ -12,6 +13,7 @@ export type PublicationView =
   | 'loading'
   | 'load-error'
   | 'form'
+  | 'update'
   | 'publishing'
   | 'unpublishing'
   | 'success'
@@ -20,7 +22,7 @@ export type PublicationView =
   | 'failed'
   | 'failure-detail';
 
-export type PublicationManualPage = 'failure' | 'form' | null;
+export type PublicationManualPage = 'failure' | 'form' | 'update' | null;
 
 export interface PublicationInterruptIntent {
   projectId: string;
@@ -40,13 +42,57 @@ export interface PublicationNotice {
   message: string;
 }
 
-/** 本期始终发布后端认定的最新版本，请求里绝不能带 version_id。 */
-export const createLatestPublishRequest = (
+/**
+ * 组装发布请求体。
+ *
+ * - 传入非空 `versionId` 时原样透传（原始 Git tag，不做改写）；不传时省略该字段，由后端发布最新版。
+ * - `app_name` 仅在首次发布（`app_code === null`）时生效。
+ */
+export const createPublishRequest = (
   publication: PublicationResponse,
-  appName?: string,
+  options: { appName?: string; versionId?: string } = {},
 ): PublicationPublishRequest => {
-  const name = appName?.trim();
-  return publication.app_code === null && name ? { app_name: name } : {};
+  const payload: PublicationPublishRequest = {};
+  if (options.versionId) payload.version_id = options.versionId;
+  const name = options.appName?.trim();
+  if (publication.app_code === null && name) payload.app_name = name;
+  return payload;
+};
+
+/** 默认选中 `is_latest === true` 的版本；若无显式标记则兜底取第一项。 */
+export const pickDefaultProjectVersionId = (
+  versions: readonly ProjectVersionResponse[],
+): string => (
+  versions.find(item => item.is_latest)?.version_id ?? versions[0]?.version_id ?? ''
+);
+
+/** 刷新版本列表后收敛选中项：允许保留时优先保留用户已选且仍在列表中的版本，否则回到默认最新版。 */
+export const resolveSelectedProjectVersionId = (
+  versions: readonly ProjectVersionResponse[],
+  currentVersionId: string,
+  options: { preserveSelection?: boolean } = {},
+): string => {
+  if (
+    options.preserveSelection
+    && currentVersionId
+    && versions.some(item => item.version_id === currentVersionId)
+  ) {
+    return currentVersionId;
+  }
+  return pickDefaultProjectVersionId(versions);
+};
+
+/** 展示版本变更说明文案；摘要未就绪或不可用时返回柔和占位文案，不影响选择与发布。 */
+export const formatVersionSummary = (
+  version: Pick<ProjectVersionResponse, 'summary' | 'summary_status'>,
+): { text: string; muted: boolean } => {
+  if (version.summary_status === 'ready' && version.summary.trim()) {
+    return { text: version.summary.trim(), muted: false };
+  }
+  if (version.summary_status === 'generating') {
+    return { text: '变更说明生成中…', muted: true };
+  }
+  return { text: '暂无变更说明', muted: true };
 };
 
 /** 已有线上版本且工作区出现了不同的新检查点时，才需要开放「更新版本」。 */
@@ -184,6 +230,7 @@ export const resolvePublicationView = (
     return publication.task.kind === 'unpublish' ? 'unpublishing' : 'publishing';
   }
   if (options.manualPage === 'form' && !publication.online) return 'form';
+  if (options.manualPage === 'update' && publication.online) return 'update';
   if (publication.unseen_result) {
     if (
       publication.unseen_result.kind === 'unpublish'
@@ -203,7 +250,9 @@ export const resolvePublicationView = (
     }
   }
   if (options.manualPage === 'failure' && publication.last_failure) return 'failure-detail';
-  if (publication.online) return 'online';
+  if (publication.online) {
+    return options.manualPage === 'update' ? 'update' : 'online';
+  }
   return 'form';
 };
 

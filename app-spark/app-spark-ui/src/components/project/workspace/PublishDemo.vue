@@ -56,15 +56,15 @@
         <template v-else-if="publication">
           <header class="publish-panel__head">
             <button
-              v-if="view === 'failure-detail'"
+              v-if="view === 'failure-detail' || view === 'update'"
               type="button"
               class="publish-panel__back"
               aria-label="返回"
-              @click="manualPage = null"
+              @click="leaveManualPage"
             >
               <AppIcon name="chevron-left" />
             </button>
-            <h3>发布项目</h3>
+            <h3>{{ view === 'update' ? '更新版本' : '发布项目' }}</h3>
             <span
               v-bk-tooltips="{
                 content: PUBLISH_HELP,
@@ -77,15 +77,17 @@
             </span>
           </header>
 
-          <template v-if="view === 'form'">
-            <p class="publish-panel__desc">发布以获取可分享的公开访问地址。</p>
+          <template v-if="view === 'form' || view === 'update'">
+            <p class="publish-panel__desc">
+              {{ view === 'update' ? '选择要发布到线上的版本。' : '发布以获取可分享的公开访问地址。' }}
+            </p>
             <FailureBar
-              v-if="publication.last_failure"
+              v-if="view === 'form' && publication.last_failure"
               :failure="publication.last_failure"
               @view="openFailureDetail"
             />
             <PublicationAppNameField
-              v-if="isFirstPublication"
+              v-if="view === 'form' && isFirstPublication"
               :model-value="appName"
               :pending="appNamePending"
               :result="appNameResult"
@@ -95,17 +97,24 @@
             />
             <div class="publish-panel__field">
               <span class="publish-panel__field-label">版本</span>
-              <div
-                v-if="publication.latest_version_id"
-                v-bk-tooltips="'暂不支持选择版本'"
-                class="publish-panel__version"
-                aria-label="版本：当前工作区最新"
+              <PublicationVersionSelect
+                :versions="versions"
+                :model-value="selectedVersionId"
+                :loading="versionsLoading"
+                :error="versionsError"
+                :disabled="submitting"
+                @update:model-value="handleVersionSelect"
+                @retry="fetchVersions()"
+              />
+              <p
+                v-if="view === 'update' && publication.online"
+                class="publish-panel__hint"
               >
-                <span>当前工作区最新</span>
-                <AppIcon name="chevron-down" />
-              </div>
-              <p v-else class="publish-panel__empty">
-                暂无可用版本，先在左侧对话里开发一些功能吧。
+                线上当前为
+                <span class="publish-panel__hint-id" :title="publication.online.version_id">
+                  {{ publication.online.version_id }}
+                </span>
+                ，发布完成后自动替换
               </p>
             </div>
             <p v-if="actionError" class="publish-panel__error" role="alert">{{ actionError }}</p>
@@ -113,7 +122,7 @@
               type="button"
               class="publish-panel__primary"
               :disabled="!canSubmit"
-              @click="submitDeployment"
+              @click="submitSelectedVersion"
             >
               {{ submittingAction === 'publish' ? '正在提交…' : '发布' }}
             </button>
@@ -241,18 +250,19 @@
             <p v-if="actionError" class="publish-panel__error" role="alert">{{ actionError }}</p>
             <span
               v-bk-tooltips="{
-                content: '线上已是当前工作区最新版本',
-                disabled: hasNewVersion,
+                content: '暂无可用版本',
+                disabled: !noPublishableVersions,
               }"
               class="publish-panel__button-wrap"
+              :class="{ 'is-disabled': noPublishableVersions }"
             >
               <button
                 type="button"
                 class="publish-panel__secondary"
-                :disabled="!hasNewVersion || submitting"
-                @click="submitDeployment"
+                :disabled="noPublishableVersions || submitting"
+                @click="openUpdatePage"
               >
-                {{ submittingAction === 'publish' ? '正在提交…' : '更新版本' }}
+                更新版本
               </button>
             </span>
           </template>
@@ -325,7 +335,9 @@ import type {
 import AppIcon from '@/components/AppIcon.vue';
 import { useAppNameValidate } from '@/composables/use-app-name-validate';
 import { usePopoverVisible } from '@/composables/use-popover-visible';
+import { useProjectVersions } from '@/composables/use-project-versions';
 import { usePublication } from '@/composables/use-publication';
+import { ApiErrorCode } from '@/http/error-codes';
 import type { PublicationResponse } from '@/http/types';
 import { useProjectStore } from '@/store/project';
 import PublicationAppNameField from './PublicationAppNameField.vue';
@@ -333,12 +345,13 @@ import FailureBar from './PublicationFailureBar.vue';
 import PublicationInlineConfirm from './PublicationInlineConfirm.vue';
 import ManagedLinks from './PublicationManagedLinks.vue';
 import OnlineDetails from './PublicationOnlineDetails.vue';
+import PublicationVersionSelect from './PublicationVersionSelect.vue';
 
 const emit = defineEmits<{
   (e: 'change', value: PublicationResponse | null): void;
 }>();
 
-const PUBLISH_HELP = '发布会把当前工作区最新版本部署到蓝鲸开发者中心并生成公开访问地址，有新版本时可以继续更新或下架。';
+const PUBLISH_HELP = '发布会把所选版本部署到蓝鲸开发者中心并生成公开访问地址，之后可以随时更新版本或下架。';
 
 const { projectId, status: projectStatus, replicationPending } = storeToRefs(useProjectStore());
 const {
@@ -374,14 +387,22 @@ const {
   actionError,
   conflictedAppName,
   isFirstPublication,
-  hasNewVersion,
   pull,
-  deployLatest,
+  deploy,
   interruptPublish,
   unpublish,
   acknowledgeResult,
   clearActionError,
 } = usePublication(projectId, { onSettlement: handleSettlement });
+const {
+  versions,
+  selectedVersionId,
+  loading: versionsLoading,
+  loaded: versionsLoaded,
+  error: versionsError,
+  fetchVersions,
+  selectVersion,
+} = useProjectVersions(projectId);
 const appNameValidation = useAppNameValidate(projectId);
 
 const manualPage = ref<PublicationManualPage>(null);
@@ -415,10 +436,15 @@ const interruptConfirmText = computed(() => getInterruptConfirmText(
   publication.value?.online,
 ));
 
+const noPublishableVersions = computed(() => (
+  versionsLoaded.value && !versionsLoading.value && !versionsError.value && versions.value.length === 0
+));
+
 const canSubmit = computed(() => {
   const state = publication.value;
-  if (!state?.latest_version_id || state.task || submitting.value) return false;
-  if (!isFirstPublication.value) return true;
+  if (!state || state.task || submitting.value) return false;
+  if (!selectedVersionId.value || versions.value.length === 0) return false;
+  if (view.value !== 'form' || !isFirstPublication.value) return true;
 
   // 首次发布要等名称检查完；检查接口失败时没有结论，不拦发布，由发布时的校验兜底。
   if (!appName.value.trim() || appNamePending.value) return false;
@@ -429,14 +455,18 @@ const retryDisabled = computed(() => {
   const state = publication.value;
   if (!state || submitting.value) return true;
   if (state.last_failure?.kind === 'unpublish') return !state.online;
-  return !state.latest_version_id;
+  return !state.last_failure?.version_id && !state.latest_version_id;
 });
 
 const progressText = computed(() => {
   if (publication.value?.task?.stage === 'binding') {
     return '正在创建蓝鲸开发者中心应用，预计耗时 2 分钟，请耐心等待';
   }
-  return '正在发布当前工作区最新版本，预计耗时 2 分钟，请耐心等待';
+  const versionId = publication.value?.task?.version_id;
+  if (versionId) {
+    return `正在发布 ${versionId}，预计耗时 2 分钟，请耐心等待`;
+  }
+  return '正在发布所选版本，预计耗时 2 分钟，请耐心等待';
 });
 
 const openInlineConfirm = (kind: 'interrupt' | 'unpublish') => {
@@ -448,6 +478,23 @@ const openFailureDetail = () => {
   inlineConfirm.value = null;
   clearActionError();
   manualPage.value = 'failure';
+};
+
+const leaveManualPage = () => {
+  manualPage.value = null;
+  clearActionError();
+};
+
+const openUpdatePage = () => {
+  inlineConfirm.value = null;
+  clearActionError();
+  manualPage.value = 'update';
+  void fetchVersions({ preserveSelection: false });
+};
+
+const handleVersionSelect = (versionId: string) => {
+  selectVersion(versionId);
+  clearActionError();
 };
 
 const handleAppNameInput = (name: string) => {
@@ -463,14 +510,39 @@ const acceptSuggestedAppName = (name: string) => {
   appNameValidation.validate(name, true);
 };
 
-const submitDeployment = async () => {
+const submitDeployment = async (versionId?: string) => {
   inlineConfirm.value = null;
-  const result = await deployLatest(isFirstPublication.value ? appName.value : undefined);
+  const result = await deploy({
+    appName: isFirstPublication.value ? appName.value : undefined,
+    versionId,
+  });
   if (result.ok) {
     manualPage.value = null;
-  } else if (result.transientMessage) {
+    return;
+  }
+  if (result.errorCode === ApiErrorCode.PUBLICATION_VERSION_NOT_FOUND) {
+    void fetchVersions({ preserveSelection: false });
+    if (view.value === 'failed' || view.value === 'failure-detail') {
+      manualPage.value = publication.value?.online ? 'update' : 'form';
+    }
+    return;
+  }
+  if (result.errorCode === ApiErrorCode.PUBLICATION_VERSION_ALREADY_ONLINE) {
+    void fetchVersions({ preserveSelection: true });
+    return;
+  }
+  if (result.errorCode === ApiErrorCode.PUBLICATION_NO_VERSION) {
+    void fetchVersions({ preserveSelection: false });
+    return;
+  }
+  if (result.transientMessage) {
     Message({ theme: 'warning', message: result.transientMessage });
   }
+};
+
+const submitSelectedVersion = () => {
+  if (!selectedVersionId.value) return;
+  void submitDeployment(selectedVersionId.value);
 };
 
 const confirmInterrupt = async () => {
@@ -496,7 +568,7 @@ const retryFailedAction = () => {
     void confirmUnpublish();
     return;
   }
-  void submitDeployment();
+  void submitDeployment(publication.value?.last_failure?.version_id || undefined);
 };
 
 const republishFromResult = () => {
@@ -504,6 +576,7 @@ const republishFromResult = () => {
   resultWasDisplayed = false;
   clearActionError();
   void acknowledgeResult();
+  void fetchVersions({ preserveSelection: false });
 };
 
 const copyText = async (text: string) => {
@@ -544,6 +617,7 @@ const handlePopoverShow = () => {
   resultWasDisplayed = Boolean(publication.value?.unseen_result);
   onAfterShow();
   void pull(true, { force: true });
+  void fetchVersions({ preserveSelection: false });
 };
 
 const handlePopoverHidden = () => {
@@ -572,17 +646,19 @@ watch(() => publication.value?.task, (task) => {
   if (task) lastNotifiedFingerprint = '';
 });
 
-// 每轮对话结束或异步回写完成后可能产生新的代码检查点，强制刷新 latest_version_id 以便开放「发布 / 更新版本」。
+// 每轮对话结束或异步回写完成后可能产生新的代码检查点，强制刷新发布状态与版本列表。
 // 同一轮内多个完成事件若撞上在途 GET，会在 usePublication 内部自动合并为一次新查询。
 watch(projectStatus, (next, prev) => {
   if (prev && prev !== 'idle' && next === 'idle' && projectId.value) {
     void pull(true, { preserveActionError: true, force: true });
+    if (visible.value) void fetchVersions({ preserveSelection: true });
   }
 });
 
 watch(replicationPending, (pending, prev) => {
   if (prev && !pending && projectId.value) {
     void pull(true, { preserveActionError: true, force: true });
+    if (visible.value) void fetchVersions({ preserveSelection: true });
   }
 });
 
@@ -790,35 +866,17 @@ onScopeDispose(() => window.clearTimeout(copyResetTimer));
   font-weight: 600;
 }
 
-.publish-panel__version {
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  height: 34px;
-  padding: 0 12px;
-  color: var(--muted);
-  font-size: 13px;
-  background: #f7f8fa;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  cursor: not-allowed;
-}
-
-.publish-panel__version :deep(.app-icon) {
-  color: var(--faint);
-  font-size: 14px;
-}
-
-.publish-panel__empty {
+.publish-panel__hint {
   margin: 0;
-  padding: 10px 12px;
   color: var(--faint);
   font-size: 12px;
   line-height: 1.5;
-  background: var(--subtle-bg);
-  border-radius: 8px;
+  word-break: break-word;
+}
+
+.publish-panel__hint-id {
+  color: var(--muted);
+  font-family: var(--font-mono);
 }
 
 .publish-panel__error {
@@ -870,6 +928,9 @@ onScopeDispose(() => window.clearTimeout(copyResetTimer));
 
 .publish-panel__button-wrap {
   display: flex;
+}
+
+.publish-panel__button-wrap.is-disabled {
   cursor: not-allowed;
 }
 

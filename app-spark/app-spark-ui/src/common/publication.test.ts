@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type {
+  ProjectVersionResponse,
   PublicationFailure,
   PublicationOnlineVersion,
   PublicationResponse,
@@ -9,7 +10,8 @@ import type {
 } from '../http/types.ts';
 import {
   createInterruptIntent,
-  createLatestPublishRequest,
+  createPublishRequest,
+  formatVersionSummary,
   getBackgroundFinishNotice,
   getFailureBarLabel,
   getFailureViewCopy,
@@ -18,7 +20,9 @@ import {
   getPublicationTriggerLabel,
   getUnseenResultFingerprint,
   hasNewPublicationVersion,
+  pickDefaultProjectVersionId,
   resolvePublicationView,
+  resolveSelectedProjectVersionId,
   resolveTaskSettlement,
 } from './publication.ts';
 
@@ -74,17 +78,115 @@ const failure = (patch: Partial<PublicationFailure> = {}): PublicationFailure =>
   ...patch,
 });
 
-test('first publish sends only the trimmed application name', () => {
+test('first publish sends only the trimmed application name when versionId is omitted', () => {
   assert.deepEqual(
-    createLatestPublishRequest(state(), '  SparkDemo  '),
+    createPublishRequest(state(), { appName: '  SparkDemo  ' }),
     { app_name: 'SparkDemo' },
   );
 });
 
-test('an existing application or republished project ignores app_name and never sends version_id', () => {
-  const request = createLatestPublishRequest(state({ online: null, app_code: 'spark-demo' }), 'AnotherName');
+test('an existing application without versionId sends empty payload to publish latest', () => {
+  const request = createPublishRequest(
+    state({ online: null, app_code: 'spark-demo' }),
+    { appName: 'AnotherName' },
+  );
   assert.deepEqual(request, {});
   assert.equal('version_id' in request, false);
+});
+
+test('specifying a version passes version_id verbatim including legacy path tags', () => {
+  assert.deepEqual(
+    createPublishRequest(state(), {
+      appName: 'SparkDemo',
+      versionId: 'v20261125-123456-632',
+    }),
+    {
+      version_id: 'v20261125-123456-632',
+      app_name: 'SparkDemo',
+    },
+  );
+  assert.deepEqual(
+    createPublishRequest(state({ app_code: 'spark-demo' }), {
+      appName: 'Ignored',
+      versionId: 'app-spark/checkpoint/run-1',
+    }),
+    {
+      version_id: 'app-spark/checkpoint/run-1',
+    },
+  );
+});
+
+test('version selection helpers pick is_latest by default and preserve valid selection when requested', () => {
+  const v2: ProjectVersionResponse = {
+    version_id: 'v20261125-123456-632',
+    saved_at: '2026-11-25T12:34:56.632000+08:00',
+    conversation_number: 2,
+    summary: 'style(login): 仅加宽登录页按钮',
+    summary_status: 'ready',
+    is_latest: true,
+    is_online: true,
+  };
+  const v1: ProjectVersionResponse = {
+    version_id: 'app-spark/checkpoint/run-1',
+    saved_at: '2026-11-24T10:00:00.000000+08:00',
+    conversation_number: 1,
+    summary: '',
+    summary_status: 'generating',
+    is_latest: false,
+    is_online: false,
+  };
+
+  assert.equal(pickDefaultProjectVersionId([]), '');
+  assert.equal(pickDefaultProjectVersionId([v1, v2]), v2.version_id);
+  assert.equal(
+    resolveSelectedProjectVersionId([v2, v1], v1.version_id, { preserveSelection: true }),
+    v1.version_id,
+  );
+  assert.equal(
+    resolveSelectedProjectVersionId([v2, v1], v1.version_id, { preserveSelection: false }),
+    v2.version_id,
+  );
+  assert.equal(
+    resolveSelectedProjectVersionId([v2], v1.version_id, { preserveSelection: true }),
+    v2.version_id,
+  );
+});
+
+test('formatVersionSummary handles ready, generating, and unavailable summary states', () => {
+  assert.deepEqual(
+    formatVersionSummary({ summary: 'feat: 新增版本选择', summary_status: 'ready' }),
+    { text: 'feat: 新增版本选择', muted: false },
+  );
+  assert.deepEqual(
+    formatVersionSummary({ summary: '', summary_status: 'generating' }),
+    { text: '变更说明生成中…', muted: true },
+  );
+  assert.deepEqual(
+    formatVersionSummary({ summary: '', summary_status: 'unavailable' }),
+    { text: '暂无变更说明', muted: true },
+  );
+});
+
+test('resolvePublicationView supports update manualPage when project is online', () => {
+  assert.equal(
+    resolvePublicationView(state({ online: onlineV2 }), {
+      loading: false,
+      loadError: '',
+      manualPage: 'update',
+    }),
+    'update',
+  );
+  assert.equal(
+    resolvePublicationView(
+      state({
+        online: onlineV2,
+        last_failure: failure(),
+        unseen_result: { kind: 'publish', status: 'failed' },
+      }),
+      { loading: false, loadError: '', manualPage: 'update' },
+    ),
+    'update',
+  );
 });
 
 test('update is available only when workspace latest differs from online', () => {

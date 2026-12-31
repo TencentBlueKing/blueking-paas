@@ -113,7 +113,29 @@ export interface PublicationResponse {
   latest_version_id: string | null;
 }
 
+export type ProjectVersionSummaryStatus = 'generating' | 'ready' | 'unavailable';
+
+/** GET /projects/{id}/versions/ 项目最近可发布的检查点版本。 */
+export interface ProjectVersionResponse {
+  /** 原始 Git tag，发布时原样传回；旧版本可能带路径，版本号不按浏览器时区解析。 */
+  version_id: string;
+  /** 检查点登记时间（ISO 8601）。 */
+  saved_at: string;
+  /** 来源会话序号。 */
+  conversation_number: number;
+  /** 变更说明，未生成时为空字符串。 */
+  summary: string;
+  /** 摘要状态：generating / ready / unavailable，未就绪不影响选择与发布。 */
+  summary_status: ProjectVersionSummaryStatus;
+  /** 不指定版本时会发布的最新版本。 */
+  is_latest: boolean;
+  /** 当前正在提供线上服务的版本。 */
+  is_online: boolean;
+}
+
 export interface PublicationPublishRequest {
+  /** 可选，传了就发布该版本（原样传 Git tag）；不传仍发布最新版。 */
+  version_id?: string;
   app_name?: string;
 }
 

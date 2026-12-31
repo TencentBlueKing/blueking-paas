@@ -40,6 +40,10 @@ export const ApiErrorCode = {
   VALIDATION_ERROR: 'VALIDATION_ERROR',
   /** 当前项目还没有可发布的代码检查点。 */
   PUBLICATION_NO_VERSION: 'PUBLICATION_NO_VERSION',
+  /** 指定发布版本已不在当前可发布列表中，需刷新列表后重选，后端不会改发最新版。 */
+  PUBLICATION_VERSION_NOT_FOUND: 'PUBLICATION_VERSION_NOT_FOUND',
+  /** 选中的版本已经是当前线上版本，不会创建发布任务。 */
+  PUBLICATION_VERSION_ALREADY_ONLINE: 'PUBLICATION_VERSION_ALREADY_ONLINE',
   /** 首次发布时填写的应用名称过滤后为空。 */
   PUBLICATION_APP_NAME_INVALID: 'PUBLICATION_APP_NAME_INVALID',
   /** 首次发布时的应用名称已被开发者中心的其他应用使用，换一个名称再发布。 */

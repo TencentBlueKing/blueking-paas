@@ -72,17 +72,19 @@
     <details v-if="running && idleQueuedPrompts.length" class="prompt-queue" open>
       <summary aria-live="polite">队列 {{ idleQueuedPrompts.length }}</summary>
       <div class="prompt-list">
-        <div v-for="item in idleQueuedPrompts" :key="item.id" class="prompt-row">
+        <div v-for="(item, index) in idleQueuedPrompts" :key="item.id" class="prompt-row">
           <span class="prompt-text" :title="promptRowLabel(item)">{{ promptRowLabel(item) }}</span>
           <div class="prompt-actions">
             <button
-              v-if="item.priority === PromptPriority.WHEN_IDLE"
-              v-bk-tooltips="{ content: '引导会话，不中断当前任务', placement: 'top' }"
+              v-bk-tooltips="{
+                content: index === 0 ? `引导会话，不中断当前任务 (${promoteShortcut})` : '引导会话，不中断当前任务',
+                placement: 'top',
+              }"
               type="button"
               class="prompt-action"
               :disabled="queueDisabled"
               :aria-label="`引导：${promptRowLabel(item)}`"
-              @click="projectStore.changePrompt({ id: item.id, action: PromptEditAction.PROMOTE })"
+              @click="promotePrompt(item)"
             >
               <AppIcon name="navigation-up" />
             </button>
@@ -159,56 +161,17 @@
             disabled: !sendTooltip,
           }"
         >
-          <template v-if="running && (draft.trim() || attachments.length)">
-            <bk-popover
-              trigger="click"
-              placement="top-end"
-              theme="light"
-              :arrow="false"
-              :padding="4"
-              :disabled="promptSendDisabled"
-            >
-              <button
-                type="button"
-                class="prompt-action"
-                :disabled="promptSendDisabled"
-                aria-label="更多发送方式"
-                title="更多发送方式"
-              >
-                <AppIcon name="more" />
-              </button>
-              <template #content>
-                <div class="prompt-menu">
-                  <button
-                    type="button"
-                    class="prompt-action"
-                    :disabled="promptSendDisabled"
-                    @click="sendPrompt(PromptPriority.ASAP)"
-                  >
-                    引导
-                  </button>
-                  <button
-                    type="button"
-                    class="prompt-action prompt-remove"
-                    :disabled="promptSendDisabled"
-                    @click="sendPrompt(REPLACE_PROMPT)"
-                  >
-                    打断并发送
-                  </button>
-                </div>
-              </template>
-            </bk-popover>
-            <button
-              type="button"
-              class="prompt-action"
-              :disabled="promptSendDisabled"
-              title="加入队列 (Enter)"
-              aria-label="加入队列"
-              @click="handleSend"
-            >
-              <AppIcon name="arrow-up" />
-            </button>
-          </template>
+          <button
+            v-if="running && (draft.trim() || attachments.length)"
+            type="button"
+            class="prompt-action"
+            :disabled="promptSendDisabled"
+            title="加入队列 (Enter)"
+            aria-label="加入队列"
+            @click="handleSend"
+          >
+            <AppIcon name="arrow-up" />
+          </button>
           <button
             v-if="running"
             type="button"
@@ -249,9 +212,10 @@ import AppIcon from '@/components/AppIcon.vue';
 import ModelSelector from '@/components/model/ModelSelector.vue';
 import { PromptEditAction, PromptPriority, type QueuedPrompt } from '@/http/types';
 import { useModelCatalogStore } from '@/store/model-catalog';
-import { REPLACE_PROMPT, useProjectStore } from '@/store/project';
+import { useProjectStore } from '@/store/project';
 import {
   formatAttachmentSize,
+  isImageAttachmentMimeType,
   MAX_ATTACHMENT_COUNT,
   selectSendableAttachments,
 } from './attachment';
@@ -292,6 +256,7 @@ const {
   canPrompt,
 } = storeToRefs(projectStore);
 const queueDisabled = computed(() => props.disabled || !canPrompt.value);
+const promoteShortcut = /Mac/.test(navigator.platform) ? '⌘ Enter' : 'Ctrl + Enter';
 // 立即引导（asap）的消息直接展示在对话区末尾，这里只保留等待本轮结束的排队项。
 const idleQueuedPrompts = computed(() => (
   queuedPrompts.value.filter(item => item.priority === PromptPriority.WHEN_IDLE)
@@ -359,12 +324,12 @@ const canSend = computed(() => (
 ));
 const promptSendDisabled = computed(() => queueDisabled.value || !canSend.value);
 
-const promptRowLabel = (item: QueuedPrompt) => {
-  const count = item.attachments?.length ?? 0;
-  if (item.content && count) return `${item.content}（${count} 个附件）`;
-  if (item.content) return item.content;
-  if (count === 1) return `[附件] ${item.attachments![0].filename}`;
-  return `[${count} 个附件]`;
+const promptRowLabel = ({ content, attachments = [] }: QueuedPrompt) => {
+  if (!attachments.length) return content;
+  if (content) return `${content}（${attachments.length} 个附件）`;
+  if (attachments.length > 1) return `[${attachments.length} 个附件]`;
+  const [attachment] = attachments;
+  return isImageAttachmentMimeType(attachment.mime_type) ? '[图片]' : `[附件] ${attachment.filename}`;
 };
 const sendTooltip = computed(() => (
   hasBlockedImages.value && !draft.value.trim() && !sendableAttachments.value.length
@@ -413,6 +378,11 @@ const handleDrop = (event: DragEvent) => {
   addFiles(Array.from(event.dataTransfer?.files || []));
 };
 
+const promotePrompt = (item?: QueuedPrompt) => {
+  if (!item || queueDisabled.value) return;
+  void projectStore.changePrompt({ id: item.id, action: PromptEditAction.PROMOTE });
+};
+
 const editPrompt = async (item: QueuedPrompt) => {
   // 只取回撤回成功的消息，避免编辑时恰好投递导致重复发送。
   const removed = await projectStore.changePrompt({ id: item.id, action: PromptEditAction.REMOVE });
@@ -430,7 +400,7 @@ const editPrompt = async (item: QueuedPrompt) => {
   }
 };
 
-const sendPrompt = (priority: PromptPriority | typeof REPLACE_PROMPT) => {
+const sendPrompt = () => {
   if (promptSendDisabled.value) return;
   const submittedDraft = draft.value.trim();
   const submittedAttachments = [...sendableAttachments.value];
@@ -440,7 +410,7 @@ const sendPrompt = (priority: PromptPriority | typeof REPLACE_PROMPT) => {
   removeSubmittedAttachments(attachmentIds);
   void projectStore.changePrompt({
     content: submittedDraft,
-    priority,
+    priority: PromptPriority.WHEN_IDLE,
     attachments: submittedAttachments,
   });
   inputRef.value?.focus();
@@ -448,7 +418,7 @@ const sendPrompt = (priority: PromptPriority | typeof REPLACE_PROMPT) => {
 
 const handleSend = () => {
   if (props.running) {
-    sendPrompt(PromptPriority.WHEN_IDLE);
+    sendPrompt();
     return;
   }
   if (props.disabled || !canSend.value) return;
@@ -511,8 +481,14 @@ const handleStop = () => {
 };
 
 const handleKeydown = (event: KeyboardEvent) => {
-  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
   event.preventDefault();
+  // 快捷键只操作队首，队列为空也不要误发草稿；按住不放不能连续发送多条。
+  if (props.running && (event.metaKey || event.ctrlKey)) {
+    if (!event.repeat) promotePrompt(idleQueuedPrompts.value[0]);
+    return;
+  }
+
   handleSend();
 };
 </script>
@@ -844,10 +820,6 @@ const handleKeydown = (event: KeyboardEvent) => {
   align-items: center;
   justify-content: center;
   border: 0;
-}
-
-.prompt-menu {
-  display: grid;
 }
 
 .prompt-action {

@@ -35,7 +35,7 @@ from django.utils import timezone
 
 from app_spark_api.agent.conversations.attachments import (
     acheck_run_attachments,
-    ahas_sent_images,
+    ahas_uploaded_images,
     build_attachment_uri,
     is_image,
 )
@@ -288,7 +288,7 @@ async def start_run(
 
     # Runtime 会把最近几轮的历史图片也发给模型，所以本轮没带图（含回答提问恢复）也要看模型能不能读图：
     # 上一轮在多模态模型上发了图、这一轮换成纯文本模型时，图片不能跟着发过去。
-    may_send_images = sends_images or await ahas_sent_images(conversation)
+    may_send_images = sends_images or await ahas_uploaded_images(conversation)
 
     # 两项检查都要模型列表时只取一次，两项看的是同一份。会话里从没有图、又没选模型时不必查。
     catalog = await list_models(credential) if model_id is not None or may_send_images else None

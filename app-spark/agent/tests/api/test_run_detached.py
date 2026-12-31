@@ -306,11 +306,20 @@ async def test_when_idle_prompts_drain_one_by_one_and_keep_ids(tmp_path: Path) -
         assert [event["content"]["messages"][0]["content"] for event in receipts] == ["first idle", "second idle"]
 
 
+def assert_prompt_attachments_resolved(prompt: UserPromptPart, png_bytes: bytes) -> None:
+    """模型应收到图片字节和文件说明，不能收到工作区内部引用。"""
+
+    assert not isinstance(prompt.content, str)
+    assert any(isinstance(item, BinaryContent) and item.data == png_bytes for item in prompt.content)
+    assert any(isinstance(item, str) and "style.css" in item for item in prompt.content)
+
+
+@pytest.mark.parametrize("promote", [False, True], ids=["when_idle", "steer-before-next-model-call"])
 async def test_queued_prompt_with_attachments_materializes_and_streams_metadata(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, promote: bool
 ) -> None:
     started, proceed = (asyncio.Event() for _ in range(2))
-    seen: list[list[object]] = []
+    seen: list[list[UserPromptPart]] = []
     image_id = str(uuid4())
     file_id = str(uuid4())
     png_bytes = b"\x89PNG\r\n\x1a\n"
@@ -338,15 +347,23 @@ async def test_queued_prompt_with_attachments_materializes_and_streams_metadata(
             txt_bytes,
         )
 
+    async def probe() -> str:
+        return "done"
+
     async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-        seen.append([part.content for msg in messages for part in msg.parts if isinstance(part, UserPromptPart)])
+        seen.append([part for msg in messages for part in msg.parts if isinstance(part, UserPromptPart)])
         if len(seen) == 1:
             started.set()
             await proceed.wait()
 
+            # 引导发生在当前任务还没完成时，必须走工具返回后的模型请求，不能等空闲出队。
+            if promote:
+                yield {0: DeltaToolCall(name="probe", json_args="{}", tool_call_id="probe-1")}
+                return
+
         yield f"reply-{len(seen)}"
 
-    test_client = build_test_client(tmp_path, model=FunctionModel(stream_function=stream))
+    test_client = build_test_client(tmp_path, model=FunctionModel(stream_function=stream), tools=[probe])
     app = cast(FastAPI, test_client.app)
     runtime: ConversationRuntime = app.state.conversation_runtime
     monkeypatch.setattr(runtime.attachments, "_fetch", fetch_attachment)
@@ -410,15 +427,20 @@ async def test_queued_prompt_with_attachments_materializes_and_streams_metadata(
         assert runtime.attachments.find(image_id) is not None
         assert runtime.attachments.find(file_id) is not None
 
+        if promote:
+            promoted = await client.post(url, json={"id": prompt_entry["id"], "action": "promote"})
+            assert promoted.json() == [{**prompt_entry, "priority": "asap"}]
+
         proceed.set()
         events = sse_events((await streaming).text)
         assert events[-1]["type"] == "RUN_FINISHED"
 
-        # 第二次模型请求收到了解析后的图片字节与附件路径说明。
-        second_prompt = seen[1][-1]
-        assert isinstance(second_prompt, list)
-        assert any(isinstance(item, BinaryContent) and item.data == png_bytes for item in second_prompt)
-        assert any(isinstance(item, str) and "style.css" in item for item in second_prompt)
+        assert_prompt_attachments_resolved(seen[1][-1], png_bytes)
+
+        # 模型拿到字节，但下一轮仍需按原引用和模型能力重新解析。
+        context = (await client.get("/context")).text
+        assert f"app-spark-attachment://{image_id}" in context
+        assert "binary-content" not in context
 
         # 实时 SSE 和落库回放的 ACTIVITY_SNAPSHOT 都带有附件元信息。
         receipts = [event for event in events if event["type"] == "ACTIVITY_SNAPSHOT"]

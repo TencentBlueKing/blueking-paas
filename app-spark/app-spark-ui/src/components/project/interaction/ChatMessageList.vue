@@ -60,7 +60,6 @@
           >
             图片已不可用
           </div>
-          <figcaption v-if="block.filename">{{ block.filename }}</figcaption>
         </figure>
         <a
           v-else-if="block.type === 'file' && block.href"
@@ -153,7 +152,6 @@
           >
             图片已不可用
           </div>
-          <figcaption v-if="block.filename">{{ block.filename }}</figcaption>
         </figure>
         <a
           v-else-if="block.type === 'file' && block.href"
@@ -571,17 +569,6 @@ const isPending = (message: ChatMessage) => (
   background: #f5f7fa;
   border: 1px dashed #c9ced8;
   border-radius: 8px;
-}
-
-.chat-message__image figcaption {
-  max-width: 240px;
-  margin-top: 4px;
-  overflow: hidden;
-  color: #7a8494;
-  font-size: 11px;
-  line-height: 16px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .chat-message__file {

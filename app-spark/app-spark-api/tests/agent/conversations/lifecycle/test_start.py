@@ -248,6 +248,17 @@ async def test_a_text_turn_tells_the_runtime_whether_its_model_reads_earlier_ima
 
 
 @pytest.mark.usefixtures("provider", "one_vision_model")
+async def test_text_model_skips_images_from_queued_prompts(conversation, started):
+    # 运行中追加的图片即使已经进入模型历史，也没有绑定到轮首消息。
+    await create_attachment(conversation, "image/png", sent=False)
+    await start.start_run(conversation, content="继续", model_id="hy3")
+
+    [turn] = started
+    assert turn["image_input"] is False
+    assert turn["attachments"] == []
+
+
+@pytest.mark.usefixtures("provider", "one_vision_model")
 async def test_a_document_turn_runs_on_a_model_that_cannot_read_images(conversation, started):
     """模型总能收附件：只有附件里有图片时，才轮到看模型能不能读图。"""
     document = await create_attachment(conversation, "text/csv", filename="data.csv")

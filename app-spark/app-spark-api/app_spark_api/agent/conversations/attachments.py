@@ -236,8 +236,11 @@ async def acheck_run_attachments(
     return await sync_to_async(ConversationAttachment.objects.select_unsent)(conversation, attachment_ids)
 
 
-async def ahas_sent_images(conversation: Conversation) -> bool:
-    """Return whether any earlier turn of the conversation was sent with an image attachment."""
+async def ahas_uploaded_images(conversation: Conversation) -> bool:
+    """Return whether the Runtime may have image references in this conversation."""
+
+    # 追加的图片只在投递事件里出现，不关联轮首的 user_message。查到未发送的图也只会
+    # 多检查一次模型能力，实际发送哪些图片仍由 Runtime 上下文决定。
     return await ConversationAttachment.objects.filter(
-        conversation=conversation, user_message__isnull=False, mime_type__in=IMAGE_MIME_TYPES
+        conversation=conversation, mime_type__in=IMAGE_MIME_TYPES
     ).aexists()

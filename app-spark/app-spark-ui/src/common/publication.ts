@@ -230,7 +230,6 @@ export const resolvePublicationView = (
     return publication.task.kind === 'unpublish' ? 'unpublishing' : 'publishing';
   }
   if (options.manualPage === 'form' && !publication.online) return 'form';
-  if (options.manualPage === 'update' && publication.online) return 'update';
   if (publication.unseen_result) {
     if (
       publication.unseen_result.kind === 'unpublish'
@@ -255,6 +254,11 @@ export const resolvePublicationView = (
   }
   return 'form';
 };
+
+/** 当前视图是否实际展示了未读任务结果页，仅此时才应在关闭浮层后确认已读。 */
+export const isPublicationResultView = (view: PublicationView): boolean => (
+  view === 'success' || view === 'failed' || view === 'unpublished'
+);
 
 /** 失败提示条前缀：先看 kind，不能用 is_update 把下架失败误判为更新版本失败。 */
 export const getFailureBarLabel = (failure: PublicationFailure): string => {

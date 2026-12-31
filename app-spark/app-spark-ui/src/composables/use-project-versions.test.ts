@@ -149,3 +149,40 @@ test('surfaces fetch error and recovers on retry', async () => {
   assert.equal(api.error.value, '');
   assert.equal(api.selectedVersionId.value, 'v1');
 });
+
+test('user selection made while fetchVersions(preserveSelection: false) is in flight is not overwritten when response lands', async () => {
+  const v3 = version({ version_id: 'v3', is_latest: true });
+  const v2 = version({ version_id: 'v2', is_latest: true });
+  const v1 = version({ version_id: 'v1', is_latest: false });
+
+  let resolveRefresh!: (data: ProjectVersionResponse[]) => void;
+  let callCount = 0;
+  handlers.listProjectVersions = () => {
+    callCount += 1;
+    if (callCount === 1) return Promise.resolve([v2, v1]);
+    return new Promise((resolve) => {
+      resolveRefresh = resolve;
+    });
+  };
+
+  const { api } = mountVersions('p1');
+  await api.fetchVersions({ preserveSelection: false });
+  assert.equal(api.selectedVersionId.value, 'v2');
+
+  // 模拟再次打开浮层或进入更新页时触发强制刷新，请求在途期间用户主动选中历史版本 v1。
+  const pendingRefresh = api.fetchVersions({ preserveSelection: false });
+  api.selectVersion('v1');
+  assert.equal(api.selectedVersionId.value, 'v1');
+
+  // 响应落地后仍包含 v1：保留用户刚刚显式选择的 v1，不被重置回新最新 v3。
+  resolveRefresh([v3, version({ version_id: 'v2', is_latest: false }), v1]);
+  await pendingRefresh;
+  assert.equal(api.selectedVersionId.value, 'v1');
+
+  // 若用户在刷新期间选的版本已从新列表中消失，则正常回退到新列表的 is_latest。
+  const pendingSecondRefresh = api.fetchVersions({ preserveSelection: false });
+  api.selectVersion('v1');
+  resolveRefresh([v3, version({ version_id: 'v2', is_latest: false })]);
+  await pendingSecondRefresh;
+  assert.equal(api.selectedVersionId.value, 'v3');
+});

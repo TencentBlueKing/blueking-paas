@@ -36,6 +36,8 @@ export const useProjectVersions = (projectId: Ref<string>) => {
 
   let generation = 0;
   let latestFetchId = 0;
+  // 区分「请求发起前的旧选择」与「请求在途期间的用户新选择」，避免刷新落地时静默覆盖用户刚点的版本。
+  let selectionRevision = 0;
 
   const selectedVersion = computed(
     () => versions.value.find(item => item.version_id === selectedVersionId.value) ?? null,
@@ -55,6 +57,7 @@ export const useProjectVersions = (projectId: Ref<string>) => {
 
     const requestGeneration = generation;
     const fetchId = ++latestFetchId;
+    const startSelectionRevision = selectionRevision;
     const preserveSelection = options.preserveSelection ?? true;
     loading.value = true;
     error.value = '';
@@ -65,8 +68,9 @@ export const useProjectVersions = (projectId: Ref<string>) => {
       versions.value = list;
       loaded.value = true;
       error.value = '';
+      const userSelectedDuringFetch = selectionRevision !== startSelectionRevision;
       selectedVersionId.value = resolveSelectedProjectVersionId(list, selectedVersionId.value, {
-        preserveSelection,
+        preserveSelection: preserveSelection || userSelectedDuringFetch,
       });
       return list;
     } catch (err) {
@@ -81,6 +85,7 @@ export const useProjectVersions = (projectId: Ref<string>) => {
   };
 
   const selectVersion = (versionId: string) => {
+    selectionRevision += 1;
     selectedVersionId.value = versionId;
   };
 
@@ -91,6 +96,7 @@ export const useProjectVersions = (projectId: Ref<string>) => {
   watch(projectId, () => {
     generation += 1;
     latestFetchId = 0;
+    selectionRevision = 0;
     versions.value = [];
     selectedVersionId.value = '';
     loading.value = false;

@@ -325,6 +325,7 @@ import {
   getInterruptConfirmText,
   getPublicationLinks,
   getPublicationTriggerLabel,
+  isPublicationResultView,
   resolvePublicationView,
 } from '@/common/publication';
 import type {
@@ -522,7 +523,11 @@ const submitDeployment = async (versionId?: string) => {
   }
   if (result.errorCode === ApiErrorCode.PUBLICATION_VERSION_NOT_FOUND) {
     void fetchVersions({ preserveSelection: false });
-    if (view.value === 'failed' || view.value === 'failure-detail') {
+    if (view.value === 'failed') {
+      resultWasDisplayed = false;
+      await acknowledgeResult();
+      manualPage.value = publication.value?.online ? 'update' : 'form';
+    } else if (view.value === 'failure-detail') {
       manualPage.value = publication.value?.online ? 'update' : 'form';
     }
     return;
@@ -614,7 +619,7 @@ const handlePopoverShow = () => {
   manualPage.value = null;
   inlineConfirm.value = null;
   clearActionError();
-  resultWasDisplayed = Boolean(publication.value?.unseen_result);
+  resultWasDisplayed = isPublicationResultView(view.value);
   onAfterShow();
   void pull(true, { force: true });
   void fetchVersions({ preserveSelection: false });
@@ -643,7 +648,10 @@ watch(view, () => {
 });
 
 watch(() => publication.value?.task, (task) => {
-  if (task) lastNotifiedFingerprint = '';
+  if (task) {
+    manualPage.value = null;
+    lastNotifiedFingerprint = '';
+  }
 });
 
 // 每轮对话结束或异步回写完成后可能产生新的代码检查点，强制刷新发布状态与版本列表。
@@ -683,9 +691,11 @@ watch(conflictedAppName, (name) => {
 });
 
 watch(
-  [visible, () => publication.value?.unseen_result],
-  ([isVisible, unseen]) => {
-    if (isVisible && unseen) resultWasDisplayed = true;
+  [visible, view],
+  ([isVisible, currentView]) => {
+    if (isVisible && isPublicationResultView(currentView)) {
+      resultWasDisplayed = true;
+    }
   },
 );
 

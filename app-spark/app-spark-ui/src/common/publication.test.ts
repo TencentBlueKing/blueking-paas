@@ -20,6 +20,7 @@ import {
   getPublicationTriggerLabel,
   getUnseenResultFingerprint,
   hasNewPublicationVersion,
+  isPublicationResultView,
   pickDefaultProjectVersionId,
   resolvePublicationView,
   resolveSelectedProjectVersionId,
@@ -167,7 +168,8 @@ test('formatVersionSummary handles ready, generating, and unavailable summary st
   );
 });
 
-test('resolvePublicationView supports update manualPage when project is online', () => {
+test('resolvePublicationView supports update manualPage and prioritizes task and unseen_result over update', () => {
+  // 停留在更新页：无任务、无未读结果时展示 update 表单。
   assert.equal(
     resolvePublicationView(state({ online: onlineV2 }), {
       loading: false,
@@ -175,6 +177,26 @@ test('resolvePublicationView supports update manualPage when project is online',
       manualPage: 'update',
     }),
     'update',
+  );
+  // 更新页 → 任务进行中 → 展示 publishing。
+  assert.equal(
+    resolvePublicationView(state({ online: onlineV2, task: publishTask() }), {
+      loading: false,
+      loadError: '',
+      manualPage: 'update',
+    }),
+    'publishing',
+  );
+  // 更新页期间新到达的未读成功/失败结果绝不能被 update 表单遮蔽。
+  assert.equal(
+    resolvePublicationView(
+      state({
+        online: onlineV2,
+        unseen_result: { kind: 'publish', status: 'successful' },
+      }),
+      { loading: false, loadError: '', manualPage: 'update' },
+    ),
+    'success',
   );
   assert.equal(
     resolvePublicationView(
@@ -185,8 +207,14 @@ test('resolvePublicationView supports update manualPage when project is online',
       }),
       { loading: false, loadError: '', manualPage: 'update' },
     ),
-    'update',
+    'failed',
   );
+  assert.equal(isPublicationResultView('success'), true);
+  assert.equal(isPublicationResultView('failed'), true);
+  assert.equal(isPublicationResultView('unpublished'), true);
+  assert.equal(isPublicationResultView('update'), false);
+  assert.equal(isPublicationResultView('online'), false);
+  assert.equal(isPublicationResultView('form'), false);
 });
 
 test('update is available only when workspace latest differs from online', () => {

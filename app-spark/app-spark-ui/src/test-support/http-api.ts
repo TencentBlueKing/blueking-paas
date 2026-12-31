@@ -34,6 +34,7 @@ export const interruptPublication = route('interruptPublication');
 export const listConversations = route('listConversations');
 export const listHistory = route('listHistory');
 export const listModels = route('listModels');
+export const listProjectVersions = route('listProjectVersions');
 export const listUiEvents = route('listUiEvents');
 export const publishProject = route('publishProject');
 export const startConversationPreview = route('startConversationPreview');

@@ -37,9 +37,8 @@
       </button>
     </div>
 
-    <p v-if="pending" class="publication-app-name__hint">正在检查名称是否可用…</p>
-    <p v-else-if="problemText" class="publication-app-name__hint is-error" role="alert">{{ problemText }}</p>
-    <p v-else-if="normalizedHint" class="publication-app-name__hint">{{ normalizedHint }}</p>
+    <p v-if="!pending && problemText" class="publication-app-name__hint is-error" role="alert">{{ problemText }}</p>
+    <p v-else-if="!pending && normalizedHint" class="publication-app-name__hint">{{ normalizedHint }}</p>
     <button
       v-if="suggestion && !pending"
       type="button"

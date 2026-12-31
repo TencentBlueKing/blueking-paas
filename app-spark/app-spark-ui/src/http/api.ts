@@ -25,6 +25,7 @@ import type {
   ProjectIntRenamingResponse,
   ProjectRenameRequest,
   ProjectResponse,
+  ProjectVersionResponse,
   RunStopResponse,
   RuntimeStateResponse,
   StartRunRequest,
@@ -81,6 +82,8 @@ export type {
   ProjectIntRenamingResponse,
   ProjectRenameRequest,
   ProjectResponse,
+  ProjectVersionResponse,
+  ProjectVersionSummaryStatus,
   RunStopResponse,
   RuntimeStateResponse,
   StartRunRequest,
@@ -153,7 +156,12 @@ export const getPublication = (projectId: string): Promise<PublicationResponse> 
   http.get(`${apiPrefix}/projects/${projectId}/publication/`, {}, { globalError: false })
 );
 
-/** 发布当前工作区最新版本。已发布项目调用同一接口即为更新版本。 */
+/** 项目最近可发布的版本列表（跨会话按登记时间倒序，不含中断项）。 */
+export const listProjectVersions = (projectId: string): Promise<ProjectVersionResponse[]> => (
+  http.get(`${apiPrefix}/projects/${projectId}/versions/`, {}, { globalError: false })
+);
+
+/** 发布指定版本或最新可用版本。已发布项目调用同一接口即为更新版本。 */
 export const publishProject = (
   projectId: string,
   payload: PublicationPublishRequest = {},

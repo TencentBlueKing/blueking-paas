@@ -12,7 +12,7 @@ import { ApiErrorCode, isApiError } from '@/http/error-codes';
 import RequestError from '@/http/fetch/request-error';
 import {
   createInterruptIntent,
-  createLatestPublishRequest,
+  createPublishRequest,
   getPublicationTaskKey,
   getUnseenResultFingerprint,
   hasNewPublicationVersion,
@@ -41,6 +41,14 @@ export interface PublicationActionResult {
   ok: boolean;
   /** 面板因状态刷新已切换页面时，用一次性轻提示向用户解释被拒绝原因。 */
   transientMessage?: string;
+  /** 触发拒绝的特定业务错误码，供面板执行联动（如刷新版本列表）。 */
+  errorCode?: string;
+}
+
+export interface DeployPublicationOptions {
+  appName?: string;
+  /** 可选，传了则原样透传给后端发布该版本；不传则由后端发布最新版。 */
+  versionId?: string;
 }
 
 export interface UsePublicationOptions {
@@ -259,7 +267,7 @@ export const usePublication = (
         responseSequence: number,
         id: string,
       ) => Promise<boolean> | boolean;
-      onError?: (error: unknown, detail: string) => boolean;
+      onError?: (error: unknown, detail: string) => boolean | string;
       beforeSubmit?: () => void;
       onErrorCleanup?: () => void;
     },
@@ -295,12 +303,16 @@ export const usePublication = (
         actionError.value = detail;
         return { ok: false };
       }
-      if (!config.onError?.(error, detail)) {
+      const handled = config.onError?.(error, detail);
+      if (!handled) {
         actionError.value = detail;
         void refreshAfterActionError(requestGeneration, id, true);
       }
       schedulePolling();
-      return { ok: false };
+      return {
+        ok: false,
+        errorCode: typeof handled === 'string' ? handled : undefined,
+      };
     } finally {
       if (requestGeneration === generation && submittingAction.value === action) {
         submittingAction.value = null;
@@ -308,29 +320,39 @@ export const usePublication = (
     }
   };
 
-  const deployLatest = async (appName?: string): Promise<PublicationActionResult> => {
+  const deploy = async (
+    deployOptions: DeployPublicationOptions = {},
+  ): Promise<PublicationActionResult> => {
     const id = projectId.value;
     const current = publication.value;
-    if (!id || !current?.latest_version_id || current.task || submitting.value) {
+    const versionId = deployOptions.versionId;
+    if (!id || !current || current.task || submitting.value) {
+      return { ok: false };
+    }
+    if (!versionId && !current.latest_version_id) {
       return { ok: false };
     }
 
-    const name = appName?.trim();
+    const name = deployOptions.appName?.trim();
+    const requestGeneration = generation;
     return runPublicationAction('publish', {
       fallbackError: '发布失败，请稍后重试',
       syncErrorCodes: [ApiErrorCode.PUBLICATION_TASK_IN_PROGRESS],
       beforeSubmit: () => {
         conflictedAppName.value = null;
       },
-      run: () => publishProject(id, createLatestPublishRequest(current, name)),
-      onSuccess: async (data, requestGeneration, responseSequence, targetId) => {
-        if (!applyResponse(data, requestGeneration, responseSequence)) return false;
+      run: () => publishProject(id, createPublishRequest(current, {
+        appName: name,
+        versionId,
+      })),
+      onSuccess: async (data, reqGeneration, responseSequence, targetId) => {
+        if (!applyResponse(data, reqGeneration, responseSequence)) return false;
 
         // 等掉 POST 之前已经在路上的 GET，再主动取一次完整快照。这样即使发布响应与「确认已读」
         // 同时发生，任务状态和后续轮询也会按服务端最新结果恢复。
         if (pullPromise) await pullPromise;
         if (
-          requestGeneration === generation
+          reqGeneration === generation
           && projectId.value === targetId
           && pageVisible.value
         ) {
@@ -338,15 +360,30 @@ export const usePublication = (
         }
         return true;
       },
-      onError: (error) => {
-        if (isApiError(error, ApiErrorCode.PUBLICATION_NO_VERSION) && publication.value) {
-          publication.value = { ...publication.value, latest_version_id: null };
-          return true;
+      onError: (error, detail) => {
+        if (isApiError(error, ApiErrorCode.PUBLICATION_VERSION_NOT_FOUND)) {
+          // 指定版本已不在当前列表中：展示错误，绝不改发最新版，交由上层刷新版本列表重选。
+          actionError.value = detail;
+          void refreshAfterActionError(requestGeneration, id, true);
+          return ApiErrorCode.PUBLICATION_VERSION_NOT_FOUND;
+        }
+        if (isApiError(error, ApiErrorCode.PUBLICATION_VERSION_ALREADY_ONLINE)) {
+          // 选中的已是线上版本：不建任务，展示提示并同步最新状态。
+          actionError.value = detail;
+          void refreshAfterActionError(requestGeneration, id, true);
+          return ApiErrorCode.PUBLICATION_VERSION_ALREADY_ONLINE;
+        }
+        if (isApiError(error, ApiErrorCode.PUBLICATION_NO_VERSION)) {
+          if (publication.value) {
+            publication.value = { ...publication.value, latest_version_id: null };
+          }
+          actionError.value = detail;
+          return ApiErrorCode.PUBLICATION_NO_VERSION;
         }
         if (isApiError(error, ApiErrorCode.PUBLICATION_APP_NAME_CONFLICT) && name) {
           // 重名时后端没有建任务，用户改个名字再发即可，提示交给名称输入框。
           conflictedAppName.value = name;
-          return true;
+          return ApiErrorCode.PUBLICATION_APP_NAME_CONFLICT;
         }
         return false;
       },
@@ -490,7 +527,7 @@ export const usePublication = (
     isFirstPublication,
     hasNewVersion,
     pull,
-    deployLatest,
+    deploy,
     interruptPublish,
     unpublish,
     acknowledgeResult,

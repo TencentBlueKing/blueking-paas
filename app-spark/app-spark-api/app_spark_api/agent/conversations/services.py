@@ -42,6 +42,7 @@ from django.db.models import F
 from django.utils import timezone
 
 from app_spark_api.agent.conversations import state
+from app_spark_api.agent.conversations.attachments import acheck_run_attachments, build_attachment_uri, is_image
 from app_spark_api.agent.conversations.delivery.hint import resolve_delivery_hint
 from app_spark_api.agent.conversations.exceptions import (
     ConversationClosedError,
@@ -509,14 +510,44 @@ async def read_ui_events(
     return EventPage(since=since, last_seq=last_seq, records=records)
 
 
-async def change_prompt(conversation: Conversation, run_id: str, command: dict[str, str]) -> tuple[QueuedPrompt, ...]:
+async def change_prompt(
+    conversation: Conversation,
+    run_id: str,
+    command: dict[str, Any],
+    *,
+    credential: UserCredential | None = None,
+) -> tuple[QueuedPrompt, ...]:
     """只向原轮次转发队列操作，不拉起新沙箱，也不在新一轮重试。"""
 
     if not conversation.is_live:
         raise error_codes.CONVERSATION_CLOSED
 
     client = await _require_live_run_client(conversation, run_id)
-    result = await client.change_prompt(run_id, command)
+    runtime_command = dict(command)
+    raw_attachment_ids = runtime_command.pop("attachment_ids", None)
+    if raw_attachment_ids:
+        from uuid import UUID as _UUID
+
+        from app_spark_api.agent.conversations.lifecycle.start import acheck_image_input_for_model
+
+        parsed_ids = [item if isinstance(item, _UUID) else _UUID(str(item)) for item in raw_attachment_ids]
+        run_attachments = await acheck_run_attachments(conversation, parsed_ids)
+        if any(is_image(attachment.mime_type) for attachment in run_attachments):
+            health = await client.health()
+            await acheck_image_input_for_model(health.run_model, credential=credential)
+
+        runtime_command["attachments"] = [
+            {
+                "id": str(attachment.id),
+                "url": build_attachment_uri(attachment.id),
+                "filename": attachment.filename,
+                "mime_type": attachment.mime_type,
+                "size": attachment.size,
+            }
+            for attachment in run_attachments
+        ]
+
+    result = await client.change_prompt(run_id, runtime_command)
 
     if result is PromptChangeFailure.RUN_ENDED:
         raise error_codes.RUN_NOT_RUNNING

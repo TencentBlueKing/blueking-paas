@@ -243,12 +243,23 @@ class AskUserQuestion:
 
 
 @attrs.frozen
+class QueuedPromptAttachment:
+    """队列中一条用户输入携带的附件展示元信息。"""
+
+    id: str
+    filename: str
+    mime_type: str
+    size: int
+
+
+@attrs.frozen
 class QueuedPrompt:
     """当前轮次中尚未投递的用户输入。"""
 
     id: str
     content: str
     priority: PromptPriority
+    attachments: tuple[QueuedPromptAttachment, ...] = ()
 
 
 def parse_queued_prompts(raw: object) -> tuple[QueuedPrompt, ...]:
@@ -508,6 +519,7 @@ class RuntimeHealth:
     run_id: str | None = None
     model_ready: bool = True
     pending_questions: tuple[PendingQuestion, ...] = ()
+    run_model: str | None = None
     queued_prompts: tuple[QueuedPrompt, ...] = ()
 
     @classmethod
@@ -536,6 +548,7 @@ class RuntimeHealth:
                 run_id=None if payload["run_id"] is None else str(payload["run_id"]),
                 model_ready=bool(payload["model_ready"]),
                 pending_questions=_parse_pending_questions(payload.get("pending_questions")),
+                run_model=payload.get("run_model") or None,
                 queued_prompts=parse_queued_prompts(payload.get("queued_prompts", [])),
             )
         except (KeyError, TypeError, ValueError) as exc:

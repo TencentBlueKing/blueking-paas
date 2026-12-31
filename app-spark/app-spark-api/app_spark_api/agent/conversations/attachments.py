@@ -119,14 +119,19 @@ def build_attachment_uri(attachment_id: uuid.UUID) -> str:
     return f"{ATTACHMENT_URI_SCHEME}://{attachment_id}"
 
 
+def build_attachment_content_url(*, project_id: str, number: int, attachment_id: uuid.UUID | str) -> str:
+    """Return the public path a browser reads an attachment's bytes from."""
+    return reverse_public(
+        f"api:{ATTACHMENT_CONTENT_URL_NAME}",
+        kwargs={"project_id": project_id, "number": number, "attachment_id": attachment_id},
+    )
+
+
 def build_attachment_response(
     attachment: ConversationAttachment, *, project_id: str, number: int
 ) -> AttachmentResponse:
     """Present an attachment with the path its content is read from."""
-    url = reverse_public(
-        f"api:{ATTACHMENT_CONTENT_URL_NAME}",
-        kwargs={"project_id": project_id, "number": number, "attachment_id": attachment.id},
-    )
+    url = build_attachment_content_url(project_id=project_id, number=number, attachment_id=attachment.id)
     return AttachmentResponse(
         id=attachment.id,
         filename=attachment.filename,

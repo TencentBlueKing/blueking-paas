@@ -373,6 +373,12 @@ async def start_preview(
     return outcome
 
 
+async def acheck_image_input_for_model(model_id: str | None, *, credential: UserCredential | None) -> None:
+    """校验指定模型是否允许接收图片附件；不支持时抛出 ModelImageInputUnsupportedError。"""
+    catalog = await list_models(credential)
+    _check_image_input(catalog, model_id, sends_images=True, may_send_images=True)
+
+
 def _check_image_input(
     catalog: ModelCatalog | None, model_id: str | None, *, sends_images: bool, may_send_images: bool
 ) -> bool:

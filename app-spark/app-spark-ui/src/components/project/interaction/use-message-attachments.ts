@@ -4,6 +4,7 @@ import Message from '@/common/message';
 import { uploadConversationAttachment } from '@/http/api';
 import { ApiErrorCode, isApiError } from '@/http/error-codes';
 import { resolveApiUrl } from '@/http/resolve-api-url';
+import type { QueuedPromptAttachment } from '@/http/types';
 import type { ChatAttachment } from './types';
 import {
   ATTACHMENT_SIZE_ERROR,
@@ -246,6 +247,34 @@ export const useMessageAttachments = ({
     attachments.value = restored;
   };
 
+  /** 把从队列取回或因停轮退回的已上传附件重新放回草稿预览区，按 ID 去重并遵守数量上限。 */
+  const adoptRestoredAttachments = (items: QueuedPromptAttachment[]) => {
+    if (!items.length) return;
+    const existingIds = new Set(
+      attachments.value
+        .map(item => item.attachmentId)
+        .filter((id): id is string => Boolean(id)),
+    );
+    for (const item of items) {
+      if (existingIds.has(item.id) || attachments.value.length >= MAX_ATTACHMENT_COUNT) continue;
+      existingIds.add(item.id);
+      const isImage = isImageAttachmentMimeType(item.mime_type);
+      const resolvedUrl = item.url ? resolveApiUrl(item.url) : '';
+      attachments.value.push({
+        localId: createLocalId(),
+        file: null,
+        attachmentId: item.id,
+        mimeType: item.mime_type,
+        kind: isImage ? 'image' : 'file',
+        preview: isImage ? resolvedUrl : '',
+        url: item.url,
+        name: item.filename,
+        size: item.size,
+        status: 'ready',
+      });
+    }
+  };
+
   const clearAttachments = () => {
     uploadControllers.forEach(controller => controller.abort());
     uploadControllers.clear();
@@ -280,6 +309,7 @@ export const useMessageAttachments = ({
     removeAttachment,
     removeSubmittedAttachments,
     restoreSubmittedAttachments,
+    adoptRestoredAttachments,
     clearAttachments,
   };
 };

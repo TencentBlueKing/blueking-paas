@@ -21,20 +21,23 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from pydantic_ai import DeferredToolRequests
 from pydantic_ai.capabilities import AbstractCapability, AgentNode, NodeResult, WrapRunHandler
 from pydantic_ai.exceptions import UserError
-from pydantic_ai.messages import ModelRequest, UserPromptPart
+from pydantic_ai.messages import DocumentUrl, ImageUrl, ModelRequest, UserContent, UserPromptPart
 from pydantic_ai.run import AgentRunResult
 from pydantic_ai.tools import RunContext
 from pydantic_graph import End
+
+from app_spark_agent.attachments import IMAGE_MEDIA_TYPES, parse_attachment_id
 
 # Imported under a different name, as in routes: these lines carry run ids and error messages, and
 # only this logger masks credentials and labels them with the session.
 from app_spark_agent.observability import log as logger
 
 MAX_QUEUED_PROMPTS = 10
+MAX_PROMPT_ATTACHMENTS = 10
 
 
 class PromptPriority(StrEnum):
@@ -55,14 +58,72 @@ class PromptEditAction(StrEnum):
     REMOVE = "remove"
 
 
+class PromptAttachment(BaseModel, extra="forbid"):
+    """追加输入携带的单个附件引用及展示元信息。"""
+
+    id: str = Field(min_length=1, max_length=64)
+    url: str = Field(min_length=1, max_length=256)
+    filename: str = Field(min_length=1, max_length=255)
+    mime_type: str = Field(min_length=1, max_length=128)
+    size: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _validate_url(self) -> PromptAttachment:
+        # 队列追加只接受控制面签发的附件引用，避免绕过 run_input 的 URL 校验。
+        if parse_attachment_id(self.url) is None:
+            raise ValueError("attachment url must use app-spark-attachment://<uuid>")
+
+        return self
+
+
 class AddPrompt(BaseModel, extra="forbid"):
-    content: str = Field(min_length=1, max_length=32768)
+    content: str = Field(default="", max_length=32768)
     priority: PromptPriority
+    attachments: list[PromptAttachment] = Field(
+        default_factory=list[PromptAttachment],
+        max_length=MAX_PROMPT_ATTACHMENTS,
+    )
+
+    @model_validator(mode="after")
+    def _validate_non_empty(self) -> AddPrompt:
+        if not self.content.strip() and not self.attachments:
+            raise ValueError("content and attachments cannot both be empty")
+
+        return self
 
 
 class EditPrompt(BaseModel, extra="forbid"):
     id: str
     action: PromptEditAction
+
+
+def build_prompt_message(command: AddPrompt) -> ModelRequest:
+    """把追加指令组装成可入队的 ModelRequest，纯文本保持 str，带附件时拼为多模态列表。"""
+
+    if not command.attachments:
+        # 记录器会跳过已记录的轮首输入，给追加消息打标记，避免漏记首次请求前投递的消息。
+        return ModelRequest(parts=[UserPromptPart(content=command.content)], metadata={"queued_prompt": True})
+
+    parts: list[UserContent] = []
+    if command.content:
+        parts.append(command.content)
+
+    for attachment in command.attachments:
+        if attachment.mime_type in IMAGE_MEDIA_TYPES:
+            parts.append(ImageUrl(url=attachment.url, media_type=attachment.mime_type))
+        else:
+            parts.append(DocumentUrl(url=attachment.url, media_type=attachment.mime_type))
+
+    return ModelRequest(parts=[UserPromptPart(content=parts)], metadata={"queued_prompt": True})
+
+
+def _extract_prompt_text(part: UserPromptPart) -> str:
+    """从排队消息的 UserPromptPart 中提取纯文本正文，纯附件消息返回空串。"""
+
+    if isinstance(part.content, str):
+        return part.content
+
+    return "\n".join(item for item in part.content if isinstance(item, str))
 
 
 class RuntimeClosingError(RuntimeError):
@@ -72,12 +133,15 @@ class RuntimeClosingError(RuntimeError):
 class RunControl(AbstractCapability[Any]):
     """通过当前轮次的运行上下文处理队列操作和停止请求。"""
 
-    def __init__(self) -> None:
+    def __init__(self, *, model_id: str | None = None) -> None:
         self._ctx: RunContext[Any] | None = None
         self._ready = asyncio.Event()
+        self.model_id = model_id
         self.stop_requested = False
         # 工具也能把内部消息放进队列，只允许用户操作自己提交的消息。
         self.user_prompt_ids: set[str] = set()
+        # 按 enqueue_id 留存附件展示元信息，供列表查询和 ACTIVITY_SNAPSHOT 补充文件名与大小。
+        self.prompt_attachments: dict[str, list[dict[str, Any]]] = {}
         # 每次空闲收尾只放行队头一条 when_idle，其余暂存在这里保留原 enqueue_id 与顺序。
         self._stashed_idle: list[Any] = []
 
@@ -166,22 +230,29 @@ class RunControl(AbstractCapability[Any]):
         self._stashed_idle.clear()
         self._ready.set()
 
-    def list_prompts(self) -> list[dict[str, str]]:
+    def list_prompts(self) -> list[dict[str, Any]]:
         """直接读取当前队列，避免额外同步消息的投递状态和优先级。"""
 
         if self._ctx is None:
             return []
 
         self._restore_stashed(self._ctx)
-        prompts: list[dict[str, str]] = []
+        prompts: list[dict[str, Any]] = []
         # 工具也会往队列里写内部消息，这里只展示用户提交的内容。
         for item in self._ctx.pending_messages or ():
             if item.enqueue_id in self.user_prompt_ids:
-                # change_prompt 每次只入队一条 ModelRequest，其中也只有一个纯文本的 UserPromptPart。
                 part = item.messages[0].parts[0]
                 assert isinstance(part, UserPromptPart)
-                assert isinstance(part.content, str)
-                prompts.append({"id": item.enqueue_id, "content": part.content, "priority": item.priority})
+                entry: dict[str, Any] = {
+                    "id": item.enqueue_id,
+                    "content": _extract_prompt_text(part),
+                    "priority": item.priority,
+                }
+                attachments = self.prompt_attachments.get(item.enqueue_id)
+                if attachments:
+                    entry["attachments"] = list(attachments)
+
+                prompts.append(entry)
 
         return prompts
 
@@ -201,7 +272,11 @@ class RunControl(AbstractCapability[Any]):
                 return False
 
             if command.action is PromptEditAction.REMOVE:
-                return ctx.dequeue(command.id)
+                removed = ctx.dequeue(command.id)
+                if removed:
+                    self.prompt_attachments.pop(command.id, None)
+
+                return removed
 
             return ctx.set_enqueue_priority(command.id, PromptPriority.ASAP.value)
 
@@ -209,8 +284,7 @@ class RunControl(AbstractCapability[Any]):
         if len(self.list_prompts()) >= MAX_QUEUED_PROMPTS:
             raise asyncio.QueueFull
 
-        # 记录器会跳过已记录的轮首输入，给追加消息打标记，避免漏记首次请求前投递的消息。
-        message = ModelRequest(parts=[UserPromptPart(content=command.content)], metadata={"queued_prompt": True})
+        message = build_prompt_message(command)
         try:
             key = ctx.enqueue(message, priority=command.priority.value)
         except UserError:
@@ -219,6 +293,12 @@ class RunControl(AbstractCapability[Any]):
 
         assert key is not None
         self.user_prompt_ids.add(key)
+        if command.attachments:
+            self.prompt_attachments[key] = [
+                attachment.model_dump(include={"id", "filename", "mime_type", "size"})
+                for attachment in command.attachments
+            ]
+
         return True
 
     def request_stop(self) -> None:

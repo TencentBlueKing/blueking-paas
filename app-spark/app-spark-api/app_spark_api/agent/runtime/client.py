@@ -442,7 +442,7 @@ class AgentRuntimeClient:
         )
 
     async def change_prompt(
-        self, run_id: str, command: dict[str, str]
+        self, run_id: str, command: dict[str, Any]
     ) -> tuple[QueuedPrompt, ...] | PromptChangeFailure:
         """修改指定轮次的队列，返回最新队列或操作失败的原因。"""
 

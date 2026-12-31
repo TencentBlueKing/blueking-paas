@@ -344,6 +344,12 @@ export const uploadConversationAttachment = async (
   return response.json();
 };
 
+export const buildConversationAttachmentUrl = (
+  projectId: string,
+  number: number,
+  attachmentId: string,
+) => `${apiPrefix}/projects/${projectId}/conversations/${number}/attachments/${encodeURIComponent(attachmentId)}/content/`;
+
 export const changeConversationPrompt = (
   projectId: string,
   number: number,

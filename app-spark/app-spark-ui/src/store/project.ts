@@ -11,6 +11,7 @@ import { MAX_ATTACHMENT_COUNT } from '@/components/project/interaction/attachmen
 import { toAttachmentBlock } from '@/components/project/interaction/message-attachment';
 import { usePageVisibility } from '@/composables/use-page-visibility';
 import {
+  buildConversationAttachmentUrl,
   changeConversationPrompt,
   closeConversation,
   createConversation,
@@ -36,6 +37,7 @@ import {
   type ProjectIntRenamingResponse,
   type PromptCommand,
   type QueuedPrompt,
+  type QueuedPromptAttachment,
   type RuntimeStateResponse,
   type StartRunRequest,
 } from '@/http/types';
@@ -127,6 +129,8 @@ export const useProjectStore = defineStore('project', () => {
   /** 正在跑的那一轮的 ID，停止时要点名它。直播时取自 RUN_STARTED，其余时候取自会话状态。 */
   const runId = ref<string | null>(null);
   const draft = ref('');
+  // 停轮、报错或入队被拒时退回给输入框的已上传附件；由 ChatComposer 消费并放回预览区。
+  const restoredDraftAttachments = ref<QueuedPromptAttachment[]>([]);
   const serverQueuedPrompts = ref<QueuedPrompt[]>([]);
   // 运行环境还没就绪（没有 runId）时暂存在本地的排队输入；拿到 runId 后按序补发给 Runtime。
   const pendingPrompts = ref<QueuedPrompt[]>([]);
@@ -143,6 +147,7 @@ export const useProjectStore = defineStore('project', () => {
   // 断线重连仍是同一会话，只有离开会话才清掉正在编辑的内容。
   watch(conversationId, () => {
     draft.value = '';
+    restoredDraftAttachments.value = [];
     serverQueuedPrompts.value = [];
     pendingPrompts.value = [];
     optimisticPrompts.value = [];
@@ -164,7 +169,7 @@ export const useProjectStore = defineStore('project', () => {
   let pendingStop: {
     projectId: string;
     number: number;
-    replace?: { content: string; modelId?: string };
+    replace?: { content: string; attachments?: ChatAttachment[]; modelId?: string };
   } | null = null;
   const replicationPending = ref(false);
   // 下一轮能不能直接用现有运行环境；不能时，发消息后要先等运行环境准备好。
@@ -232,9 +237,44 @@ export const useProjectStore = defineStore('project', () => {
 
   let applyCtx = createApplyContext(messages.value);
 
+  const resolveAgUiAttachmentUrl = (attachmentId: string) => (
+    projectId.value && conversationNumber.value !== null
+      ? buildConversationAttachmentUrl(projectId.value, conversationNumber.value, attachmentId)
+      : ''
+  );
+
+  const toQueuedPromptAttachments = (items: ChatAttachment[] = []): QueuedPromptAttachment[] => (
+    items
+      .filter((item): item is ChatAttachment & { attachmentId: string } => Boolean(item.attachmentId))
+      .map(item => ({
+        id: item.attachmentId,
+        filename: item.name,
+        mime_type: item.mimeType || (item.kind === 'image' ? 'image/png' : 'application/octet-stream'),
+        size: item.size,
+        url: item.url || resolveAgUiAttachmentUrl(item.attachmentId) || undefined,
+      }))
+  );
+
+  const appendRestoredAttachments = (items: QueuedPromptAttachment[]) => {
+    if (!items.length) return;
+    const seen = new Set(restoredDraftAttachments.value.map(item => item.id));
+    const additions = items.filter(item => !seen.has(item.id));
+    if (additions.length) {
+      restoredDraftAttachments.value = [...restoredDraftAttachments.value, ...additions];
+    }
+  };
+
+  const consumeRestoredDraftAttachments = (): QueuedPromptAttachment[] => {
+    if (!restoredDraftAttachments.value.length) return [];
+    const items = restoredDraftAttachments.value;
+    restoredDraftAttachments.value = [];
+    return items;
+  };
+
   const restorePromptsToDraft = (items: QueuedPrompt[]) => {
     if (!items.length) return;
     draft.value = [draft.value, ...items.map(item => item.content)].filter(Boolean).join('\n');
+    appendRestoredAttachments(items.flatMap(item => item.attachments ?? []));
   };
 
   // 停下的一轮和正常结束的一轮走同一条收尾路线，最后都回到空闲；切走、重置也都会先回到空闲。
@@ -250,6 +290,7 @@ export const useProjectStore = defineStore('project', () => {
         && pending.number === conversationNumber.value
       ) {
         draft.value = [draft.value, pending.replace.content].filter(Boolean).join('\n');
+        appendRestoredAttachments(toQueuedPromptAttachments(pending.replace.attachments));
       }
       // 还没拿到 run ID 就已结束或失败时，把本地暂存的排队输入放回草稿；正在补发中则由补发流程兜底。
       if (!flushingPendingPrompts && pendingPrompts.value.length) {
@@ -420,6 +461,7 @@ export const useProjectStore = defineStore('project', () => {
         pending.number,
         runId.value,
         pending.replace.content,
+        pending.replace.attachments ?? [],
         pending.replace.modelId,
         enterToken,
       );
@@ -484,6 +526,7 @@ export const useProjectStore = defineStore('project', () => {
     uiEventSeq.value = 0;
     running.value = false;
     runId.value = null;
+    restoredDraftAttachments.value = [];
     serverQueuedPrompts.value = [];
     pendingPrompts.value = [];
     optimisticPrompts.value = [];
@@ -572,7 +615,10 @@ export const useProjectStore = defineStore('project', () => {
       if (!record.ui_event) continue;
       applyResult(
         ctx,
-        applyAgUiEvent(ctx, record.ui_event, { ignoreUser: true }),
+        applyAgUiEvent(ctx, record.ui_event, {
+          ignoreUser: true,
+          resolveAttachmentUrl: resolveAgUiAttachmentUrl,
+        }),
         { trackStatus: false },
       );
     }
@@ -757,7 +803,10 @@ export const useProjectStore = defineStore('project', () => {
       for (const record of records) {
         applyResult(
           applyCtx,
-          applyAgUiEvent(applyCtx, record, { ignoreUser: true }),
+          applyAgUiEvent(applyCtx, record, {
+            ignoreUser: true,
+            resolveAttachmentUrl: resolveAgUiAttachmentUrl,
+          }),
           { trackStatus: false },
         );
         advanceUiEventSeq(getRecordSeq(record));
@@ -1218,7 +1267,10 @@ export const useProjectStore = defineStore('project', () => {
         }
       }
       syncApplyCtx();
-      applyResult(applyCtx, applyAgUiEvent(applyCtx, event, { ignoreUser: true }));
+      applyResult(applyCtx, applyAgUiEvent(applyCtx, event, {
+        ignoreUser: true,
+        resolveAttachmentUrl: resolveAgUiAttachmentUrl,
+      }));
     }
   };
 
@@ -1838,12 +1890,15 @@ export const useProjectStore = defineStore('project', () => {
     number: number,
     id: string,
     content: string,
+    attachments: ChatAttachment[],
     modelId: string | undefined,
     token: number,
   ): Promise<void> => {
+    const queuedAttachments = toQueuedPromptAttachments(attachments);
     const restore = () => {
       if (token === enterToken) {
         draft.value = [draft.value, content].filter(Boolean).join('\n');
+        appendRestoredAttachments(queuedAttachments);
       }
     };
     changingPrompt.value = true;
@@ -1851,7 +1906,7 @@ export const useProjectStore = defineStore('project', () => {
       await stopBeforeResend(project, number, id, token);
       if (token !== enterToken) return;
       changingPrompt.value = false;
-      void sendMessage(content, [], modelId, { onRejected: restore });
+      void sendMessage(content, attachments, modelId, { onRejected: restore });
     } catch (error) {
       if (token !== enterToken) return;
       restore();
@@ -1861,6 +1916,12 @@ export const useProjectStore = defineStore('project', () => {
     } finally {
       if (token === enterToken) changingPrompt.value = false;
     }
+  };
+
+  const formatPromptErrorMessage = (error: unknown) => {
+    if (isApiError(error, ApiErrorCode.PROMPT_QUEUE_FULL)) return '队列已满，请先删除部分消息';
+    if (isApiError(error, ApiErrorCode.MODEL_IMAGE_INPUT_UNSUPPORTED)) return '当前模型不支持图片输入';
+    return error instanceof Error ? error.message : '操作失败，请确认后重试';
   };
 
   const flushPendingPrompts = async (): Promise<void> => {
@@ -1884,10 +1945,11 @@ export const useProjectStore = defineStore('project', () => {
         }
         const next = pendingPrompts.value[0];
         try {
-          const items = await changeConversationPrompt(project, number, id, {
-            content: next.content,
-            priority: next.priority,
-          });
+          const attachmentIds = (next.attachments ?? []).map(item => item.id);
+          const payload: PromptCommand = attachmentIds.length
+            ? { content: next.content, priority: next.priority, attachment_ids: attachmentIds }
+            : { content: next.content, priority: next.priority };
+          const items = await changeConversationPrompt(project, number, id, payload);
           if (token !== enterToken) return;
           pendingPrompts.value = pendingPrompts.value.filter(item => item.id !== next.id);
           if (runId.value !== id || status.value === 'idle' || runEndedWithError.value) {
@@ -1903,9 +1965,7 @@ export const useProjectStore = defineStore('project', () => {
           const remaining = pendingPrompts.value;
           pendingPrompts.value = [];
           restorePromptsToDraft(remaining);
-          let message = error instanceof Error ? error.message : '操作失败，请确认后重试';
-          if (isApiError(error, ApiErrorCode.PROMPT_QUEUE_FULL)) message = '队列已满，请先删除部分消息';
-          Message({ theme: 'warning', message });
+          Message({ theme: 'warning', message: formatPromptErrorMessage(error) });
           await refreshQueue();
           break;
         }
@@ -1916,11 +1976,20 @@ export const useProjectStore = defineStore('project', () => {
     }
   };
 
-  const changePrompt = async (command: PromptCommand | { content: string; priority: typeof REPLACE_PROMPT }) => {
+  type PromptSubmitCommand =
+    | PromptCommand
+    | { content: string; priority: PromptPriority | typeof REPLACE_PROMPT; attachments?: ChatAttachment[] };
+
+  const changePrompt = async (command: PromptSubmitCommand) => {
     const number = conversationNumber.value;
     if (!canPrompt.value || number === null) return;
     const project = projectId.value;
     const id = runId.value;
+    const submittedAttachments = 'attachments' in command && command.attachments ? command.attachments : [];
+    const queuedAttachments = toQueuedPromptAttachments(submittedAttachments);
+    const attachmentIds = 'attachment_ids' in command && command.attachment_ids?.length
+      ? command.attachment_ids
+      : queuedAttachments.map(item => item.id);
 
     // 还没拿到 run ID（正在准备运行环境或等待后台发出首条消息）时，先在本地维护队列，拿到 run ID 后按序补发。
     if (!id) {
@@ -1948,7 +2017,11 @@ export const useProjectStore = defineStore('project', () => {
         pendingStop = {
           projectId: project,
           number,
-          replace: { content: command.content, modelId: modelCatalogStore.requestModelId },
+          replace: {
+            content: command.content,
+            attachments: submittedAttachments,
+            modelId: modelCatalogStore.requestModelId,
+          },
         };
         return true;
       }
@@ -1961,7 +2034,12 @@ export const useProjectStore = defineStore('project', () => {
       pendingPromptSeq += 1;
       pendingPrompts.value = [
         ...pendingPrompts.value,
-        { id: `${PENDING_PROMPT_PREFIX}${pendingPromptSeq}`, content: command.content, priority: command.priority },
+        {
+          id: `${PENDING_PROMPT_PREFIX}${pendingPromptSeq}`,
+          content: command.content,
+          priority: command.priority,
+          ...(queuedAttachments.length ? { attachments: queuedAttachments } : {}),
+        },
       ];
       return true;
     }
@@ -1969,26 +2047,45 @@ export const useProjectStore = defineStore('project', () => {
     const token = enterToken;
     if ('priority' in command && command.priority === REPLACE_PROMPT) {
       draft.value = '';
-      await replaceRunningPrompt(project, number, id, command.content, modelCatalogStore.requestModelId, token);
+      await replaceRunningPrompt(
+        project,
+        number,
+        id,
+        command.content,
+        submittedAttachments,
+        modelCatalogStore.requestModelId,
+        token,
+      );
       return;
     }
 
     const restore = () => {
       if (token === enterToken && 'content' in command) {
         draft.value = [draft.value, command.content].filter(Boolean).join('\n');
+        appendRestoredAttachments(queuedAttachments);
       }
     };
 
     changingPrompt.value = true;
     const prevQueue = serverQueuedPrompts.value;
     let optimisticId: string | null = null;
+    const wireCommand: PromptCommand = 'content' in command
+      ? (attachmentIds.length
+        ? { content: command.content, priority: command.priority, attachment_ids: attachmentIds }
+        : { content: command.content, priority: command.priority })
+      : command;
     if ('content' in command) {
       draft.value = '';
       pendingPromptSeq += 1;
       optimisticId = `optimistic-${pendingPromptSeq}`;
       optimisticPrompts.value = [
         ...optimisticPrompts.value,
-        { id: optimisticId, content: command.content, priority: command.priority },
+        {
+          id: optimisticId,
+          content: command.content,
+          priority: command.priority,
+          ...(queuedAttachments.length ? { attachments: queuedAttachments } : {}),
+        },
       ];
     } else if (command.action === PromptEditAction.PROMOTE) {
       // 提优操作先乐观切换为 asap，让消息立刻从队列移到对话区。
@@ -1997,7 +2094,7 @@ export const useProjectStore = defineStore('project', () => {
       ));
     }
     try {
-      const items = await changeConversationPrompt(project, number, id, command);
+      const items = await changeConversationPrompt(project, number, id, wireCommand);
       if (token !== enterToken || runId.value !== id) return;
       if (optimisticId) {
         optimisticPrompts.value = optimisticPrompts.value.filter(item => item.id !== optimisticId);
@@ -2012,9 +2109,7 @@ export const useProjectStore = defineStore('project', () => {
         serverQueuedPrompts.value = prevQueue;
       }
       restore();
-      let message = error instanceof Error ? error.message : '操作失败，请确认后重试';
-      if (isApiError(error, ApiErrorCode.PROMPT_QUEUE_FULL)) message = '队列已满，请先删除部分消息';
-      Message({ theme: 'warning', message });
+      Message({ theme: 'warning', message: formatPromptErrorMessage(error) });
       await refreshQueue();
     } finally {
       if (optimisticId) {
@@ -2386,6 +2481,8 @@ export const useProjectStore = defineStore('project', () => {
     canPrompt,
     changingPrompt,
     draft,
+    restoredDraftAttachments,
+    consumeRestoredDraftAttachments,
     queuedPrompts,
     changePrompt,
     pendingQuestions,

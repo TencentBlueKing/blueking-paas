@@ -156,9 +156,30 @@ class DeliveryHint(StrEnum):
     UNCONFIRMED = "unconfirmed"
 
 
+class PromptAttachmentResponse(Schema):
+    """排队输入携带的单个附件展示信息。"""
+
+    id: UUID
+    filename: str
+    mime_type: str
+    size: int
+    url: str
+
+
 class AddPrompt(Schema, extra="forbid"):
-    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_RUN_CONTENT_LENGTH)]
+    content: Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_RUN_CONTENT_LENGTH)] = ""
     priority: PromptPriority
+    attachment_ids: list[UUID] = Field(default_factory=list, max_length=MAX_ATTACHMENTS_PER_RUN)
+
+    @model_validator(mode="after")
+    def check_has_input(self) -> Self:
+        if not self.content and not self.attachment_ids:
+            raise ValueError("content and attachment_ids cannot both be empty")
+
+        if len(set(self.attachment_ids)) != len(self.attachment_ids):
+            raise ValueError("attachment_ids contains duplicates")
+
+        return self
 
 
 class EditPrompt(Schema, extra="forbid"):
@@ -166,8 +187,11 @@ class EditPrompt(Schema, extra="forbid"):
     action: PromptEditAction
 
 
-class QueuedPromptResponse(AddPrompt):
+class QueuedPromptResponse(Schema):
     id: str
+    content: str
+    priority: PromptPriority
+    attachments: list[PromptAttachmentResponse] = Field(default_factory=list)
 
 
 class RuntimeStateResponse(Schema):

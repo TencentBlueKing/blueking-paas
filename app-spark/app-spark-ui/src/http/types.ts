@@ -232,13 +232,24 @@ export type PromptPriority = typeof PromptPriority[keyof typeof PromptPriority];
 export const PromptEditAction = { PROMOTE: 'promote', REMOVE: 'remove' } as const;
 export type PromptEditAction = typeof PromptEditAction[keyof typeof PromptEditAction];
 
+export interface QueuedPromptAttachment {
+  id: string;
+  filename: string;
+  mime_type: string;
+  size: number;
+  url?: string;
+}
+
 export interface QueuedPrompt {
   id: string;
   content: string;
   priority: PromptPriority;
+  attachments?: QueuedPromptAttachment[];
 }
 
-export type PromptCommand = Omit<QueuedPrompt, 'id'> | { id: string; action: PromptEditAction };
+export type PromptCommand =
+  | { content: string; priority: PromptPriority; attachment_ids?: string[] }
+  | { id: string; action: PromptEditAction };
 
 export interface RuntimeStateResponse {
   number: number;

@@ -381,6 +381,64 @@ test('准备运行环境期间支持本地排队、提优和撤回，拿到 RUN_
   await sending;
 });
 
+test('运行中追加带图片附件的消息会提交 attachment_ids，失败或停轮时退回草稿与附件', async () => {
+  const stream = await enterRunningConversation();
+  const imgAttachment = {
+    localId: 'loc-1',
+    file: null,
+    attachmentId: 'att-img-1',
+    mimeType: 'image/png',
+    kind: 'image' as const,
+    preview: '/api/projects/demo/conversations/1/attachments/att-img-1/content/',
+    url: '/api/projects/demo/conversations/1/attachments/att-img-1/content/',
+    name: 'shot.png',
+    size: 512,
+    status: 'ready' as const,
+  };
+
+  let resolveAdd!: (items: typeof prompt[]) => void;
+  handlers.changeConversationPrompt = () => new Promise((resolve) => { resolveAdd = resolve; });
+  const adding = store.changePrompt({
+    content: '',
+    priority: 'asap',
+    attachments: [imgAttachment],
+  });
+  // 0ms 乐观展示附件，不等待接口返回。
+  assert.equal(store.queuedPrompts.length, 1);
+  assert.equal(store.queuedPrompts[0].attachments?.[0].id, 'att-img-1');
+  assert.deepEqual(callsOf('changeConversationPrompt'), [
+    [PROJECT, NUMBER, RUN, { content: '', priority: 'asap', attachment_ids: ['att-img-1'] }],
+  ]);
+
+  resolveAdd([
+    {
+      id: 'srv-img',
+      content: '',
+      priority: 'asap',
+      attachments: [
+        {
+          id: 'att-img-1',
+          filename: 'shot.png',
+          mime_type: 'image/png',
+          size: 512,
+          url: imgAttachment.url,
+        },
+      ],
+    },
+  ]);
+  await adding;
+
+  // 未投递就被停轮时，附件与草稿一同退回给输入框恢复。
+  stream.send({ type: 'RUN_FINISHED', outcome: { type: 'cancelled' } });
+  stream.close();
+  await settle();
+  assert.deepEqual(store.queuedPrompts, []);
+  const restored = store.consumeRestoredDraftAttachments();
+  assert.equal(restored.length, 1);
+  assert.equal(restored[0].id, 'att-img-1');
+  assert.deepEqual(store.consumeRestoredDraftAttachments(), []);
+});
+
 test('准备运行环境期间停止退回草稿，打断重发等 RUN_STARTED 后停旧轮并发送新指令', async () => {
   const firstSse = controlledSse();
   handlers.startConversationRun = async () => firstSse.response;

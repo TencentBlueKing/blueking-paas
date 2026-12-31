@@ -9,8 +9,9 @@ audit reads. A client that sees a credential in its own stream is a client that 
 one.
 """
 
-from collections.abc import AsyncIterator, Collection, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from enum import StrEnum
+from typing import Any
 
 from ag_ui.core import (
     ActivitySnapshotEvent,
@@ -44,6 +45,7 @@ async def record_ui_events(
     log: AppendLog,
     run_id: str,
     user_prompt_ids: Collection[str] = (),
+    prompt_attachments: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
 ) -> AsyncIterator[BaseEvent]:
     """向前端转发可见的 AG-UI 事件，合并增量后保存到日志。"""
 
@@ -52,16 +54,19 @@ async def record_ui_events(
     buffers: _Buffers = {}
     try:
         async for event in stream:
-            # 只过滤工具入队的内部消息，其他类型的快照照常转发和记录。
-            if (
-                isinstance(event, ActivitySnapshotEvent)
-                and event.activity_type == "pydantic_ai_enqueued_messages"
-                and event.message_id not in user_prompt_ids
-            ):
-                continue
+            emitted = event
+            if isinstance(event, ActivitySnapshotEvent) and event.activity_type == "pydantic_ai_enqueued_messages":
+                # 只过滤工具入队的内部消息，其他类型的快照照常转发和记录。
+                if event.message_id not in user_prompt_ids:
+                    continue
 
-            yield event
-            await _persist(_coalesce(event, buffers), log=log, run_id=run_id)
+                # pydantic-ai 的快照只带附件 URI 和 MIME，把文件名与大小一并补进快照供实时和回放展示。
+                attachments = prompt_attachments.get(event.message_id) if prompt_attachments else None
+                if attachments:
+                    emitted = event.model_copy(update={"content": {**event.content, "attachments": list(attachments)}})
+
+            yield emitted
+            await _persist(_coalesce(emitted, buffers), log=log, run_id=run_id)
     finally:
         # Only reached with a non-empty buffer when the stream was truncated (the run was
         # cancelled outright mid-message). Terminating the open message keeps the stored sequence

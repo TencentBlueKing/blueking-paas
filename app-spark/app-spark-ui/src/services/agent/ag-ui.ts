@@ -7,7 +7,7 @@ import type {
 } from '@/components/project/interaction/types';
 import { isImageAttachmentMimeType } from '@/components/project/interaction/attachment';
 import { toAttachmentBlock } from '@/components/project/interaction/message-attachment';
-import type { AgUiEvent, PendingQuestion, UserMessageRecord } from '@/http/types';
+import type { AgUiEvent, PendingQuestion, QueuedPromptAttachment, UserMessageRecord } from '@/http/types';
 import {
   ASK_USER_TOOL_NAME,
   parseAskUserQuestions,
@@ -297,10 +297,70 @@ const endReasoning = (ctx: AgUiApplyContext, key: string, endedAt?: number) => {
   ctx.reasonings.delete(key);
 };
 
+const ATTACHMENT_URI_PREFIX = 'app-spark-attachment://';
+
+const extractEnqueuedSnapshot = (
+  content: unknown,
+  resolveAttachmentUrl?: (attachmentId: string) => string,
+): { text: string; attachments: QueuedPromptAttachment[] } => {
+  const payload = content as {
+    messages?: { role: string; content: unknown }[];
+    attachments?: QueuedPromptAttachment[];
+  } | undefined;
+  const input = payload?.messages?.[0];
+  if (input?.role !== 'user') return { text: '', attachments: [] };
+
+  let text = '';
+  const fallbackAttachments: QueuedPromptAttachment[] = [];
+  if (typeof input.content === 'string') {
+    text = input.content;
+  } else if (Array.isArray(input.content)) {
+    const textParts: string[] = [];
+    for (const part of input.content) {
+      if (!part || typeof part !== 'object') continue;
+      const item = part as {
+        type?: unknown;
+        text?: unknown;
+        source?: { value?: unknown; mimeType?: unknown };
+      };
+      if (item.type === 'text' && typeof item.text === 'string') {
+        textParts.push(item.text);
+        continue;
+      }
+      const rawUrl = typeof item.source?.value === 'string' ? item.source.value : '';
+      if (!rawUrl.startsWith(ATTACHMENT_URI_PREFIX)) continue;
+      const id = rawUrl.slice(ATTACHMENT_URI_PREFIX.length);
+      if (!id) continue;
+      const mimeType = typeof item.source?.mimeType === 'string'
+        ? item.source.mimeType
+        : (item.type === 'image' ? 'image/png' : 'application/octet-stream');
+      fallbackAttachments.push({
+        id,
+        filename: item.type === 'image' ? '图片附件' : '附件',
+        mime_type: mimeType,
+        size: 0,
+      });
+    }
+    text = textParts.join('\n');
+  }
+
+  const rawAttachments = Array.isArray(payload?.attachments) && payload.attachments.length
+    ? payload.attachments
+    : fallbackAttachments;
+  const attachments = rawAttachments.map(att => ({
+    ...att,
+    url: att.url || (resolveAttachmentUrl ? resolveAttachmentUrl(att.id) : undefined),
+  }));
+  return { text, attachments };
+};
+
 export const applyAgUiEvent = (
   ctx: AgUiApplyContext,
   rawEvent: AgUiEvent,
-  options: { ignoreUser?: boolean } = {},
+  options: {
+    ignoreUser?: boolean;
+    resolveAttachmentUrl?: (attachmentId: string) => string;
+  } = {},
 ): AgUiApplyResult => {
   const event = unwrapUiRecord(rawEvent);
   const type = String(event.type ?? '');
@@ -317,14 +377,26 @@ export const applyAgUiEvent = (
     case 'ACTIVITY_SNAPSHOT': {
       // 投递快照的 messageId 就是入队 ID，直播和历史回放共用同一个去重键。
       if (event.activityType !== 'pydantic_ai_enqueued_messages' || !messageId || ctx.byId.has(messageId)) return {};
-      const input = (event.content as { messages?: { role: string; content: unknown }[] })?.messages?.[0];
-      if (input?.role !== 'user' || typeof input.content !== 'string' || !input.content) return {};
+      const { text, attachments } = extractEnqueuedSnapshot(event.content, options.resolveAttachmentUrl);
+      if (!text && !attachments.length) return {};
 
       // 首次输出前插话时，空的助手占位不能留在两条用户消息之间。
       const assistant = currentTurnAssistant(ctx.messages);
       if (assistant && !messageHasContent(assistant)) ctx.messages.pop();
       const message = upsertMessage(ctx, messageId, 'user');
-      getTextBlock(message).text = input.content;
+      if (text) {
+        getTextBlock(message).text = text;
+      } else {
+        message.blocks = [];
+      }
+      for (const attachment of attachments) {
+        appendBlock(message, toAttachmentBlock({
+          kind: isImageAttachmentMimeType(attachment.mime_type) ? 'image' : 'file',
+          filename: attachment.filename,
+          size: attachment.size,
+          url: attachment.url,
+        }));
+      }
       return { deliveredPromptId: messageId };
     }
     case 'TEXT_MESSAGE_START': {

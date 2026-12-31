@@ -946,6 +946,82 @@ async def test_running_prompts_survive_reload_and_only_delivered_text_reaches_hi
     ]
 
 
+@pytest.mark.usefixtures("project", "slow_agent")
+async def test_running_prompts_accept_attachments_and_enforce_vision_capability(
+    aapi_client, settings, tmp_path, monkeypatch
+):
+    settings.AGENT_ATTACHMENT_STORAGE = {"backend": "host_tmp_path", "root": str(tmp_path / "attachments")}
+    number = (await create_conversation(aapi_client))["number"]
+
+    uploaded_img = await aapi_client.post(
+        f"/api/projects/{PROJECT_ID}/conversations/{number}/attachments/",
+        {"file": SimpleUploadedFile("shot.png", PNG_1X1)},
+    )
+    assert uploaded_img.status_code == HTTPStatus.CREATED
+    img_body = json.loads(uploaded_img.content)
+
+    uploaded_csv = await aapi_client.post(
+        f"/api/projects/{PROJECT_ID}/conversations/{number}/attachments/",
+        {"file": SimpleUploadedFile("notes.csv", b"a,b\n1,2\n")},
+    )
+    assert uploaded_csv.status_code == HTTPStatus.CREATED
+    csv_body = json.loads(uploaded_csv.content)
+
+    browser = BrowserReading(await post_run(aapi_client, number, "original"))
+    run_id = await browser.started()
+    prompts_url = f"/api/projects/{PROJECT_ID}/conversations/{number}/runs/{run_id}/prompts/"
+
+    # 默认 direct 模型不支持看图，追加图片应返回 422 MODEL_IMAGE_INPUT_UNSUPPORTED。
+    rejected = await aapi_client.post(
+        prompts_url,
+        {"content": "", "priority": "asap", "attachment_ids": [img_body["id"]]},
+        content_type="application/json",
+    )
+    assert rejected.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert rejected.json()["code"] == "MODEL_IMAGE_INPUT_UNSUPPORTED"
+
+    # 放开看图能力后，纯附件消息（空 content）可正常入队并带回展示元信息与公开 URL。
+    async def list_vision_models(credential: Any) -> model_catalog_services.ModelCatalog:
+        catalog = model_catalog_services._build_direct_catalog(
+            model_catalog_services.structure_direct_model_config(settings.AGENT_DIRECT_MODEL_CONFIG)
+        )
+        return attrs.evolve(catalog, models=[attrs.evolve(model, supports_vision=True) for model in catalog.models])
+
+    monkeypatch.setattr(start, "list_models", list_vision_models)
+    queued = await aapi_client.post(
+        prompts_url,
+        {"content": "", "priority": "asap", "attachment_ids": [img_body["id"], csv_body["id"]]},
+        content_type="application/json",
+    )
+    assert queued.status_code == HTTPStatus.OK, queued.content
+    items = queued.json()
+    assert len(items) == 1
+    assert items[0]["content"] == ""
+    assert items[0]["attachments"] == [
+        {
+            "id": img_body["id"],
+            "filename": "shot.png",
+            "mime_type": "image/png",
+            "size": len(PNG_1X1),
+            "url": img_body["url"],
+        },
+        {
+            "id": csv_body["id"],
+            "filename": "notes.csv",
+            "mime_type": "text/csv",
+            "size": 8,
+            "url": csv_body["url"],
+        },
+    ]
+    assert (await read_state(aapi_client, number))["queued_prompts"] == items
+
+    events = await browser.finished()
+    receipts = [event for event in events if event.get("activityType") == "pydantic_ai_enqueued_messages"]
+    assert len(receipts) == 1
+    assert [att["id"] for att in receipts[0]["content"]["attachments"]] == [img_body["id"], csv_body["id"]]
+    await wait_for_replication(aapi_client, number)
+
+
 async def test_a_client_can_attach_to_a_run_stream_in_progress(aapi_client, project, slow_agent):
     state = await create_conversation(aapi_client)
     number = state["number"]

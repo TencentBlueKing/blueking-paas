@@ -18,10 +18,11 @@ import pytest
 from fastapi import FastAPI
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.messages import ModelMessage, SystemPromptPart, UserPromptPart
+from pydantic_ai.messages import BinaryContent, ModelMessage, SystemPromptPart, UserPromptPart
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 
+from app_spark_agent.control_plane import AttachmentMeta, AttachmentSource
 from app_spark_agent.server.runtime import ConversationRuntime
 from tests.api.support import (
     AUTH_HEADERS,
@@ -303,6 +304,128 @@ async def test_when_idle_prompts_drain_one_by_one_and_keep_ids(tmp_path: Path) -
         receipts = [event for event in events if event["type"] == "ACTIVITY_SNAPSHOT"]
         assert [event["messageId"] for event in receipts] == [first_idle, second_idle]
         assert [event["content"]["messages"][0]["content"] for event in receipts] == ["first idle", "second idle"]
+
+
+async def test_queued_prompt_with_attachments_materializes_and_streams_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started, proceed = (asyncio.Event() for _ in range(2))
+    seen: list[list[object]] = []
+    image_id = str(uuid4())
+    file_id = str(uuid4())
+    png_bytes = b"\x89PNG\r\n\x1a\n"
+    txt_bytes = b"color: gold;\n"
+
+    async def fetch_attachment(attachment_id: str) -> tuple[AttachmentMeta, bytes]:
+        if attachment_id == image_id:
+            return (
+                AttachmentMeta(
+                    filename="mock.png",
+                    mime_type="image/png",
+                    size=len(png_bytes),
+                    source=AttachmentSource(url="https://storage.example.com/mock.png", authenticated=False),
+                ),
+                png_bytes,
+            )
+
+        return (
+            AttachmentMeta(
+                filename="style.css",
+                mime_type="text/css",
+                size=len(txt_bytes),
+                source=AttachmentSource(url="https://storage.example.com/style.css", authenticated=False),
+            ),
+            txt_bytes,
+        )
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        seen.append([part.content for msg in messages for part in msg.parts if isinstance(part, UserPromptPart)])
+        if len(seen) == 1:
+            started.set()
+            await proceed.wait()
+
+        yield f"reply-{len(seen)}"
+
+    test_client = build_test_client(tmp_path, model=FunctionModel(stream_function=stream))
+    app = cast(FastAPI, test_client.app)
+    runtime: ConversationRuntime = app.state.conversation_runtime
+    monkeypatch.setattr(runtime.attachments, "_fetch", fetch_attachment)
+    run_id = str(uuid4())
+    url = f"/runs/{run_id}/prompts"
+
+    async with http_client(test_client) as client, asyncio.timeout(BUSY_TIMEOUT_SECONDS):
+        streaming = asyncio.create_task(post_run(client, run_id=run_id))
+        await started.wait()
+
+        # 纯附件消息（content 为空）与图文混合消息都允许入队，非法 URL 应被拒绝。
+        bad = await client.post(
+            url,
+            json={
+                "content": "",
+                "priority": "asap",
+                "attachments": [
+                    {
+                        "id": image_id,
+                        "url": "https://evil.example.com/mock.png",
+                        "filename": "mock.png",
+                        "mime_type": "image/png",
+                        "size": len(png_bytes),
+                    }
+                ],
+            },
+        )
+        assert bad.status_code == 422
+
+        queued = await client.post(
+            url,
+            json={
+                "content": "",
+                "priority": "when_idle",
+                "attachments": [
+                    {
+                        "id": image_id,
+                        "url": f"app-spark-attachment://{image_id}",
+                        "filename": "mock.png",
+                        "mime_type": "image/png",
+                        "size": len(png_bytes),
+                    },
+                    {
+                        "id": file_id,
+                        "url": f"app-spark-attachment://{file_id}",
+                        "filename": "style.css",
+                        "mime_type": "text/css",
+                        "size": len(txt_bytes),
+                    },
+                ],
+            },
+        )
+        assert queued.status_code == 200, queued.text
+        prompt_entry = queued.json()[-1]
+        assert prompt_entry["content"] == ""
+        assert prompt_entry["attachments"] == [
+            {"id": image_id, "filename": "mock.png", "mime_type": "image/png", "size": len(png_bytes)},
+            {"id": file_id, "filename": "style.css", "mime_type": "text/css", "size": len(txt_bytes)},
+        ]
+        # 入队时已经下载到工作区。
+        assert runtime.attachments.find(image_id) is not None
+        assert runtime.attachments.find(file_id) is not None
+
+        proceed.set()
+        events = sse_events((await streaming).text)
+        assert events[-1]["type"] == "RUN_FINISHED"
+
+        # 第二次模型请求收到了解析后的图片字节与附件路径说明。
+        second_prompt = seen[1][-1]
+        assert isinstance(second_prompt, list)
+        assert any(isinstance(item, BinaryContent) and item.data == png_bytes for item in second_prompt)
+        assert any(isinstance(item, str) and "style.css" in item for item in second_prompt)
+
+        # 实时 SSE 和落库回放的 ACTIVITY_SNAPSHOT 都带有附件元信息。
+        receipts = [event for event in events if event["type"] == "ACTIVITY_SNAPSHOT"]
+        assert len(receipts) == 1
+        assert receipts[0]["content"]["attachments"] == prompt_entry["attachments"]
+        stored = [row["event"] for row in (await client.get("/ui-events")).json()["records"]]
+        assert [event for event in stored if event["type"] == "ACTIVITY_SNAPSHOT"] == receipts
 
 
 async def test_prompt_requests_require_auth_and_an_accepting_run(

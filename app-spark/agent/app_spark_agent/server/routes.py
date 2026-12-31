@@ -27,7 +27,13 @@ from app_spark_agent.observability import log as logger
 from app_spark_agent.recorder import TranscriptRecorder
 from app_spark_agent.server.run_input import ALLOWED_FILE_URL_SCHEMES, PreparedRun, prepare_run, request_with_body
 from app_spark_agent.server.run_prepare import prepare_run_opening
-from app_spark_agent.server.run_task import AddPrompt, EditPrompt, RunControl, RuntimeClosingError
+from app_spark_agent.server.run_task import (
+    AddPrompt,
+    EditPrompt,
+    RunControl,
+    RuntimeClosingError,
+    build_prompt_message,
+)
 from app_spark_agent.server.runtime import ConversationRuntime, RuntimeBusyError
 from app_spark_agent.server.utils import inject_after_run_started
 from app_spark_agent.state import (
@@ -100,6 +106,7 @@ async def health(runtime: RuntimeDep) -> dict[str, object]:
         "model_ready": settings.is_model_ready(),
         "running": runtime.run_guard.busy,
         "run_id": active.run_id if active else None,
+        "run_model": active.control.model_id if active else None,
         "queued_prompts": active.control.list_prompts() if active else [],
         "dev_server_status": dev_server_status,
         "model": settings.MODEL,
@@ -350,16 +357,23 @@ async def stream_run(run_id: str, runtime: RuntimeDep) -> StreamingResponse:
 
 
 @router.post("/runs/{run_id}/prompts", dependencies=[Depends(require_bearer)])
-async def change_prompt(run_id: str, command: AddPrompt | EditPrompt, runtime: RuntimeDep) -> list[dict[str, str]]:
-    """在当前轮次追加文本、提高消息优先级或撤回消息。"""
+async def change_prompt(run_id: str, command: AddPrompt | EditPrompt, runtime: RuntimeDep) -> list[dict[str, Any]]:
+    """在当前轮次追加输入、提高消息优先级或撤回消息。"""
 
     active = runtime.runs.get(run_id)
+    if active is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such run in progress.")
+
+    # 追加带附件时先下载到工作区再入队，保证下一次模型请求拿得到本地文件和图片字节。
+    if isinstance(command, AddPrompt) and command.attachments:
+        await runtime.attachments.ensure([build_prompt_message(command)])
+
     try:
-        changed = await active.control.change_prompt(command) if active else None
+        changed = await active.control.change_prompt(command)
     except asyncio.QueueFull as exc:
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Prompt queue full.") from exc
 
-    if active is None or changed is None:
+    if changed is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such run in progress.")
 
     # 消息可能已经投递，修改失败时不能把它重新入队。
@@ -487,7 +501,7 @@ async def _start_run(
         run_id=prepared.run_id,
         initial_message_count=opening.initial_message_count,
     )
-    control = RunControl()
+    control = RunControl(model_id=prepared.model_id)
 
     # 本轮模型读不了图时一张图也不发：最近几轮的图本来会照发，换了纯文本模型之后发过去只会让
     # 模型调用失败。说明照样给，模型仍知道文件在哪。
@@ -568,7 +582,11 @@ async def _start_run(
         events = inject_after_run_started(events, opening.opening_ui_events)
 
     events = record_ui_events(
-        events, log=runtime.ui_events, run_id=prepared.run_id, user_prompt_ids=control.user_prompt_ids
+        events,
+        log=runtime.ui_events,
+        run_id=prepared.run_id,
+        user_prompt_ids=control.user_prompt_ids,
+        prompt_attachments=control.prompt_attachments,
     )
     encoder = adapter.build_event_stream()
 

@@ -124,9 +124,62 @@
       :key="item.id"
       class="chat-message chat-message--user"
     >
-      <p class="chat-message__text">
+      <p v-if="item.content" class="chat-message__text">
         {{ item.content }}
       </p>
+      <template v-for="(block, index) in asapAttachmentBlocks(item)" :key="index">
+        <figure v-if="block.type === 'image'" class="chat-message__image">
+          <button
+            v-if="block.src"
+            type="button"
+            class="chat-message__image-trigger"
+            :aria-label="`放大预览 ${block.filename || '会话图片'}`"
+            @click="previewImage = {
+              src: block.src,
+              alt: block.filename || '会话图片',
+            }"
+          >
+            <img
+              class="chat-message__thumb"
+              :src="block.src"
+              :alt="block.filename || '会话图片'"
+            >
+          </button>
+          <div
+            v-else
+            class="chat-message__image-unavailable"
+            role="img"
+            :aria-label="block.filename ? `${block.filename} 已不可用` : '图片已不可用'"
+          >
+            图片已不可用
+          </div>
+          <figcaption v-if="block.filename">{{ block.filename }}</figcaption>
+        </figure>
+        <a
+          v-else-if="block.type === 'file' && block.href"
+          class="chat-message__file"
+          :href="block.href"
+          :download="block.filename || ''"
+        >
+          <AppIcon name="file" />
+          <span>
+            <strong>{{ block.filename || '附件' }}</strong>
+            <small v-if="block.size != null">{{ formatAttachmentSize(block.size) }}</small>
+          </span>
+          <AppIcon class="chat-message__file-download" name="download" />
+        </a>
+        <div
+          v-else-if="block.type === 'file'"
+          class="chat-message__file is-unavailable"
+          role="status"
+        >
+          <AppIcon name="file" />
+          <span>
+            <strong>{{ block.filename || '附件' }}</strong>
+            <small>文件已不可用</small>
+          </span>
+        </div>
+      </template>
     </article>
     <article
       v-if="awaitingFirstReply"
@@ -184,7 +237,8 @@ import type { DeliveryHint, QueuedPrompt } from '@/http/types';
 import { currentTurnAssistant, messageHasContent } from '@/services/agent/ag-ui';
 import type { ProjectStatus } from '@/store/project';
 import AskUserBlock from './AskUserBlock.vue';
-import { formatAttachmentSize } from './attachment';
+import { formatAttachmentSize, isImageAttachmentMimeType } from './attachment';
+import { toAttachmentBlock } from './message-attachment';
 import ImageLightbox from './ImageLightbox.vue';
 import SparkPending from './SparkPending.vue';
 import ReasoningBlock from './ReasoningBlock.vue';
@@ -243,6 +297,15 @@ const liveMessageId = computed(() => (
  * 的那一轮在历史里只有用户那句话，得替它摆等待标记，否则只剩输入框上的「正在回复」。
  */
 const hasAsapPrompts = computed(() => Boolean(props.asapPrompts?.length));
+
+const asapAttachmentBlocks = (item: QueuedPrompt) => (
+  (item.attachments ?? []).map(attachment => toAttachmentBlock({
+    kind: isImageAttachmentMimeType(attachment.mime_type) ? 'image' : 'file',
+    filename: attachment.filename,
+    size: attachment.size,
+    url: attachment.url,
+  }))
+);
 
 const awaitingFirstReply = computed(() => (
   props.status !== 'idle' && (lastMessage.value?.role === 'user' || hasAsapPrompts.value)

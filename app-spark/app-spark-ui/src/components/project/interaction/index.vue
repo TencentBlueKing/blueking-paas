@@ -46,6 +46,7 @@
       </div>
       <ChatMessageList
         :messages="messages"
+        :asap-prompts="asapPrompts"
         :status="status"
         :pending-ask-user-ids="pendingAskUserIds"
         :delivery-hint="deliveryHint"
@@ -96,7 +97,7 @@ import { storeToRefs } from 'pinia';
 import Message from '@/common/message';
 import AppIcon from '@/components/AppIcon.vue';
 import AppBreadcrumb from '@/components/project/header/AppBreadcrumb.vue';
-import type { AskUserResponseInput } from '@/http/types';
+import { PromptPriority, type AskUserResponseInput } from '@/http/types';
 import { useModelCatalogStore } from '@/store/model-catalog';
 import AskUserDock from './AskUserDock.vue';
 import ChatComposer from './ChatComposer.vue';
@@ -109,6 +110,7 @@ const modelCatalogStore = useModelCatalogStore();
 const {
   projectId,
   messages,
+  queuedPrompts,
   status,
   busy,
   conversationNumber,
@@ -128,6 +130,9 @@ const {
 } = storeToRefs(projectStore);
 const scrollerRef = ref<HTMLElement>();
 const composerRef = ref<InstanceType<typeof ChatComposer>>();
+const asapPrompts = computed(() => (
+  queuedPrompts.value.filter(item => item.priority === PromptPriority.ASAP)
+));
 const pinnedToBottom = ref(true);
 const loadEarlierFailed = ref(false);
 /** 距顶部小于该阈值且正在向上滚动时预加载更早历史，减少撞顶停顿。 */
@@ -237,7 +242,7 @@ const handleStop = () => {
   void projectStore.stopRun();
 };
 
-watch(messages, async () => {
+watch([messages, asapPrompts], async () => {
   if (restoringScroll) return;
   await nextTick();
   if (restoringScroll) return;

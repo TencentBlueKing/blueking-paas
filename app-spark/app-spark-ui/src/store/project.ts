@@ -130,7 +130,13 @@ export const useProjectStore = defineStore('project', () => {
   const serverQueuedPrompts = ref<QueuedPrompt[]>([]);
   // 运行环境还没就绪（没有 runId）时暂存在本地的排队输入；拿到 runId 后按序补发给 Runtime。
   const pendingPrompts = ref<QueuedPrompt[]>([]);
-  const queuedPrompts = computed(() => [...serverQueuedPrompts.value, ...pendingPrompts.value]);
+  // 接口在途时先乐观展示的新增项，消除点击发送/引导后的短暂空白感；响应回来后由服务端列表替换。
+  const optimisticPrompts = ref<QueuedPrompt[]>([]);
+  const queuedPrompts = computed(() => [
+    ...serverQueuedPrompts.value,
+    ...pendingPrompts.value,
+    ...optimisticPrompts.value,
+  ]);
   const changingPrompt = ref(false);
   let pendingPromptSeq = 0;
   let flushingPendingPrompts = false;
@@ -139,6 +145,7 @@ export const useProjectStore = defineStore('project', () => {
     draft.value = '';
     serverQueuedPrompts.value = [];
     pendingPrompts.value = [];
+    optimisticPrompts.value = [];
     changingPrompt.value = false;
     pendingStop = null;
   }, { flush: 'sync' });
@@ -479,6 +486,7 @@ export const useProjectStore = defineStore('project', () => {
     runId.value = null;
     serverQueuedPrompts.value = [];
     pendingPrompts.value = [];
+    optimisticPrompts.value = [];
     changingPrompt.value = false;
     pendingStop = null;
     pendingQuestions.value = [];
@@ -1972,20 +1980,46 @@ export const useProjectStore = defineStore('project', () => {
     };
 
     changingPrompt.value = true;
-    if ('content' in command) draft.value = '';
+    const prevQueue = serverQueuedPrompts.value;
+    let optimisticId: string | null = null;
+    if ('content' in command) {
+      draft.value = '';
+      pendingPromptSeq += 1;
+      optimisticId = `optimistic-${pendingPromptSeq}`;
+      optimisticPrompts.value = [
+        ...optimisticPrompts.value,
+        { id: optimisticId, content: command.content, priority: command.priority },
+      ];
+    } else if (command.action === PromptEditAction.PROMOTE) {
+      // 提优操作先乐观切换为 asap，让消息立刻从队列移到对话区。
+      serverQueuedPrompts.value = serverQueuedPrompts.value.map(item => (
+        item.id === command.id ? { ...item, priority: PromptPriority.ASAP } : item
+      ));
+    }
     try {
       const items = await changeConversationPrompt(project, number, id, command);
       if (token !== enterToken || runId.value !== id) return;
+      if (optimisticId) {
+        optimisticPrompts.value = optimisticPrompts.value.filter(item => item.id !== optimisticId);
+      }
       applyQueue(items);
       return true;
     } catch (error) {
       if (token !== enterToken) return;
+      if (optimisticId) {
+        optimisticPrompts.value = optimisticPrompts.value.filter(item => item.id !== optimisticId);
+      } else if (runId.value === id) {
+        serverQueuedPrompts.value = prevQueue;
+      }
       restore();
       let message = error instanceof Error ? error.message : '操作失败，请确认后重试';
       if (isApiError(error, ApiErrorCode.PROMPT_QUEUE_FULL)) message = '队列已满，请先删除部分消息';
       Message({ theme: 'warning', message });
       await refreshQueue();
     } finally {
+      if (optimisticId) {
+        optimisticPrompts.value = optimisticPrompts.value.filter(item => item.id !== optimisticId);
+      }
       if (token === enterToken) changingPrompt.value = false;
     }
   };
@@ -2026,6 +2060,7 @@ export const useProjectStore = defineStore('project', () => {
     runId.value = null;
     serverQueuedPrompts.value = [];
     pendingPrompts.value = [];
+    optimisticPrompts.value = [];
     awaitingRunStart.value = true;
 
     // 本轮开始输出或已经失败后就不再提示：迟到的状态查询不能把提示又盖回去。

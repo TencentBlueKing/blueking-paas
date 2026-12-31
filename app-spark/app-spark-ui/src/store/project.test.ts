@@ -268,8 +268,13 @@ test('刷新从运行状态恢复队列，提优和撤回后用返回的队列�
   handlers.streamConversationRun = () => controlledSse().response;
   await store.enterProject(PROJECT, NUMBER);
   assert.deepEqual(store.queuedPrompts, [prompt]);
-  handlers.changeConversationPrompt = () => [{ ...prompt, priority: 'asap' }];
-  await store.changePrompt({ id: prompt.id, action: 'promote' });
+  let resolvePromote!: (items: typeof prompt[]) => void;
+  handlers.changeConversationPrompt = () => new Promise((resolve) => { resolvePromote = resolve; });
+  const promoting = store.changePrompt({ id: prompt.id, action: 'promote' });
+  // 接口未返回时先乐观切换为 asap，让消息立刻进入对话区。
+  assert.equal(store.queuedPrompts[0].priority, 'asap');
+  resolvePromote([{ ...prompt, priority: 'asap' }]);
+  await promoting;
   assert.equal(store.queuedPrompts[0].priority, 'asap');
   handlers.changeConversationPrompt = () => [];
   assert.equal(await store.changePrompt({ id: prompt.id, action: 'remove' }), true);
@@ -287,6 +292,9 @@ test('投递先于入队响应到达时不重复排队，回放时也只有一�
   let accept!: (items: typeof prompt[]) => void;
   handlers.changeConversationPrompt = () => new Promise((resolve) => { accept = resolve; });
   const pending = store.changePrompt({ content: prompt.content, priority: 'when_idle' });
+  // 请求发出后立即乐观进入队列，不出现空白闪烁。
+  assert.equal(store.queuedPrompts.length, 1);
+  assert.equal(store.queuedPrompts[0].content, prompt.content);
   const delivery = {
     type: 'ACTIVITY_SNAPSHOT',
     activityType: 'pydantic_ai_enqueued_messages',

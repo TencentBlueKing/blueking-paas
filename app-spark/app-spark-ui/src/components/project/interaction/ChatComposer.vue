@@ -69,10 +69,10 @@
         </button>
       </div>
     </div>
-    <details v-if="running && queuedPrompts.length" class="prompt-queue" open>
-      <summary aria-live="polite">队列 {{ queuedPrompts.length }}</summary>
+    <details v-if="running && idleQueuedPrompts.length" class="prompt-queue" open>
+      <summary aria-live="polite">队列 {{ idleQueuedPrompts.length }}</summary>
       <div class="prompt-list">
-        <div v-for="item in queuedPrompts" :key="item.id" class="prompt-row">
+        <div v-for="item in idleQueuedPrompts" :key="item.id" class="prompt-row">
           <span class="prompt-text" :title="item.content">{{ item.content }}</span>
           <div class="prompt-actions">
             <button
@@ -282,6 +282,10 @@ const modelCatalogStore = useModelCatalogStore();
 const projectStore = useProjectStore();
 const { projectId, conversationNumber, draft, queuedPrompts, canPrompt } = storeToRefs(projectStore);
 const queueDisabled = computed(() => props.disabled || !canPrompt.value);
+// 立即引导（asap）的消息直接展示在对话区末尾，这里只保留等待本轮结束的排队项。
+const idleQueuedPrompts = computed(() => (
+  queuedPrompts.value.filter(item => item.priority === PromptPriority.WHEN_IDLE)
+));
 const {
   attachments,
   attachmentLimitReached,

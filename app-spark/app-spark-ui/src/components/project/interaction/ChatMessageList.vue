@@ -120,6 +120,15 @@
       </div>
     </article>
     <article
+      v-for="item in asapPrompts"
+      :key="item.id"
+      class="chat-message chat-message--user"
+    >
+      <p class="chat-message__text">
+        {{ item.content }}
+      </p>
+    </article>
+    <article
       v-if="awaitingFirstReply"
       class="chat-message chat-message--assistant"
     >
@@ -171,7 +180,7 @@
 import { computed, ref } from 'vue';
 import { Done } from 'bkui-vue/lib/icon';
 import AppIcon from '@/components/AppIcon.vue';
-import type { DeliveryHint } from '@/http/types';
+import type { DeliveryHint, QueuedPrompt } from '@/http/types';
 import { currentTurnAssistant, messageHasContent } from '@/services/agent/ag-ui';
 import type { ProjectStatus } from '@/store/project';
 import AskUserBlock from './AskUserBlock.vue';
@@ -185,6 +194,8 @@ import type { ChatAskUserState, ChatMessage } from './types';
 
 const props = defineProps<{
   messages: ChatMessage[];
+  /** 已触发立即引导、正在等待下一次模型调用接住的消息，先直接画在对话区末尾。 */
+  asapPrompts?: QueuedPrompt[];
   status?: ProjectStatus;
   /** 当前仍由服务端挂起的 tool_call_id，用于给消息流中的历史摘要标记当前状态。 */
   pendingAskUserIds?: string[];
@@ -231,8 +242,10 @@ const liveMessageId = computed(() => (
  * 本页发出的一轮会先摆好一条空的助手消息，不会走到这里；刷新页面或从别处切进来时，模型还没开口
  * 的那一轮在历史里只有用户那句话，得替它摆等待标记，否则只剩输入框上的「正在回复」。
  */
+const hasAsapPrompts = computed(() => Boolean(props.asapPrompts?.length));
+
 const awaitingFirstReply = computed(() => (
-  props.status !== 'idle' && lastMessage.value?.role === 'user'
+  props.status !== 'idle' && (lastMessage.value?.role === 'user' || hasAsapPrompts.value)
 ));
 
 const pendingText = computed(() => (
@@ -254,7 +267,8 @@ const showUnconfirmedNotice = computed(() => (
  * 状态点，下面不必再挂一颗。
  */
 const isPending = (message: ChatMessage) => (
-  message.id === liveMessageId.value
+  !hasAsapPrompts.value
+  && message.id === liveMessageId.value
   && (Boolean(message.progress) || !messageHasContent(message))
 );
 </script>

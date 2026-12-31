@@ -32,8 +32,8 @@ from uuid import uuid4
 
 import httpx2
 
-from app_spark_api.agent.runtime.constants import PreviewStartOutcome
-from app_spark_api.agent.runtime.entities import EventPage, RuntimeHealth
+from app_spark_api.agent.runtime.constants import PreviewStartOutcome, PromptChangeFailure
+from app_spark_api.agent.runtime.entities import EventPage, RuntimeHealth, parse_queued_prompts
 from app_spark_api.agent.runtime.exceptions import (
     AgentAskUserConflictError,
     AgentAskUserValidationError,
@@ -60,7 +60,12 @@ PREVIEW_PORT_TAKEN_CODE = "port_taken"
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 
-    from app_spark_api.agent.runtime.entities import AgentRuntimeHandle, AskUserResponseInput, AttachmentInput
+    from app_spark_api.agent.runtime.entities import (
+        AgentRuntimeHandle,
+        AskUserResponseInput,
+        AttachmentInput,
+        QueuedPrompt,
+    )
 
 # What the AG-UI protocol asks for when it wants the event stream rather than a buffered body.
 SSE_HEADERS = {"Accept": "text/event-stream", "Content-Type": "application/json"}
@@ -435,6 +440,32 @@ class AgentRuntimeClient:
         raise AgentUnavailableError(
             f"The Agent Runtime refused to stream run {run_id} with {response.status_code}: {detail}"
         )
+
+    async def change_prompt(
+        self, run_id: str, command: dict[str, Any]
+    ) -> tuple[QueuedPrompt, ...] | PromptChangeFailure:
+        """修改指定轮次的队列，返回最新队列或操作失败的原因。"""
+
+        try:
+            async with self._new_http_client(self._timeout_seconds) as client:
+                response = await client.post(f"/runs/{run_id}/prompts", json=command)
+            if response.status_code == HTTPStatus.OK:
+                return parse_queued_prompts(response.json())
+
+        except (httpx2.HTTPError, json.JSONDecodeError) as exc:
+            raise AgentUnavailableError(f"Could not change prompts on run {run_id}: {exc}") from exc
+
+        # 即使本轮还在运行，消息也可能在修改请求到达前就已投递。
+        if response.status_code == HTTPStatus.CONFLICT:
+            return PromptChangeFailure.PROMPT_NOT_PENDING
+
+        if response.status_code == HTTPStatus.NOT_FOUND:
+            return PromptChangeFailure.RUN_ENDED
+
+        if response.status_code == HTTPStatus.TOO_MANY_REQUESTS:
+            return PromptChangeFailure.QUEUE_FULL
+
+        raise AgentUnavailableError(f"Runtime refused prompt change for run {run_id}: {response.status_code}")
 
     async def stop_run(self, run_id: str) -> bool:
         """Ask the Runtime to stop the run in progress, without waiting for it to wind down.

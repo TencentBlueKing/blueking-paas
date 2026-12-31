@@ -6,7 +6,7 @@ AttachmentMaterializer 在一轮开始前把本轮和上下文里还引用着的
 .app-spark/attachments 下。这个目录在平台的 git 排除规则里，不会被提交，也不进发布包；
 换了沙箱、工作区从 git 恢复后它是空的，下一轮会按上下文里的引用补齐。
 
-AttachmentResolver 在 wrap_model_request 里复制一份消息，把每个引用换成一行说明（文件名、类型、
+AttachmentResolver 在 prepare_model_request 里复制一份消息，把每个引用换成一行说明（文件名、类型、
 大小和工作区里的路径），模型用文件工具按需去读。最近几轮里的图片在能看图的模型上另外直接附上字节。
 换过的那份不进历史。不放在 before_model_request：那里改过的消息会写回历史，TranscriptRecorder
 还会把它当成一次压缩，立即提交出去。
@@ -23,14 +23,13 @@ from typing import Any
 from uuid import UUID
 
 from pydantic_ai import RunContext
-from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, WrapModelRequestHandler
+from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
 from pydantic_ai.messages import (
     BinaryContent,
     FileUrl,
     ImageUrl,
     ModelMessage,
     ModelRequest,
-    ModelResponse,
     TextContent,
     UserContent,
     UserPromptPart,
@@ -274,29 +273,15 @@ class AttachmentResolver(AbstractCapability[Any]):
         """Run innermost, so no other capability ever sees the swapped-in content."""
         return CapabilityOrdering(position="innermost")
 
-    async def wrap_model_request(
-        self,
-        ctx: RunContext[Any],
-        *,
-        request_context: ModelRequestContext,
-        handler: WrapModelRequestHandler,
-    ) -> ModelResponse:
-        """Hand the model a copy of the request whose file references are resolved."""
-        messages = self.resolve_messages(request_context.messages)
-        if messages is request_context.messages:
-            return await handler(request_context)
+    async def prepare_model_request(
+        self, ctx: RunContext[Any], request_context: ModelRequestContext
+    ) -> ModelRequestContext:
+        """Resolve attachment references for this attempt without changing the stored history."""
 
-        # 新建而不是改传进来的那份：after_model_request 拿到的是原来那份，改了它，
-        # TranscriptRecorder 就会把换进来的内容当成压缩结果提交进上下文。
-        sent = ModelRequestContext(
-            model=request_context.model,
-            messages=messages,
-            model_settings=request_context.model_settings,
-            model_request_parameters=request_context.model_request_parameters,
-        )
-        sent.model_id = request_context.model_id
-        sent.streaming = request_context.streaming
-        return await handler(sent)
+        # 框架在 before_model_request 结束后还会投递一次引导消息，提前解析会漏掉这批附件。
+        # 这里只替换本次请求的消息，ctx.messages 保留原引用，重试和后续轮次都能重新解析。
+        request_context.messages = self.resolve_messages(request_context.messages)
+        return request_context
 
     def resolve_messages(self, messages: list[ModelMessage]) -> list[ModelMessage]:
         """Return a copy with file references resolved and text-only prompts collapsed to strings."""

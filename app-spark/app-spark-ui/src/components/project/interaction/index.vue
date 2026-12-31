@@ -46,6 +46,7 @@
       </div>
       <ChatMessageList
         :messages="messages"
+        :asap-prompts="asapPrompts"
         :status="status"
         :pending-ask-user-ids="pendingAskUserIds"
         :delivery-hint="deliveryHint"
@@ -66,9 +67,8 @@
       ref="composerRef"
       :disabled="composerDisabled"
       :enable-upload="true"
-      :hint="composerHint"
       :placeholder="composerPlaceholder"
-      :running="status !== 'idle'"
+      :running="running"
       :can-stop="canStop"
       @send="handleSend"
       @stop="handleStop"
@@ -97,7 +97,7 @@ import { storeToRefs } from 'pinia';
 import Message from '@/common/message';
 import AppIcon from '@/components/AppIcon.vue';
 import AppBreadcrumb from '@/components/project/header/AppBreadcrumb.vue';
-import type { AskUserResponseInput } from '@/http/types';
+import { PromptPriority, type AskUserResponseInput } from '@/http/types';
 import { useModelCatalogStore } from '@/store/model-catalog';
 import AskUserDock from './AskUserDock.vue';
 import ChatComposer from './ChatComposer.vue';
@@ -110,6 +110,7 @@ const modelCatalogStore = useModelCatalogStore();
 const {
   projectId,
   messages,
+  queuedPrompts,
   status,
   busy,
   conversationNumber,
@@ -123,10 +124,15 @@ const {
   viewingArchive,
   canReturnToLive,
   canStop,
+  canPrompt,
   stopping,
+  changingPrompt,
 } = storeToRefs(projectStore);
 const scrollerRef = ref<HTMLElement>();
 const composerRef = ref<InstanceType<typeof ChatComposer>>();
+const asapPrompts = computed(() => (
+  queuedPrompts.value.filter(item => item.priority === PromptPriority.ASAP)
+));
 const pinnedToBottom = ref(true);
 const loadEarlierFailed = ref(false);
 /** 距顶部小于该阈值且正在向上滚动时预加载更早历史，减少撞顶停顿。 */
@@ -149,26 +155,20 @@ onBeforeUnmount(clearPendingImageCleanups);
 const pendingAskUserIds = computed(() => pendingQuestions.value.map(item => item.tool_call_id));
 const askUserContextKey = computed(() => `${projectId.value}:${conversationNumber.value ?? ''}`);
 
+const running = computed(() => status.value !== 'idle' || changingPrompt.value);
 const composerDisabled = computed(() => (
-  busy.value || !isLive.value || !conversationNumber.value
+  entering.value || (!running.value && busy.value) || !isLive.value || !conversationNumber.value
 ));
 
 const canInteractWithMessageActions = computed(() => (
-  !composerDisabled.value && !viewingArchive.value
+  !busy.value && !composerDisabled.value && !viewingArchive.value
 ));
 
-const composerPlaceholder = computed(() => (
-  hasPendingQuestions.value
-    ? '可在上方卡片确认细节，或直接输入新消息继续'
-    : undefined
-));
-
-const composerHint = computed(() => {
-  if (!conversationNumber.value) return '正在准备会话…';
-  if (!isLive.value) return '归档会话只能查看，不能发送消息';
+const composerPlaceholder = computed(() => {
   if (stopping.value) return '正在停止…';
-  if (busy.value) return '正在回复，完成后可以继续';
-  return 'Shift + Enter 换行';
+  if (running.value) return (canPrompt.value || changingPrompt.value) ? '继续输入…' : '正在准备…';
+  if (hasPendingQuestions.value) return '可在上方卡片确认细节，或直接输入新消息继续';
+  return undefined;
 });
 
 const distanceFromBottom = (el: HTMLElement) => (
@@ -242,7 +242,7 @@ const handleStop = () => {
   void projectStore.stopRun();
 };
 
-watch(messages, async () => {
+watch([messages, asapPrompts], async () => {
   if (restoringScroll) return;
   await nextTick();
   if (restoringScroll) return;

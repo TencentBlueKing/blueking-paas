@@ -60,7 +60,6 @@
           >
             图片已不可用
           </div>
-          <figcaption v-if="block.filename">{{ block.filename }}</figcaption>
         </figure>
         <a
           v-else-if="block.type === 'file' && block.href"
@@ -120,6 +119,67 @@
       </div>
     </article>
     <article
+      v-for="item in asapPrompts"
+      :key="item.id"
+      class="chat-message chat-message--user"
+    >
+      <p v-if="item.content" class="chat-message__text">
+        {{ item.content }}
+      </p>
+      <template v-for="(block, index) in asapAttachmentBlocks(item)" :key="index">
+        <figure v-if="block.type === 'image'" class="chat-message__image">
+          <button
+            v-if="block.src"
+            type="button"
+            class="chat-message__image-trigger"
+            :aria-label="`放大预览 ${block.filename || '会话图片'}`"
+            @click="previewImage = {
+              src: block.src,
+              alt: block.filename || '会话图片',
+            }"
+          >
+            <img
+              class="chat-message__thumb"
+              :src="block.src"
+              :alt="block.filename || '会话图片'"
+            >
+          </button>
+          <div
+            v-else
+            class="chat-message__image-unavailable"
+            role="img"
+            :aria-label="block.filename ? `${block.filename} 已不可用` : '图片已不可用'"
+          >
+            图片已不可用
+          </div>
+        </figure>
+        <a
+          v-else-if="block.type === 'file' && block.href"
+          class="chat-message__file"
+          :href="block.href"
+          :download="block.filename || ''"
+        >
+          <AppIcon name="file" />
+          <span>
+            <strong>{{ block.filename || '附件' }}</strong>
+            <small v-if="block.size != null">{{ formatAttachmentSize(block.size) }}</small>
+          </span>
+          <AppIcon class="chat-message__file-download" name="download" />
+        </a>
+        <div
+          v-else-if="block.type === 'file'"
+          class="chat-message__file is-unavailable"
+          role="status"
+        >
+          <AppIcon name="file" />
+          <span>
+            <strong>{{ block.filename || '附件' }}</strong>
+            <small>文件已不可用</small>
+          </span>
+        </div>
+      </template>
+    </article>
+    <article
       v-if="awaitingFirstReply"
       class="chat-message chat-message--assistant"
     >
@@ -171,11 +231,12 @@
 import { computed, ref } from 'vue';
 import { Done } from 'bkui-vue/lib/icon';
 import AppIcon from '@/components/AppIcon.vue';
-import type { DeliveryHint } from '@/http/types';
+import type { DeliveryHint, QueuedPrompt } from '@/http/types';
 import { currentTurnAssistant, messageHasContent } from '@/services/agent/ag-ui';
 import type { ProjectStatus } from '@/store/project';
 import AskUserBlock from './AskUserBlock.vue';
-import { formatAttachmentSize } from './attachment';
+import { formatAttachmentSize, isImageAttachmentMimeType } from './attachment';
+import { toAttachmentBlock } from './message-attachment';
 import ImageLightbox from './ImageLightbox.vue';
 import SparkPending from './SparkPending.vue';
 import ReasoningBlock from './ReasoningBlock.vue';
@@ -185,6 +246,8 @@ import type { ChatAskUserState, ChatMessage } from './types';
 
 const props = defineProps<{
   messages: ChatMessage[];
+  /** 已触发立即引导、正在等待下一次模型调用接住的消息，先直接画在对话区末尾。 */
+  asapPrompts?: QueuedPrompt[];
   status?: ProjectStatus;
   /** 当前仍由服务端挂起的 tool_call_id，用于给消息流中的历史摘要标记当前状态。 */
   pendingAskUserIds?: string[];
@@ -231,8 +294,19 @@ const liveMessageId = computed(() => (
  * 本页发出的一轮会先摆好一条空的助手消息，不会走到这里；刷新页面或从别处切进来时，模型还没开口
  * 的那一轮在历史里只有用户那句话，得替它摆等待标记，否则只剩输入框上的「正在回复」。
  */
+const hasAsapPrompts = computed(() => Boolean(props.asapPrompts?.length));
+
+const asapAttachmentBlocks = (item: QueuedPrompt) => (
+  (item.attachments ?? []).map(attachment => toAttachmentBlock({
+    kind: isImageAttachmentMimeType(attachment.mime_type) ? 'image' : 'file',
+    filename: attachment.filename,
+    size: attachment.size,
+    url: attachment.url,
+  }))
+);
+
 const awaitingFirstReply = computed(() => (
-  props.status !== 'idle' && lastMessage.value?.role === 'user'
+  props.status !== 'idle' && (lastMessage.value?.role === 'user' || hasAsapPrompts.value)
 ));
 
 const pendingText = computed(() => (
@@ -254,7 +328,8 @@ const showUnconfirmedNotice = computed(() => (
  * 状态点，下面不必再挂一颗。
  */
 const isPending = (message: ChatMessage) => (
-  message.id === liveMessageId.value
+  !hasAsapPrompts.value
+  && message.id === liveMessageId.value
   && (Boolean(message.progress) || !messageHasContent(message))
 );
 </script>
@@ -494,17 +569,6 @@ const isPending = (message: ChatMessage) => (
   background: #f5f7fa;
   border: 1px dashed #c9ced8;
   border-radius: 8px;
-}
-
-.chat-message__image figcaption {
-  max-width: 240px;
-  margin-top: 4px;
-  overflow: hidden;
-  color: #7a8494;
-  font-size: 11px;
-  line-height: 16px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .chat-message__file {

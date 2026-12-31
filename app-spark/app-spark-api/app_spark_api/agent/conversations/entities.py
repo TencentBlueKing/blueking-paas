@@ -22,6 +22,7 @@ from uuid import UUID
 from ninja import Field, Schema
 from pydantic import StringConstraints, model_validator
 
+from app_spark_api.agent.runtime.constants import PromptEditAction, PromptPriority
 from app_spark_api.agent.runtime.entities import AskUserAnswerInput, AskUserResponseInput, PendingQuestion
 
 # 用户单轮输入的字符上限。
@@ -155,6 +156,44 @@ class DeliveryHint(StrEnum):
     UNCONFIRMED = "unconfirmed"
 
 
+class PromptAttachmentResponse(Schema):
+    """排队输入携带的单个附件展示信息。"""
+
+    id: UUID
+    filename: str
+    mime_type: str
+    size: int
+    url: str
+
+
+class AddPrompt(Schema, extra="forbid"):
+    content: Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_RUN_CONTENT_LENGTH)] = ""
+    priority: PromptPriority
+    attachment_ids: list[UUID] = Field(default_factory=list, max_length=MAX_ATTACHMENTS_PER_RUN)
+
+    @model_validator(mode="after")
+    def check_has_input(self) -> Self:
+        if not self.content and not self.attachment_ids:
+            raise ValueError("content and attachment_ids cannot both be empty")
+
+        if len(set(self.attachment_ids)) != len(self.attachment_ids):
+            raise ValueError("attachment_ids contains duplicates")
+
+        return self
+
+
+class EditPrompt(Schema, extra="forbid"):
+    id: str = Field(min_length=1, max_length=64)
+    action: PromptEditAction
+
+
+class QueuedPromptResponse(Schema):
+    id: str
+    content: str
+    priority: PromptPriority
+    attachments: list[PromptAttachmentResponse] = Field(default_factory=list)
+
+
 class RuntimeStateResponse(Schema):
     """一个会话，包含服务端的持久化状态如上下文版本、UI 事件游标等。
 
@@ -215,6 +254,7 @@ class RuntimeStateResponse(Schema):
             "unconfirmed 表示已超过等待上限且仍无运行或回写证据；null 表示无需等待"
         ),
     )
+    queued_prompts: list[QueuedPromptResponse] = Field(default_factory=list, description="当前轮次尚未投递的输入")
 
 
 class PreviewResponse(Schema):

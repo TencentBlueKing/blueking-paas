@@ -53,3 +53,21 @@ class PreviewStartOutcome(StrEnum):
     STARTING = "starting"
     # 工作区里还没有能启动的项目，比如项目刚建、模型还没写出代码。不是失败：等模型写完，它自己会拉起。
     NO_PROJECT = "no_project"
+
+
+class PromptPriority(StrEnum):
+    WHEN_IDLE = "when_idle"
+    ASAP = "asap"
+
+
+class PromptEditAction(StrEnum):
+    PROMOTE = "promote"
+    REMOVE = "remove"
+
+
+class PromptChangeFailure(StrEnum):
+    """修改消息队列失败的原因。"""
+
+    RUN_ENDED = "ended"
+    PROMPT_NOT_PENDING = "not_pending"
+    QUEUE_FULL = "full"

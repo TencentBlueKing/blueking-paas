@@ -10,7 +10,6 @@ from ag_ui.core import BaseEvent
 from fastapi.testclient import TestClient
 
 from app_spark_agent.server import routes
-from app_spark_agent.state import AppendLog
 from tests.api.support import ApiFactory, drain_channel, run_turn
 from tests.support.fake_models import probe, tool_calling_model
 
@@ -72,8 +71,8 @@ def test_a_run_whose_stream_breaks_still_ends_in_the_stored_log(
     log, not the stream it missed, and must see the run end."""
     recording = routes.record_ui_events
 
-    async def breaking(stream: AsyncIterator[BaseEvent], *, log: AppendLog, run_id: str) -> AsyncIterator[BaseEvent]:
-        recorded = cast(AsyncGenerator[BaseEvent], recording(stream, log=log, run_id=run_id))
+    async def breaking(stream: AsyncIterator[BaseEvent], **kwargs: Any) -> AsyncIterator[BaseEvent]:
+        recorded = cast(AsyncGenerator[BaseEvent], recording(stream, **kwargs))
         try:
             yield await anext(recorded)
             # The recorder stores an event once the next one is asked for; break only after that.

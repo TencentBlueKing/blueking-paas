@@ -8,7 +8,7 @@ turn early is to ask for it, by name, with ``POST /runs/{run_id}/stop``.
 import asyncio
 import json
 import time
-from contextlib import AbstractAsyncContextManager
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
@@ -16,7 +16,13 @@ from uuid import uuid4
 import httpx2
 import pytest
 from fastapi import FastAPI
+from pydantic_ai import RunContext
+from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.messages import BinaryContent, ModelMessage, SystemPromptPart, UserPromptPart
+from pydantic_ai.models import ModelRequestContext
+from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 
+from app_spark_agent.control_plane import AttachmentMeta, AttachmentSource
 from app_spark_agent.server.runtime import ConversationRuntime
 from tests.api.support import (
     AUTH_HEADERS,
@@ -177,6 +183,324 @@ async def test_health_names_the_run_in_progress(tmp_path: Path) -> None:
         assert (await client.get("/health")).json()["run_id"] is None
 
 
+async def test_prompts_follow_real_model_requests_and_only_delivered_text_is_streamed(tmp_path: Path) -> None:
+    started, proceed, delivered, finish = (asyncio.Event() for _ in range(4))
+    seen: list[list[object]] = []
+
+    async def probe(ctx: RunContext[None]) -> str:
+        # 工具入队的内部提醒不能出现在发给前端的事件流里。
+        ctx.enqueue(SystemPromptPart(content="internal reminder"))
+        return "done"
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        seen.append([part.content for msg in messages for part in msg.parts if isinstance(part, UserPromptPart)])
+        if len(seen) == 1:
+            started.set()
+            await proceed.wait()
+            yield {0: DeltaToolCall(name="probe", json_args="{}", tool_call_id="probe-1")}
+            return
+
+        # 暂停第二次模型调用，确保修改失败是因为消息已投递，而不是本轮已结束。
+        if len(seen) == 2:
+            delivered.set()
+            await finish.wait()
+
+        yield "done"
+
+    test_client = build_test_client(tmp_path, model=FunctionModel(stream_function=stream), tools=[probe])
+    run_id = str(uuid4())
+    url = f"/runs/{run_id}/prompts"
+    async with http_client(test_client) as client, asyncio.timeout(BUSY_TIMEOUT_SECONDS):
+
+        async def enqueue(text: str, priority: str = "when_idle") -> str:
+            response = await client.post(url, json={"content": text, "priority": priority})
+            return str(response.json()[-1]["id"])
+
+        streaming = asyncio.create_task(post_run(client, run_id=run_id))
+        await started.wait()
+        idle = await enqueue("later")
+        promoted = await enqueue("first")
+        removed = await enqueue("unused")
+        urgent = await enqueue("now", "asap")
+        assert (await client.post(url, json={"id": promoted, "action": "promote"})).status_code == 200
+        assert (await client.post(url, json={"id": removed, "action": "remove"})).status_code == 200
+        queue = (await client.get("/health")).json()["queued_prompts"]
+        assert [item["id"] for item in queue] == [idle, promoted, urgent]
+        assert "ACTIVITY_SNAPSHOT" not in await ui_event_types(client)
+
+        proceed.set()
+        await delivered.wait()
+        assert (await client.post(url, json={"id": promoted, "action": "remove"})).status_code == 409
+        finish.set()
+        events = sse_events((await streaming).text)
+        assert events[-1]["type"] == "RUN_FINISHED"
+        assert (await client.get("/health")).json()["queued_prompts"] == []
+
+        expected = ["hello", "first", "now", "later"]
+
+        # 工具提醒可能被转成带标签的用户文本，所以这里只比较提醒之前的消息。
+        assert [request[:3] for request in seen] == [expected[:1], expected[:3], expected[:3]]
+        assert "later" not in seen[1]
+        assert seen[2][-1] == "later"
+
+        transcript = [row["message"] for row in (await client.get("/log")).json()["records"]]
+        context = (await client.get("/context")).json()["messages"]
+
+        # 仅凭回执无法确认下一轮和冷启动回放能否读到追加内容，还要检查原始记录和上下文。
+        for history in (transcript, context):
+            assert [p["content"] for m in history for p in m["parts"] if p["part_kind"] == "user-prompt"] == expected
+
+        stored = [row["event"] for row in (await client.get("/ui-events")).json()["records"]]
+        receipts = [event for event in events if event["type"] == "ACTIVITY_SNAPSHOT"]
+        assert receipts == [event for event in stored if event["type"] == "ACTIVITY_SNAPSHOT"]
+        assert [event["messageId"] for event in receipts] == [promoted, urgent, idle]
+        assert [event["content"]["messages"][0]["content"] for event in receipts] == expected[1:]
+
+
+async def test_when_idle_prompts_drain_one_by_one_and_keep_ids(tmp_path: Path) -> None:
+    first_started, release_first, second_started, release_second = (asyncio.Event() for _ in range(4))
+    seen: list[list[object]] = []
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        seen.append([part.content for msg in messages for part in msg.parts if isinstance(part, UserPromptPart)])
+        if len(seen) == 1:
+            first_started.set()
+            await release_first.wait()
+        elif len(seen) == 2:
+            second_started.set()
+            await release_second.wait()
+
+        yield f"reply-{len(seen)}"
+
+    test_client = build_test_client(tmp_path, model=FunctionModel(stream_function=stream))
+    run_id = str(uuid4())
+    url = f"/runs/{run_id}/prompts"
+    async with http_client(test_client) as client, asyncio.timeout(BUSY_TIMEOUT_SECONDS):
+        streaming = asyncio.create_task(post_run(client, run_id=run_id))
+        await first_started.wait()
+
+        first_idle = (await client.post(url, json={"content": "first idle", "priority": "when_idle"})).json()[-1]["id"]
+        second_idle = (await client.post(url, json={"content": "second idle", "priority": "when_idle"})).json()[-1][
+            "id"
+        ]
+        release_first.set()
+
+        # 第一条排队消息出队后，第二条仍留在队列里且保留原 ID，等第一条彻底回复完再出队。
+        await second_started.wait()
+        assert (await client.get("/health")).json()["queued_prompts"] == [
+            {"id": second_idle, "content": "second idle", "priority": "when_idle"}
+        ]
+        release_second.set()
+
+        events = sse_events((await streaming).text)
+        assert events[-1]["type"] == "RUN_FINISHED"
+        assert (await client.get("/health")).json()["queued_prompts"] == []
+        assert seen == [
+            ["hello"],
+            ["hello", "first idle"],
+            ["hello", "first idle", "second idle"],
+        ]
+
+        receipts = [event for event in events if event["type"] == "ACTIVITY_SNAPSHOT"]
+        assert [event["messageId"] for event in receipts] == [first_idle, second_idle]
+        assert [event["content"]["messages"][0]["content"] for event in receipts] == ["first idle", "second idle"]
+
+
+def assert_prompt_attachments_resolved(prompt: UserPromptPart, png_bytes: bytes) -> None:
+    """模型应收到图片字节和文件说明，不能收到工作区内部引用。"""
+
+    assert not isinstance(prompt.content, str)
+    assert any(isinstance(item, BinaryContent) and item.data == png_bytes for item in prompt.content)
+    assert any(isinstance(item, str) and "style.css" in item for item in prompt.content)
+
+
+@pytest.mark.parametrize("promote", [False, True], ids=["when_idle", "steer-before-next-model-call"])
+async def test_queued_prompt_with_attachments_materializes_and_streams_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, promote: bool
+) -> None:
+    started, proceed = (asyncio.Event() for _ in range(2))
+    seen: list[list[UserPromptPart]] = []
+    image_id = str(uuid4())
+    file_id = str(uuid4())
+    png_bytes = b"\x89PNG\r\n\x1a\n"
+    txt_bytes = b"color: gold;\n"
+
+    async def fetch_attachment(attachment_id: str) -> tuple[AttachmentMeta, bytes]:
+        if attachment_id == image_id:
+            return (
+                AttachmentMeta(
+                    filename="mock.png",
+                    mime_type="image/png",
+                    size=len(png_bytes),
+                    source=AttachmentSource(url="https://storage.example.com/mock.png", authenticated=False),
+                ),
+                png_bytes,
+            )
+
+        return (
+            AttachmentMeta(
+                filename="style.css",
+                mime_type="text/css",
+                size=len(txt_bytes),
+                source=AttachmentSource(url="https://storage.example.com/style.css", authenticated=False),
+            ),
+            txt_bytes,
+        )
+
+    async def probe() -> str:
+        return "done"
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        seen.append([part for msg in messages for part in msg.parts if isinstance(part, UserPromptPart)])
+        if len(seen) == 1:
+            started.set()
+            await proceed.wait()
+
+            # 引导发生在当前任务还没完成时，必须走工具返回后的模型请求，不能等空闲出队。
+            if promote:
+                yield {0: DeltaToolCall(name="probe", json_args="{}", tool_call_id="probe-1")}
+                return
+
+        yield f"reply-{len(seen)}"
+
+    test_client = build_test_client(tmp_path, model=FunctionModel(stream_function=stream), tools=[probe])
+    app = cast(FastAPI, test_client.app)
+    runtime: ConversationRuntime = app.state.conversation_runtime
+    monkeypatch.setattr(runtime.attachments, "_fetch", fetch_attachment)
+    run_id = str(uuid4())
+    url = f"/runs/{run_id}/prompts"
+
+    async with http_client(test_client) as client, asyncio.timeout(BUSY_TIMEOUT_SECONDS):
+        streaming = asyncio.create_task(post_run(client, run_id=run_id))
+        await started.wait()
+
+        # 纯附件消息（content 为空）与图文混合消息都允许入队，非法 URL 应被拒绝。
+        bad = await client.post(
+            url,
+            json={
+                "content": "",
+                "priority": "asap",
+                "attachments": [
+                    {
+                        "id": image_id,
+                        "url": "https://evil.example.com/mock.png",
+                        "filename": "mock.png",
+                        "mime_type": "image/png",
+                        "size": len(png_bytes),
+                    }
+                ],
+            },
+        )
+        assert bad.status_code == 422
+
+        queued = await client.post(
+            url,
+            json={
+                "content": "",
+                "priority": "when_idle",
+                "attachments": [
+                    {
+                        "id": image_id,
+                        "url": f"app-spark-attachment://{image_id}",
+                        "filename": "mock.png",
+                        "mime_type": "image/png",
+                        "size": len(png_bytes),
+                    },
+                    {
+                        "id": file_id,
+                        "url": f"app-spark-attachment://{file_id}",
+                        "filename": "style.css",
+                        "mime_type": "text/css",
+                        "size": len(txt_bytes),
+                    },
+                ],
+            },
+        )
+        assert queued.status_code == 200, queued.text
+        prompt_entry = queued.json()[-1]
+        assert prompt_entry["content"] == ""
+        assert prompt_entry["attachments"] == [
+            {"id": image_id, "filename": "mock.png", "mime_type": "image/png", "size": len(png_bytes)},
+            {"id": file_id, "filename": "style.css", "mime_type": "text/css", "size": len(txt_bytes)},
+        ]
+        # 入队时已经下载到工作区。
+        assert runtime.attachments.find(image_id) is not None
+        assert runtime.attachments.find(file_id) is not None
+
+        if promote:
+            promoted = await client.post(url, json={"id": prompt_entry["id"], "action": "promote"})
+            assert promoted.json() == [{**prompt_entry, "priority": "asap"}]
+
+        proceed.set()
+        events = sse_events((await streaming).text)
+        assert events[-1]["type"] == "RUN_FINISHED"
+
+        assert_prompt_attachments_resolved(seen[1][-1], png_bytes)
+
+        # 模型拿到字节，但下一轮仍需按原引用和模型能力重新解析。
+        context = (await client.get("/context")).text
+        assert f"app-spark-attachment://{image_id}" in context
+        assert "binary-content" not in context
+
+        # 实时 SSE 和落库回放的 ACTIVITY_SNAPSHOT 都带有附件元信息。
+        receipts = [event for event in events if event["type"] == "ACTIVITY_SNAPSHOT"]
+        assert len(receipts) == 1
+        assert receipts[0]["content"]["attachments"] == prompt_entry["attachments"]
+        stored = [row["event"] for row in (await client.get("/ui-events")).json()["records"]]
+        assert [event for event in stored if event["type"] == "ACTIVITY_SNAPSHOT"] == receipts
+
+
+async def test_prompt_requests_require_auth_and_an_accepting_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    starting, preparing, saving = (asyncio.Event() for _ in range(3))
+    proceed = asyncio.Queue[None]()
+
+    class PauseOpening(AbstractCapability[None]):
+        # before_model_request 前后各有一次投递机会，两次追加的消息都应进入首次请求。
+        async def before_run(self, ctx: RunContext[None]) -> None:
+            starting.set()
+            await proceed.get()
+
+        async def before_model_request(
+            self, ctx: RunContext[None], request_context: ModelRequestContext
+        ) -> ModelRequestContext:
+            preparing.set()
+            await proceed.get()
+            return request_context
+
+    async def save(self: ConversationRuntime, **kwargs: Any) -> None:
+        saving.set()
+        await proceed.get()
+
+    monkeypatch.setattr(ConversationRuntime, "save_workspace", save)
+    run_id = str(uuid4())
+    url = f"/runs/{run_id}/prompts"
+    body = {"content": "early", "priority": "asap"}
+    test_client = build_test_client(tmp_path, model=gated_model(preparing), capabilities=[PauseOpening()])
+    async with http_client(test_client) as client, asyncio.timeout(BUSY_TIMEOUT_SECONDS):
+        assert (await client.post(url, json=body, headers={"Authorization": "Bearer wrong"})).status_code == 401
+        assert (await client.post(url, json=body)).status_code == 404
+        assert (await client.post(url, json={**body, "content": ["file"]})).status_code == 422
+
+        streaming = asyncio.create_task(post_run(client, run_id=run_id))
+        await starting.wait()
+        assert (await client.post(url, json=body)).status_code == 200
+        proceed.put_nowait(None)
+        await preparing.wait()
+        assert (await client.post(url, json={**body, "content": "during hook"})).status_code == 200
+        proceed.put_nowait(None)
+
+        # 保存工作区时仍能查到这一轮，但队列已关闭，不能再追加消息。
+        await saving.wait()
+        assert (await client.post(url, json=body)).status_code == 404
+        proceed.put_nowait(None)
+        await streaming
+        log = (await client.get("/log")).json()["records"]
+        assert [row["message"]["parts"][0]["content"] for row in log] == ["hello", "early", "during hook", "done"]
+        assert (await client.get("/context")).json()["context_version"] == 1
+
+
 async def test_a_stopped_run_ends_like_a_finished_one(tmp_path: Path, save_calls: list[dict[str, Any]]) -> None:
     # Never released: only the stop can end this turn.
     gate = asyncio.Event()
@@ -190,6 +514,9 @@ async def test_a_stopped_run_ends_like_a_finished_one(tmp_path: Path, save_calls
         stopped = await client.post(f"/runs/{run_id}/stop")
         assert stopped.status_code == 202, stopped.text
         assert stopped.json() == {"run_id": run_id, "stopping": True}
+        body = {"content": "too late", "priority": "asap"}
+        assert (await client.post(f"/runs/{run_id}/prompts", json=body)).status_code == 404
+
         # Asking twice is not an error: the client may not know whether the first one landed.
         assert (await client.post(f"/runs/{run_id}/stop")).status_code == 202
 
@@ -240,8 +567,7 @@ async def test_shutting_down_stops_the_run_in_progress(tmp_path: Path, save_call
     runtime: ConversationRuntime = app.state.conversation_runtime
 
     async with http_client(test_client) as client:
-        lifespan: AbstractAsyncContextManager[None] = app.router.lifespan_context(app)
-        async with lifespan:
+        async with app.router.lifespan_context(app):
             run_id = str(uuid4())
             streaming = asyncio.create_task(post_run(client, run_id=run_id, prompt="unfinished"))
             await wait_until_running(client, run_id)

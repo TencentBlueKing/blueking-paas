@@ -261,6 +261,236 @@ const enterRunningConversation = async () => {
   return sse;
 };
 
+const prompt = { id: 'p-1', content: '增加帮助入口', priority: 'when_idle' } as const;
+
+test('刷新从运行状态恢复队列，提优和撤回后用返回的队列替换', async () => {
+  serverState = conversationState({ running: true, run_id: RUN, queued_prompts: [prompt] });
+  handlers.streamConversationRun = () => controlledSse().response;
+  await store.enterProject(PROJECT, NUMBER);
+  assert.deepEqual(store.queuedPrompts, [prompt]);
+  let resolvePromote!: (items: typeof prompt[]) => void;
+  handlers.changeConversationPrompt = () => new Promise((resolve) => { resolvePromote = resolve; });
+  const promoting = store.changePrompt({ id: prompt.id, action: 'promote' });
+  // 接口未返回时先乐观切换为 asap，让消息立刻进入对话区。
+  assert.equal(store.queuedPrompts[0].priority, 'asap');
+  resolvePromote([{ ...prompt, priority: 'asap' }]);
+  await promoting;
+  assert.equal(store.queuedPrompts[0].priority, 'asap');
+  handlers.changeConversationPrompt = () => [];
+  assert.equal(await store.changePrompt({ id: prompt.id, action: 'remove' }), true);
+  assert.deepEqual(store.queuedPrompts, []);
+  assert.equal(callsOf('startConversationRun').length, 0);
+
+  // 另一端已经投递时不可把原文再取回输入框。
+  handlers.changeConversationPrompt = () => { throw new RequestError('PROMPT_NOT_PENDING', '已投递'); };
+  serverState = { ...serverState, queued_prompts: [] };
+  assert.ok(!await store.changePrompt({ id: prompt.id, action: 'remove' }));
+});
+
+test('投递先于入队响应到达时不重复排队，回放时也只有一条用户消息', async () => {
+  const stream = await enterRunningConversation();
+  let accept!: (items: typeof prompt[]) => void;
+  handlers.changeConversationPrompt = () => new Promise((resolve) => { accept = resolve; });
+  const pending = store.changePrompt({ content: prompt.content, priority: 'when_idle' });
+  // 请求发出后立即乐观进入队列，不出现空白闪烁。
+  assert.equal(store.queuedPrompts.length, 1);
+  assert.equal(store.queuedPrompts[0].content, prompt.content);
+  const delivery = {
+    type: 'ACTIVITY_SNAPSHOT',
+    activityType: 'pydantic_ai_enqueued_messages',
+    messageId: prompt.id,
+    content: { messages: [{ role: 'user', content: prompt.content }] },
+  };
+  stream.send(delivery);
+  await settle();
+  accept([prompt]);
+  await pending;
+  assert.deepEqual(store.queuedPrompts, []);
+  assert.equal(store.messages.filter(item => item.id === prompt.id).length, 1);
+
+  serverState = conversationState();
+  handlers.listHistory = () => ({ records: [delivery, delivery].map(event => ({ ui_event: { event } })) });
+  await store.enterProject(PROJECT, NUMBER);
+  assert.deepEqual(store.messages.map(item => item.blocks[0].text), [prompt.content]);
+});
+
+test('打断重发等旧轮收尾，只发新指令，未投递项留在草稿', async () => {
+  const stream = await enterRunningConversation();
+  handlers.changeConversationPrompt = () => [prompt];
+  await store.changePrompt({ content: prompt.content, priority: 'when_idle' });
+  const next = controlledSse();
+  handlers.startConversationRun = () => next.response;
+  const replacement = store.changePrompt({ content: '改做首页', priority: 'replace' });
+  await settle();
+  assert.deepEqual(callsOf('stopConversationRun'), [[PROJECT, NUMBER, RUN]]);
+  assert.deepEqual(callsOf('startConversationRun'), []);
+  serverState = conversationState();
+  stream.send({ type: 'RUN_FINISHED', outcome: { type: 'cancelled' } });
+  stream.close();
+  await replacement;
+  assert.equal(store.draft, prompt.content);
+  assert.deepEqual(callsOf('startConversationRun').map(args => args[2]), [{ content: '改做首页' }]);
+});
+
+test('队列被拒不盖掉新草稿，切会话不带走草稿', async () => {
+  await enterRunningConversation();
+  handlers.changeConversationPrompt = () => { throw new RequestError('RUN_NOT_RUNNING', '本轮已结束'); };
+  const pending = store.changePrompt({ content: '补充', priority: 'asap' });
+  store.draft = '新草稿';
+  await pending;
+  assert.equal(store.draft, '新草稿\n补充');
+  store.reset();
+  assert.equal(store.draft, '');
+});
+
+test('准备运行环境期间支持本地排队、提优和撤回，拿到 RUN_STARTED 后按序补发', async () => {
+  const sse = controlledSse();
+  handlers.startConversationRun = async () => sse.response;
+  const sending = store.sendMessage('做个番茄钟');
+  await settle();
+
+  assert.equal(store.runId, null);
+  assert.equal(store.canPrompt, true);
+
+  store.draft = '第一条补充';
+  assert.equal(await store.changePrompt({ content: '第一条补充', priority: 'when_idle' }), true);
+  assert.equal(store.draft, '');
+  assert.equal(await store.changePrompt({ content: '第二条补充', priority: 'when_idle' }), true);
+  assert.equal(store.queuedPrompts.length, 2);
+  assert.equal(callsOf('changeConversationPrompt').length, 0);
+
+  const [first, second] = store.queuedPrompts;
+  assert.equal(await store.changePrompt({ id: first.id, action: 'promote' }), true);
+  assert.equal(await store.changePrompt({ id: second.id, action: 'remove' }), true);
+  assert.deepEqual(
+    store.queuedPrompts.map(({ content, priority }) => ({ content, priority })),
+    [{ content: '第一条补充', priority: 'asap' }],
+  );
+
+  handlers.changeConversationPrompt = () => [{ id: 'srv-1', content: '第一条补充', priority: 'asap' }];
+  sse.send({ type: 'RUN_STARTED', runId: RUN });
+  await settle();
+
+  assert.deepEqual(callsOf('changeConversationPrompt'), [
+    [PROJECT, NUMBER, RUN, { content: '第一条补充', priority: 'asap' }],
+  ]);
+  assert.deepEqual(store.queuedPrompts, [{ id: 'srv-1', content: '第一条补充', priority: 'asap' }]);
+
+  sse.send({ type: 'RUN_FINISHED' });
+  sse.close();
+  await sending;
+});
+
+test('运行中追加带图片附件的消息会提交 attachment_ids，失败或停轮时退回草稿与附件', async () => {
+  const stream = await enterRunningConversation();
+  const imgAttachment = {
+    localId: 'loc-1',
+    file: null,
+    attachmentId: 'att-img-1',
+    mimeType: 'image/png',
+    kind: 'image' as const,
+    preview: '/api/projects/demo/conversations/1/attachments/att-img-1/content/',
+    url: '/api/projects/demo/conversations/1/attachments/att-img-1/content/',
+    name: 'shot.png',
+    size: 512,
+    status: 'ready' as const,
+  };
+
+  let resolveAdd!: (items: typeof prompt[]) => void;
+  handlers.changeConversationPrompt = () => new Promise((resolve) => { resolveAdd = resolve; });
+  const adding = store.changePrompt({
+    content: '',
+    priority: 'asap',
+    attachments: [imgAttachment],
+  });
+  // 0ms 乐观展示附件，不等待接口返回。
+  assert.equal(store.queuedPrompts.length, 1);
+  assert.equal(store.queuedPrompts[0].attachments?.[0].id, 'att-img-1');
+  assert.deepEqual(callsOf('changeConversationPrompt'), [
+    [PROJECT, NUMBER, RUN, { content: '', priority: 'asap', attachment_ids: ['att-img-1'] }],
+  ]);
+
+  resolveAdd([
+    {
+      id: 'srv-img',
+      content: '',
+      priority: 'asap',
+      attachments: [
+        {
+          id: 'att-img-1',
+          filename: 'shot.png',
+          mime_type: 'image/png',
+          size: 512,
+          url: imgAttachment.url,
+        },
+      ],
+    },
+  ]);
+  await adding;
+
+  // 未投递就被停轮时，附件与草稿一同退回给输入框恢复。
+  stream.send({ type: 'RUN_FINISHED', outcome: { type: 'cancelled' } });
+  stream.close();
+  await settle();
+  assert.deepEqual(store.queuedPrompts, []);
+  const restored = store.consumeRestoredDraftAttachments();
+  assert.equal(restored.length, 1);
+  assert.equal(restored[0].id, 'att-img-1');
+  assert.deepEqual(store.consumeRestoredDraftAttachments(), []);
+});
+
+test('准备运行环境期间停止退回草稿，打断重发等 RUN_STARTED 后停旧轮并发送新指令', async () => {
+  const firstSse = controlledSse();
+  handlers.startConversationRun = async () => firstSse.response;
+  const firstSending = store.sendMessage('初始指令');
+  await settle();
+
+  await store.changePrompt({ content: '排队中', priority: 'when_idle' });
+  await store.stopRun();
+  assert.equal(store.draft, '排队中');
+  assert.deepEqual(store.queuedPrompts, []);
+  firstSse.send({ type: 'RUN_STARTED', runId: RUN });
+  await settle();
+  assert.deepEqual(callsOf('stopConversationRun'), [[PROJECT, NUMBER, RUN]]);
+  assert.deepEqual(callsOf('changeConversationPrompt'), []);
+  firstSse.send({ type: 'RUN_FINISHED', outcome: { type: 'cancelled' } });
+  firstSse.close();
+  await firstSending;
+
+  store.draft = '';
+  const secondSse = controlledSse();
+  const thirdSse = controlledSse();
+  let starts = 0;
+  handlers.startConversationRun = async () => {
+    starts += 1;
+    return starts === 1 ? secondSse.response : thirdSse.response;
+  };
+  const secondSending = store.sendMessage('旧指令');
+  await settle();
+
+  await store.changePrompt({ content: '未发出补充', priority: 'when_idle' });
+  await store.changePrompt({ content: '改做首页', priority: 'replace' });
+  assert.equal(store.draft, '未发出补充');
+  assert.equal(store.stopping, true);
+
+  serverState = conversationState();
+  secondSse.send({ type: 'RUN_STARTED', runId: 'run-2' });
+  secondSse.send({ type: 'RUN_FINISHED', outcome: { type: 'cancelled' } });
+  secondSse.close();
+  await secondSending;
+  await settle();
+
+  assert.deepEqual(callsOf('stopConversationRun').at(-1), [PROJECT, NUMBER, 'run-2']);
+  assert.deepEqual(callsOf('startConversationRun').map(args => args[2]).slice(-2), [
+    { content: '旧指令' },
+    { content: '改做首页' },
+  ]);
+  assert.equal(store.draft, '未发出补充');
+  thirdSse.send({ type: 'RUN_FINISHED' });
+  thirdSse.close();
+  await settle();
+});
+
 test('要停的那一轮已经结束，不算失败', async () => {
   await enterRunningConversation();
   handlers.stopConversationRun = async () => {

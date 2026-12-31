@@ -345,3 +345,39 @@ test('ask_user_question 的跳过与旁路结果都能更新原卡片，且支�
   });
   assert.equal(ctx.messages[1].blocks[1].askUser?.state, 'bypassed');
 });
+
+test('pydantic_ai_enqueued_messages 支持多模态图片与文件附件，纯附件消息也保留', () => {
+  const ctx = createApplyContext([user('u1'), assistant('a1')]);
+  const res = applyAgUiEvent(ctx, {
+    type: 'ACTIVITY_SNAPSHOT',
+    activityType: 'pydantic_ai_enqueued_messages',
+    messageId: 'enq-img',
+    content: {
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'image', source: { type: 'url', value: 'app-spark-attachment://att-1', mimeType: 'image/png' } },
+            { type: 'document', source: { type: 'url', value: 'app-spark-attachment://att-2', mimeType: 'text/css' } },
+          ],
+        },
+      ],
+      attachments: [
+        { id: 'att-1', filename: 'mock.png', mime_type: 'image/png', size: 120 },
+        { id: 'att-2', filename: 'theme.css', mime_type: 'text/css', size: 64 },
+      ],
+    },
+  }, {
+    ignoreUser: true,
+    resolveAttachmentUrl: id => `/api/attachments/${id}/content/`,
+  });
+
+  assert.equal(res.deliveredPromptId, 'enq-img');
+  const delivered = ctx.messages[ctx.messages.length - 1];
+  assert.equal(delivered.id, 'enq-img');
+  assert.equal(delivered.role, 'user');
+  assert.deepEqual(delivered.blocks, [
+    { type: 'image', src: 'https://spark.example.com/api/attachments/att-1/content/', filename: 'mock.png' },
+    { type: 'file', href: 'https://spark.example.com/api/attachments/att-2/content/', filename: 'theme.css', size: 64 },
+  ]);
+});

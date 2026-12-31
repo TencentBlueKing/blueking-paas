@@ -68,6 +68,8 @@ class ErrorCodes:
     # conversation's is a bug in the caller, one that has already ended is just late.
     RUN_NOT_FOUND = ErrorCode(_("This conversation has no such run."), status_code=HTTPStatus.NOT_FOUND)
     RUN_NOT_RUNNING = ErrorCode(_("This run is not in progress."), status_code=HTTPStatus.CONFLICT)
+    PROMPT_NOT_PENDING = ErrorCode(_("This prompt is no longer pending."), status_code=HTTPStatus.CONFLICT)
+    PROMPT_QUEUE_FULL = ErrorCode(_("The prompt queue is full."), status_code=HTTPStatus.CONFLICT)
 
     # --- Conversation attachments -----------------------------------------------------------------
     ATTACHMENT_NOT_FOUND = ErrorCode(_("No such attachment in this conversation."), status_code=HTTPStatus.NOT_FOUND)

@@ -18,50 +18,296 @@ is handed in by the caller as ``finish``.
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any
 
-from pydantic_ai.capabilities import AbstractCapability
+from pydantic import BaseModel, Field, model_validator
+from pydantic_ai import DeferredToolRequests
+from pydantic_ai.capabilities import AbstractCapability, AgentNode, NodeResult, WrapRunHandler
+from pydantic_ai.exceptions import UserError
+from pydantic_ai.messages import DocumentUrl, ImageUrl, ModelRequest, UserContent, UserPromptPart
+from pydantic_ai.run import AgentRunResult
 from pydantic_ai.tools import RunContext
+from pydantic_graph import End
+
+from app_spark_agent.attachments import IMAGE_MEDIA_TYPES, parse_attachment_id
 
 # Imported under a different name, as in routes: these lines carry run ids and error messages, and
 # only this logger masks credentials and labels them with the session.
 from app_spark_agent.observability import log as logger
 
+MAX_QUEUED_PROMPTS = 10
+MAX_PROMPT_ATTACHMENTS = 10
+
+
+class PromptPriority(StrEnum):
+    """决定追加的消息何时交给模型。"""
+
+    # 等当前任务做完，再在同一轮里处理这条消息。
+    WHEN_IDLE = "when_idle"
+    # 在下一次模型请求时带上这条消息，不打断正在执行的工具。
+    ASAP = "asap"
+
+
+class PromptEditAction(StrEnum):
+    """只对尚未投递的用户消息生效。"""
+
+    # 把原消息从 WHEN_IDLE 改为 ASAP，不重复入队。
+    PROMOTE = "promote"
+    # 撤回这条消息，不停止当前任务。
+    REMOVE = "remove"
+
+
+class PromptAttachment(BaseModel, extra="forbid"):
+    """追加输入携带的单个附件引用及展示元信息。"""
+
+    id: str = Field(min_length=1, max_length=64)
+    url: str = Field(min_length=1, max_length=256)
+    filename: str = Field(min_length=1, max_length=255)
+    mime_type: str = Field(min_length=1, max_length=128)
+    size: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _validate_url(self) -> PromptAttachment:
+        # 队列追加只接受控制面签发的附件引用，避免绕过 run_input 的 URL 校验。
+        if parse_attachment_id(self.url) is None:
+            raise ValueError("attachment url must use app-spark-attachment://<uuid>")
+
+        return self
+
+
+class AddPrompt(BaseModel, extra="forbid"):
+    content: str = Field(default="", max_length=32768)
+    priority: PromptPriority
+    attachments: list[PromptAttachment] = Field(
+        default_factory=list[PromptAttachment],
+        max_length=MAX_PROMPT_ATTACHMENTS,
+    )
+
+    @model_validator(mode="after")
+    def _validate_non_empty(self) -> AddPrompt:
+        if not self.content.strip() and not self.attachments:
+            raise ValueError("content and attachments cannot both be empty")
+
+        return self
+
+
+class EditPrompt(BaseModel, extra="forbid"):
+    id: str
+    action: PromptEditAction
+
+
+def build_prompt_message(command: AddPrompt) -> ModelRequest:
+    """把追加指令组装成可入队的 ModelRequest，纯文本保持 str，带附件时拼为多模态列表。"""
+
+    if not command.attachments:
+        # 记录器会跳过已记录的轮首输入，给追加消息打标记，避免漏记首次请求前投递的消息。
+        return ModelRequest(parts=[UserPromptPart(content=command.content)], metadata={"queued_prompt": True})
+
+    parts: list[UserContent] = []
+    if command.content:
+        parts.append(command.content)
+
+    for attachment in command.attachments:
+        if attachment.mime_type in IMAGE_MEDIA_TYPES:
+            parts.append(ImageUrl(url=attachment.url, media_type=attachment.mime_type))
+        else:
+            parts.append(DocumentUrl(url=attachment.url, media_type=attachment.mime_type))
+
+    return ModelRequest(parts=[UserPromptPart(content=parts)], metadata={"queued_prompt": True})
+
+
+def _extract_prompt_text(part: UserPromptPart) -> str:
+    """从排队消息的 UserPromptPart 中提取纯文本正文，纯附件消息返回空串。"""
+
+    if isinstance(part.content, str):
+        return part.content
+
+    return "\n".join(item for item in part.content if isinstance(item, str))
+
 
 class RuntimeClosingError(RuntimeError):
-    """Raised when a run would start after shutdown has already stopped the one in progress."""
+    """Runtime 关闭期间已停止当前轮次，此时再启动新一轮就抛出此异常。"""
 
 
-class RunStopper(AbstractCapability[Any]):
-    """Let code outside the agent ask one run to stop.
+class RunControl(AbstractCapability[Any]):
+    """通过当前轮次的运行上下文处理队列操作和停止请求。"""
 
-    pydantic-ai can only be asked to cancel through the run's own context, which exists only once
-    the run has started. A stop that arrives before that is remembered and delivered as soon as
-    the context appears, so there is no window in which a request is silently lost.
-
-    The cancellation is pydantic-ai's first-party one, not ``Task.cancel()``. That difference is
-    the point: it ends in ``RunCancelled``, which the AG-UI stream closes out properly and whose
-    messages can still be committed as the conversation's context.
-    """
-
-    def __init__(self) -> None:
+    def __init__(self, *, model_id: str | None = None) -> None:
         self._ctx: RunContext[Any] | None = None
-        self._requested = False
+        self._ready = asyncio.Event()
+        self.model_id = model_id
+        self.stop_requested = False
+        # 工具也能把内部消息放进队列，只允许用户操作自己提交的消息。
+        self.user_prompt_ids: set[str] = set()
+        # 按 enqueue_id 留存附件展示元信息，供列表查询和 ACTIVITY_SNAPSHOT 补充文件名与大小。
+        self.prompt_attachments: dict[str, list[dict[str, Any]]] = {}
+        # 每次空闲收尾只放行队头一条 when_idle，其余暂存在这里保留原 enqueue_id 与顺序。
+        self._stashed_idle: list[Any] = []
 
-    @property
-    def requested(self) -> bool:
-        """Return whether anyone has asked this run to stop."""
-        return self._requested
+    async def wrap_run(self, ctx: RunContext[Any], *, handler: WrapRunHandler) -> AgentRunResult[Any]:
+        """在其他能力执行异步 before_run 钩子之前开始接收指令。"""
 
-    async def before_run(self, ctx: RunContext[Any]) -> None:
-        """Capture the run's context, and deliver a stop that came in before it existed."""
         self._ctx = ctx
-        if self._requested:
+        self._ready.set()
+
+        # 启动期间收到的停止请求，等拿到上下文后立即执行。
+        if self.stop_requested:
             ctx.cancel()
 
-    def request(self) -> None:
-        """Ask the run to stop. Idempotent, and a no-op once the run has finished."""
-        self._requested = True
+        return await handler()
+
+    async def before_node_run(
+        self,
+        ctx: RunContext[Any],
+        *,
+        node: AgentNode[Any],
+    ) -> AgentNode[Any]:
+        """下一个节点开始前把暂存的排队消息放回队列，保持原 ID 和顺序。"""
+
+        self._restore_stashed(ctx)
+        return node
+
+    async def after_node_run(
+        self,
+        ctx: RunContext[Any],
+        *,
+        node: AgentNode[Any],
+        result: NodeResult[Any],
+    ) -> NodeResult[Any]:
+        """空闲收尾前只留队头一条 when_idle 给 pydantic-ai 出队，其余等下一次空闲再发。"""
+
+        if not isinstance(result, End):
+            return result
+
+        # 提问暂停时保留原有行为，不拆开挂起队列。
+        if isinstance(result.data.output, DeferredToolRequests):
+            return result
+
+        pending = ctx.pending_messages
+        if not pending:
+            return result
+
+        user_idle = [
+            item
+            for item in pending
+            if item.enqueue_id in self.user_prompt_ids and item.priority == PromptPriority.WHEN_IDLE.value
+        ]
+        if not user_idle:
+            return result
+
+        # 还有未投递的 asap 时先让它单独执行，所有 when_idle 都留到真正空闲后再逐条出队。
+        has_asap = any(item.priority == PromptPriority.ASAP.value for item in pending)
+        keep_count = 0 if has_asap else 1
+        for item in user_idle[keep_count:]:
+            if ctx.dequeue(item.enqueue_id):
+                self._stashed_idle.append(item)
+
+        return result
+
+    def _restore_stashed(self, ctx: RunContext[Any]) -> None:
+        """把上次收尾时暂存的排队消息按原序放回 ctx.pending_messages。"""
+
+        if not self._stashed_idle:
+            return
+
+        pending = ctx.pending_messages
+        stashed = self._stashed_idle
+        self._stashed_idle = []
+        if pending is None:
+            return
+
+        for item in stashed:
+            try:
+                pending.append(item)
+            except UserError:
+                return
+
+    def close(self) -> None:
+        """即使在进入 wrap_run 前启动失败，也要唤醒等待上下文的请求。"""
+
+        self._ctx = None
+        self._stashed_idle.clear()
+        self._ready.set()
+
+    def list_prompts(self) -> list[dict[str, Any]]:
+        """直接读取当前队列，避免额外同步消息的投递状态和优先级。"""
+
+        if self._ctx is None:
+            return []
+
+        self._restore_stashed(self._ctx)
+        prompts: list[dict[str, Any]] = []
+        # 工具也会往队列里写内部消息，这里只展示用户提交的内容。
+        for item in self._ctx.pending_messages or ():
+            if item.enqueue_id in self.user_prompt_ids:
+                part = item.messages[0].parts[0]
+                assert isinstance(part, UserPromptPart)
+                entry: dict[str, Any] = {
+                    "id": item.enqueue_id,
+                    "content": _extract_prompt_text(part),
+                    "priority": item.priority,
+                }
+                attachments = self.prompt_attachments.get(item.enqueue_id)
+                if attachments:
+                    entry["attachments"] = list(attachments)
+
+                prompts.append(entry)
+
+        return prompts
+
+    async def change_prompt(self, command: AddPrompt | EditPrompt) -> bool | None:
+        """修改当前队列，轮次不再接收指令时返回 None，消息已投递或不可操作时返回 False。"""
+
+        # 前端收到 RUN_STARTED 时，Agent 可能还没进入 wrap_run。
+        await self._ready.wait()
+        ctx = self._ctx
+        if self.stop_requested or ctx is None:
+            return None
+
+        self._restore_stashed(ctx)
+
+        if isinstance(command, EditPrompt):
+            if command.id not in self.user_prompt_ids:
+                return False
+
+            if command.action is PromptEditAction.REMOVE:
+                removed = ctx.dequeue(command.id)
+                if removed:
+                    self.prompt_attachments.pop(command.id, None)
+
+                return removed
+
+            return ctx.set_enqueue_priority(command.id, PromptPriority.ASAP.value)
+
+        # 检查容量和入队之间不能有 await，避免多个标签页同时提交时超出上限。
+        if len(self.list_prompts()) >= MAX_QUEUED_PROMPTS:
+            raise asyncio.QueueFull
+
+        message = build_prompt_message(command)
+        try:
+            key = ctx.enqueue(message, priority=command.priority.value)
+        except UserError:
+            # 最后一次投递后队列就关闭了，此时这一轮可能还在收尾。
+            return None
+
+        assert key is not None
+        self.user_prompt_ids.add(key)
+        if command.attachments:
+            self.prompt_attachments[key] = [
+                attachment.model_dump(include={"id", "filename", "mime_type", "size"})
+                for attachment in command.attachments
+            ]
+
+        return True
+
+    def request_stop(self) -> None:
+        """请求停止当前轮次，重复请求或轮次已结束时不产生额外影响。"""
+
+        self.stop_requested = True
+        self._ready.set()
+
+        # 通过 pydantic-ai 取消，收尾时仍能把已产生的消息保存到会话上下文。
         if self._ctx is not None:
             self._ctx.cancel()
 
@@ -117,10 +363,10 @@ class ActiveRun:
 
     run_id: str
     events: RunEvents
-    stopper: RunStopper
+    control: RunControl
     task: asyncio.Task[None]
     content_type: str = "text/event-stream"
-    response_headers: Mapping[str, str] = field(default_factory=dict)
+    response_headers: Mapping[str, str] = field(default_factory=dict[str, str])
 
 
 class RunSupervisor:
@@ -153,7 +399,7 @@ class RunSupervisor:
         self,
         *,
         run_id: str,
-        stopper: RunStopper,
+        control: RunControl,
         events: AsyncIterator[str],
         finish: Callable[[bool], Awaitable[None]],
         release: Callable[[], None],
@@ -168,12 +414,12 @@ class RunSupervisor:
 
         Example::
 
-            run = supervisor.start(run_id=..., stopper=stopper, events=encoded, finish=finish,
+            run = supervisor.start(run_id=..., control=control, events=encoded, finish=finish,
                                    release=lease.release, record_error=end_with_error)
             return StreamingResponse(run.events.subscribe(), media_type="text/event-stream")
 
         :param run_id: The run's identifier, as the client chose it.
-        :param stopper: The capability the run was given, so it can be asked to stop.
+        :param control: 负责接收本轮队列操作和停止请求的控制器。
         :param events: The run's encoded SSE chunks. Driving this iterator is running the turn.
         :param finish: Called once the events are over, with whether the event stream ran to its
             end rather than being broken off. Saving the workspace and flushing state goes here.
@@ -206,7 +452,7 @@ class RunSupervisor:
         run = ActiveRun(
             run_id=run_id,
             events=buffered,
-            stopper=stopper,
+            control=control,
             task=task,
             content_type=content_type,
             response_headers=dict(response_headers or {}),
@@ -236,7 +482,7 @@ class RunSupervisor:
         run = self._current
         if run is None or run.run_id != run_id:
             return False
-        run.stopper.request()
+        run.control.request_stop()
         return True
 
     async def aclose(self, *, stop_timeout_seconds: float, wind_down_timeout_seconds: float) -> None:
@@ -260,7 +506,7 @@ class RunSupervisor:
         run = self._current
         if run is None:
             return
-        run.stopper.request()
+        run.control.request_stop()
         if await _settled(run.task, timeout_seconds=stop_timeout_seconds):
             return
         logger.warning(

@@ -22,21 +22,25 @@ from typing import TYPE_CHECKING, BinaryIO, cast
 
 # django-ninja resolves an operation's annotations at runtime to build its request parsers, so
 # a type used in a path parameter cannot live in the TYPE_CHECKING block below.
-from uuid import UUID  # noqa: TC003
+from uuid import UUID
 
 from django.http import HttpResponse
 from django.utils.http import content_disposition_header
-from ninja import File, Path, Query, Router, Status, UploadedFile
+from ninja import Body, File, Path, Query, Router, Status, UploadedFile
 from ninja.pagination import paginate
 
 from app_spark_api.agent.conversations import attachments, history, preview, services
 from app_spark_api.agent.conversations.entities import (
+    AddPrompt,
     AttachmentResponse,
     ConversationHistoryResponse,
     ConversationResponse,
+    EditPrompt,
     PendingQuestionSchema,
     PreviewResponse,
     PreviewStartResponse,
+    PromptAttachmentResponse,
+    QueuedPromptResponse,
     RunStopResponse,
     RuntimeStateResponse,
     StartRunRequest,
@@ -55,9 +59,12 @@ from app_spark_api.utils.concurrency import defer_cancellation
 from app_spark_api.utils.http import ClosingStreamingHttpResponse
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from django.http import HttpRequest
 
     from app_spark_api.agent.conversations.services import ConversationState
+    from app_spark_api.agent.runtime.entities import QueuedPrompt
 
 logger = logging.getLogger(__name__)
 
@@ -153,7 +160,7 @@ async def start_run(
 ):
     """把用户本轮内容发送给 Agent，并把 AG-UI 的 SSE 事件流原样透传回去。
 
-    - client 需要等待每轮会话结束后，再发送新的内容；
+    - 同时只能启动一轮，运行中追加输入请使用对应 run 的 prompts 接口；
     - 已结束的会话不能再推进，会返回 409；
     - 这条 SSE 只是在「看」这一轮：client 断开（刷新页面、网络中断）不会打断它，它会照常跑完并入库。
       重新进入会话后，用会话状态的 `running` 判断是否还在跑，用 ui-events 接口补上错过的事件；
@@ -292,6 +299,31 @@ async def stream_run(
         content_type="text/event-stream",
         headers=SSE_RESPONSE_HEADERS,
     )
+
+
+@router.post(
+    "{number}/runs/{run_id}/prompts/",
+    response={**ERROR_RESPONSES, HTTPStatus.OK: list[QueuedPromptResponse]},
+    summary="向当前轮追加输入、提升为插话或撤回",
+)
+async def change_prompt(
+    request: HttpRequest,
+    number: int,
+    run_id: UUID,
+    payload: Body[AddPrompt | EditPrompt],
+    project_id: str = PROJECT_ID,
+):
+    """when_idle 等当前任务结束，asap 在下次模型请求时插话，返回操作后的待投递列表。"""
+
+    conversation = await _get_conversation(request, project_id, number)
+    items = await services.change_prompt(
+        conversation,
+        str(run_id),
+        payload.model_dump(mode="json"),
+        credential=get_user_credential(request),
+    )
+    # Ninja 将长度为二的 tuple 解释为状态码和响应体，队列统一返回列表。
+    return _to_queued_prompts(conversation, items)
 
 
 @router.post(
@@ -546,6 +578,32 @@ async def _get_conversation(request: HttpRequest, project_id: str, number: int) 
         raise error_codes.CONVERSATION_NOT_FOUND from exc
 
 
+def _to_queued_prompts(conversation: Conversation, items: Sequence[QueuedPrompt]) -> list[QueuedPromptResponse]:
+    """把 Runtime 返回的队列项转换成带公开下载路径的响应体。"""
+    return [
+        QueuedPromptResponse(
+            id=item.id,
+            content=item.content,
+            priority=item.priority,
+            attachments=[
+                PromptAttachmentResponse(
+                    id=UUID(attachment.id),
+                    filename=attachment.filename,
+                    mime_type=attachment.mime_type,
+                    size=attachment.size,
+                    url=attachments.build_attachment_content_url(
+                        project_id=conversation.project_id,
+                        number=conversation.number,
+                        attachment_id=attachment.id,
+                    ),
+                )
+                for attachment in item.attachments
+            ],
+        )
+        for item in items
+    ]
+
+
 def _to_state(conversation: Conversation, state: ConversationState) -> RuntimeStateResponse:
     """Present a conversation's stored state as this API's own view of it."""
     return RuntimeStateResponse(
@@ -564,4 +622,5 @@ def _to_state(conversation: Conversation, state: ConversationState) -> RuntimeSt
         run_id=state.run_id,
         pending_questions=[PendingQuestionSchema.from_runtime(item) for item in state.pending_questions],
         delivery_hint=state.delivery_hint,
+        queued_prompts=_to_queued_prompts(conversation, state.queued_prompts),
     )

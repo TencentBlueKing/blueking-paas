@@ -23,6 +23,12 @@ const route = (name: string) => async (...args: unknown[]) => {
   return handler(...args);
 };
 
+export const buildConversationAttachmentUrl = (
+  projectId: string,
+  number: number,
+  attachmentId: string,
+) => `/api/projects/${projectId}/conversations/${number}/attachments/${encodeURIComponent(attachmentId)}/content/`;
+export const changeConversationPrompt = route('changeConversationPrompt');
 export const clearPublicationUnseenResult = route('clearPublicationUnseenResult');
 export const closeConversation = route('closeConversation');
 export const createConversation = route('createConversation');

@@ -11,6 +11,8 @@ import { MAX_ATTACHMENT_COUNT } from '@/components/project/interaction/attachmen
 import { toAttachmentBlock } from '@/components/project/interaction/message-attachment';
 import { usePageVisibility } from '@/composables/use-page-visibility';
 import {
+  buildConversationAttachmentUrl,
+  changeConversationPrompt,
   closeConversation,
   createConversation,
   getConversation,
@@ -23,16 +25,21 @@ import {
   stopConversationRun,
   streamConversationRun,
 } from '@/http/api';
-import type {
-  AskUserResponseInput,
-  ConversationHistoryRecord,
-  ConversationHistoryResponse,
-  ConversationResponse,
-  DeliveryHint,
-  PendingQuestion,
-  ProjectIntRenamingResponse,
-  RuntimeStateResponse,
-  StartRunRequest,
+import {
+  PromptEditAction,
+  PromptPriority,
+  type AskUserResponseInput,
+  type ConversationHistoryRecord,
+  type ConversationHistoryResponse,
+  type ConversationResponse,
+  type DeliveryHint,
+  type PendingQuestion,
+  type ProjectIntRenamingResponse,
+  type PromptCommand,
+  type QueuedPrompt,
+  type QueuedPromptAttachment,
+  type RuntimeStateResponse,
+  type StartRunRequest,
 } from '@/http/types';
 import { ApiErrorCode, isApiError } from '@/http/error-codes';
 import RequestError from '@/http/fetch/request-error';
@@ -57,6 +64,9 @@ import { useModelCatalogStore } from '@/store/model-catalog';
 export type ProjectStatus = 'idle' | 'thinking' | 'streaming';
 export type ProjectIntRenamingStatus = 'idle' | ProjectIntRenamingResponse['status'];
 
+// 打断重发由前端串联停止和发送，不属于 Runtime 的队列优先级。
+export const REPLACE_PROMPT = 'replace';
+
 type VisibilityRecovery = {
   kind: 'incremental';
 } | {
@@ -79,6 +89,8 @@ const CATCH_UP_INTERVAL_MS = 2000;
 const MAX_CATCH_UP_FAILURES = 3;
 /** 附着到进行中实时流连续半路断开这么多次后，改走轮询补历史，避免在异常代理下无限重连。 */
 const MAX_ATTACH_STREAM_FAILURES = 3;
+const MAX_QUEUED_PROMPTS = 10;
+const PENDING_PROMPT_PREFIX = 'pending-';
 const INT_RENAMING_POLL_INTERVAL_MS = 2000;
 const INT_RENAMING_MAX_DURATION_MS = 30000;
 const READ_ONLY_WORKSPACE_TOOLS = new Set([
@@ -116,6 +128,32 @@ export const useProjectStore = defineStore('project', () => {
   const running = ref(false);
   /** 正在跑的那一轮的 ID，停止时要点名它。直播时取自 RUN_STARTED，其余时候取自会话状态。 */
   const runId = ref<string | null>(null);
+  const draft = ref('');
+  // 停轮、报错或入队被拒时退回给输入框的已上传附件；由 ChatComposer 消费并放回预览区。
+  const restoredDraftAttachments = ref<QueuedPromptAttachment[]>([]);
+  const serverQueuedPrompts = ref<QueuedPrompt[]>([]);
+  // 运行环境还没就绪（没有 runId）时暂存在本地的排队输入；拿到 runId 后按序补发给 Runtime。
+  const pendingPrompts = ref<QueuedPrompt[]>([]);
+  // 接口在途时先乐观展示的新增项，消除点击发送/引导后的短暂空白感；响应回来后由服务端列表替换。
+  const optimisticPrompts = ref<QueuedPrompt[]>([]);
+  const queuedPrompts = computed(() => [
+    ...serverQueuedPrompts.value,
+    ...pendingPrompts.value,
+    ...optimisticPrompts.value,
+  ]);
+  const changingPrompt = ref(false);
+  let pendingPromptSeq = 0;
+  let flushingPendingPrompts = false;
+  // 断线重连仍是同一会话，只有离开会话才清掉正在编辑的内容。
+  watch(conversationId, () => {
+    draft.value = '';
+    restoredDraftAttachments.value = [];
+    serverQueuedPrompts.value = [];
+    pendingPrompts.value = [];
+    optimisticPrompts.value = [];
+    changingPrompt.value = false;
+    pendingStop = null;
+  }, { flush: 'sync' });
   /** 上一轮通过 ask_user_question 暂停后挂起、等待用户回答的问题。 */
   const pendingQuestions = ref<PendingQuestion[]>([]);
   const hasPendingQuestions = computed(() => pendingQuestions.value.length > 0);
@@ -124,11 +162,15 @@ export const useProjectStore = defineStore('project', () => {
   /** 已经请求停止，等这一轮收尾。回到空闲就清掉，见下面对 status 的 watch。 */
   const stopping = ref(false);
   /**
-   * 按停止时这一轮还没有 run ID（还没被 Runtime 接受），停止请求还没发出去。哪条路先拿到 run ID
+   * 按停止或打断重发时这一轮还没有 run ID（还没被 Runtime 接受），请求还没发出去。哪条路先拿到 run ID
    * 就由哪条路补发：直播的 RUN_STARTED，或者 SSE 中断后按会话状态恢复时的 applyState。
    * 回到空闲就清掉：要么这一轮已经结束，要么换了会话。
    */
-  let pendingStop: { projectId: string; number: number } | null = null;
+  let pendingStop: {
+    projectId: string;
+    number: number;
+    replace?: { content: string; attachments?: ChatAttachment[]; modelId?: string };
+  } | null = null;
   const replicationPending = ref(false);
   // 下一轮能不能直接用现有运行环境；不能时，发消息后要先等运行环境准备好。
   const runtimeReady = ref(false);
@@ -169,18 +211,21 @@ export const useProjectStore = defineStore('project', () => {
     loadingEarlier.value = false;
     skippedHistoryRunId = null;
   };
-  const busy = computed(() => status.value !== 'idle' || entering.value || settlingRunError.value);
+  const busy = computed(() => status.value !== 'idle' || entering.value || settlingRunError.value || changingPrompt.value);
   /**
    * 眼前这一轮能不能停。只剩回写（`replication_pending`）时这一轮已经跑完，没有可停的。
    * 还在等 Runtime 接受时也算能停：先记下，拿到 run ID 再发，见 :func:`stopRun`。
    */
   const canStop = computed(() => (
     status.value !== 'idle'
+    && !changingPrompt.value
     && !entering.value
     && isLive.value
     && !stopping.value
     && (runId.value != null || awaitingRunStart.value)
   ));
+  // 准备运行环境期间也允许先在本地排队、编辑或打断重发，拿到 run ID 后再按序补发，与 canStop 一致。
+  const canPrompt = computed(() => canStop.value);
   /** 还有更早的历史可以往前翻。 */
   const hasEarlierHistory = computed(() => historyCursor.value !== null);
   /** 正在翻看归档：会话已经结束，只能读，发不出新的一轮对话。 */
@@ -192,12 +237,67 @@ export const useProjectStore = defineStore('project', () => {
 
   let applyCtx = createApplyContext(messages.value);
 
+  const resolveAgUiAttachmentUrl = (attachmentId: string) => (
+    projectId.value && conversationNumber.value !== null
+      ? buildConversationAttachmentUrl(projectId.value, conversationNumber.value, attachmentId)
+      : ''
+  );
+
+  const toQueuedPromptAttachments = (items: ChatAttachment[] = []): QueuedPromptAttachment[] => (
+    items
+      .filter((item): item is ChatAttachment & { attachmentId: string } => Boolean(item.attachmentId))
+      .map(item => ({
+        id: item.attachmentId,
+        filename: item.name,
+        mime_type: item.mimeType || (item.kind === 'image' ? 'image/png' : 'application/octet-stream'),
+        size: item.size,
+        url: item.url || resolveAgUiAttachmentUrl(item.attachmentId) || undefined,
+      }))
+  );
+
+  const appendRestoredAttachments = (items: QueuedPromptAttachment[]) => {
+    if (!items.length) return;
+    const seen = new Set(restoredDraftAttachments.value.map(item => item.id));
+    const additions = items.filter(item => !seen.has(item.id));
+    if (additions.length) {
+      restoredDraftAttachments.value = [...restoredDraftAttachments.value, ...additions];
+    }
+  };
+
+  const consumeRestoredDraftAttachments = (): QueuedPromptAttachment[] => {
+    if (!restoredDraftAttachments.value.length) return [];
+    const items = restoredDraftAttachments.value;
+    restoredDraftAttachments.value = [];
+    return items;
+  };
+
+  const restorePromptsToDraft = (items: QueuedPrompt[]) => {
+    if (!items.length) return;
+    draft.value = [draft.value, ...items.map(item => item.content)].filter(Boolean).join('\n');
+    appendRestoredAttachments(items.flatMap(item => item.attachments ?? []));
+  };
+
   // 停下的一轮和正常结束的一轮走同一条收尾路线，最后都回到空闲；切走、重置也都会先回到空闲。
   // 用 sync：同一个 tick 里 idle 之后紧接着又进了下一轮时，不能漏掉这一次。
   watch(status, (value) => {
     if (value === 'idle') {
       stopping.value = false;
+      const pending = pendingStop;
       pendingStop = null;
+      if (
+        pending?.replace
+        && pending.projectId === projectId.value
+        && pending.number === conversationNumber.value
+      ) {
+        draft.value = [draft.value, pending.replace.content].filter(Boolean).join('\n');
+        appendRestoredAttachments(toQueuedPromptAttachments(pending.replace.attachments));
+      }
+      // 还没拿到 run ID 就已结束或失败时，把本地暂存的排队输入放回草稿；正在补发中则由补发流程兜底。
+      if (!flushingPendingPrompts && pendingPrompts.value.length) {
+        const items = pendingPrompts.value;
+        pendingPrompts.value = [];
+        restorePromptsToDraft(items);
+      }
     }
   }, { flush: 'sync' });
 
@@ -348,14 +448,31 @@ export const useProjectStore = defineStore('project', () => {
     }
   };
 
-  /** 有待补发的停止、并且已经知道这一轮的 run ID 时，把停止请求发出去。 */
+  /** 有待补发的停止（或打断重发）、并且已经知道这一轮的 run ID 时，把请求发出去。 */
   const flushPendingStop = () => {
     const pending = pendingStop;
     if (!pending || !runId.value) return;
     pendingStop = null;
     // 换过会话的话，记下的停止属于上一段会话，眼前这一轮不是用户要停的那一轮。
     if (pending.projectId !== projectId.value || pending.number !== conversationNumber.value) return;
+    if (pending.replace) {
+      void replaceRunningPrompt(
+        pending.projectId,
+        pending.number,
+        runId.value,
+        pending.replace.content,
+        pending.replace.attachments ?? [],
+        pending.replace.modelId,
+        enterToken,
+      );
+      return;
+    }
     void requestStop(runId.value);
+  };
+
+  const applyQueue = (items: QueuedPrompt[]) => {
+    // 投递事件可能抢在 HTTP 响应前到达，已画到对话中的消息不能再排一次。
+    serverQueuedPrompts.value = items.filter(item => !applyCtx.byId.has(item.id));
   };
 
   const applyState = (state: RuntimeStateResponse, options?: { syncEventSeq?: boolean }) => {
@@ -364,6 +481,7 @@ export const useProjectStore = defineStore('project', () => {
     isLive.value = state.is_live;
     running.value = state.running;
     runId.value = state.run_id ?? null;
+    applyQueue(state.queued_prompts ?? []);
     pendingQuestions.value = state.pending_questions ?? [];
     if (pendingQuestions.value.length) {
       hydratePendingAskUsers(messages.value, pendingQuestions.value);
@@ -374,8 +492,9 @@ export const useProjectStore = defineStore('project', () => {
     if (!isLiveStreamActive()) {
       awaitingRunStart.value = isDeliverySending(state.delivery_hint);
     }
-    // 直播的 SSE 在 RUN_STARTED 之前断了，按停止时没能点名的那一轮要靠这里拿到的 run ID 补发。
+    // 直播的 SSE 在 RUN_STARTED 之前断了，按停止或排队时没能点名的那一轮要靠这里拿到的 run ID 补发。
     flushPendingStop();
+    void flushPendingPrompts();
     // 顺手校准「哪个会话是活跃的」。反过来那一支同样重要：我们记着的那个会话被读出来是已结束
     // 的，说明它在别处（另一个标签页、后端回收）被归档了，这里必须忘掉它，否则「返回当前会话」
     // 会指向一个只读的归档。
@@ -407,6 +526,12 @@ export const useProjectStore = defineStore('project', () => {
     uiEventSeq.value = 0;
     running.value = false;
     runId.value = null;
+    restoredDraftAttachments.value = [];
+    serverQueuedPrompts.value = [];
+    pendingPrompts.value = [];
+    optimisticPrompts.value = [];
+    changingPrompt.value = false;
+    pendingStop = null;
     pendingQuestions.value = [];
     awaitingRunStart.value = false;
     replicationPending.value = false;
@@ -444,6 +569,21 @@ export const useProjectStore = defineStore('project', () => {
     { trackStatus = true }: { trackStatus?: boolean } = {},
   ) => {
     if (trackStatus && result.status) status.value = result.status;
+    if (result.deliveredPromptId && ctx === applyCtx) {
+      serverQueuedPrompts.value = serverQueuedPrompts.value.filter(item => item.id !== result.deliveredPromptId);
+    }
+    // 已确认停轮或模型报错时，未投递输入放回草稿。单纯断流要等重连，不能重复发送。
+    if (trackStatus && (result.stopped || runEndedWithError.value)) {
+      if (serverQueuedPrompts.value.length) {
+        restorePromptsToDraft(serverQueuedPrompts.value);
+        serverQueuedPrompts.value = [];
+      }
+      if (!flushingPendingPrompts && pendingPrompts.value.length) {
+        const items = pendingPrompts.value;
+        pendingPrompts.value = [];
+        restorePromptsToDraft(items);
+      }
+    }
     const assistant = currentTurnAssistant(ctx.messages);
     if (assistant && result.progress !== undefined) {
       assistant.progress = result.progress;
@@ -464,8 +604,7 @@ export const useProjectStore = defineStore('project', () => {
   /**
    * 把一页展示历史回放成消息，落到给定的 ctx 上。
    *
-   * 事件一律按 `ignoreUser` 处理：用户那一侧已经由 `user_message` 记录负责，事件流里万一也混进
-   * 用户消息，渲染出来就是重复的一条。
+   * ignoreUser 跳过轮首已有 user_message 的输入，同轮插话由投递快照定位。
    */
   const replayHistoryPage = (ctx: AgUiApplyContext, records: ConversationHistoryRecord[]) => {
     for (const record of records) {
@@ -476,7 +615,10 @@ export const useProjectStore = defineStore('project', () => {
       if (!record.ui_event) continue;
       applyResult(
         ctx,
-        applyAgUiEvent(ctx, record.ui_event, { ignoreUser: true }),
+        applyAgUiEvent(ctx, record.ui_event, {
+          ignoreUser: true,
+          resolveAttachmentUrl: resolveAgUiAttachmentUrl,
+        }),
         { trackStatus: false },
       );
     }
@@ -535,8 +677,7 @@ export const useProjectStore = defineStore('project', () => {
   /**
    * 回放会话**最新**的一页展示历史。
    *
-   * 走 history 而不是 ui-events：用户发过什么不在 AG-UI 事件流里——Runtime 只回写自己产生的事
-   * 件，用户输入由后端单独存着——只有 history 会把两者按对话顺序合成一条流交回来。
+   * 轮首的用户输入单独存储，只有 history 会把它和事件按对话顺序合并。
    *
    * 只拉一页，更早的由 `loadEarlierHistory` 按需往前取：一个长会话里 `TOOL_CALL_ARGS` 事件带着完
    * 整的工具参数（write_file 的参数就是整份文件），全量拉的代价跟对话长度成正比，而用户一打开只
@@ -662,7 +803,10 @@ export const useProjectStore = defineStore('project', () => {
       for (const record of records) {
         applyResult(
           applyCtx,
-          applyAgUiEvent(applyCtx, record, { ignoreUser: true }),
+          applyAgUiEvent(applyCtx, record, {
+            ignoreUser: true,
+            resolveAttachmentUrl: resolveAgUiAttachmentUrl,
+          }),
           { trackStatus: false },
         );
         advanceUiEventSeq(getRecordSeq(record));
@@ -865,10 +1009,10 @@ export const useProjectStore = defineStore('project', () => {
     const prevSeq = uiEventSeq.value;
     const state = await getConversation(targetProjectId, targetNumber, { globalError: false });
     if (!still()) return null;
-    applyState(state, { syncEventSeq: false });
 
     // 等待后台发送期间，只要出现任一状态推进（Runtime 已开跑、已产生新事件，或 delivery_hint 离开 sending），
-    // 直接重新绑定会话以附着实时 SSE 流或重读 `/history/`（确保完整气泡、delivery_error 与最新水位立即展现）。
+    // 直接交给 bindConversation 统一 applyState 并附着实时 SSE 流或重读 `/history/`，避免重复 applyState
+    // 用旧快照里的空队列覆盖刚补发成功的服务端队列。
     const shouldRebindAfterSending = wasSending && (
       (state.running && Boolean(state.run_id))
       || state.ui_event_seq > prevSeq
@@ -881,6 +1025,8 @@ export const useProjectStore = defineStore('project', () => {
         rebind: state,
       };
     }
+
+    applyState(state, { syncEventSeq: false });
 
     if (state.ui_event_seq > prevSeq) {
       await pullUiEvents(still);
@@ -1005,7 +1151,11 @@ export const useProjectStore = defineStore('project', () => {
     }
     const recovery = visibilityRecovery;
     visibilityRecovery = null;
-    if (!recovery) return;
+    if (!recovery) {
+      // 回到前台只补其他页面对队列的修改，正在读取的 SSE 不需要重连。
+      if (canPrompt.value) void refreshQueue();
+      return;
+    }
     if (recovery.kind === 'incremental') {
       // 后台期间状态可能已经结束，先立即按服务端最新状态追一次，再决定是否继续每 2 秒补齐。
       scheduleCatchUp(true, { immediate: true, force: true });
@@ -1082,8 +1232,9 @@ export const useProjectStore = defineStore('project', () => {
         if (typeof event.runId === 'string' && event.runId) {
           runId.value = event.runId;
           outcome.consumedRunId = event.runId;
-          // 准备运行环境期间就按了停止。
+          // 准备运行环境期间按下的停止、打断重发或排队消息，拿到 run ID 后立即补发。
           flushPendingStop();
+          void flushPendingPrompts();
         }
       }
       if (event.type === 'RUN_FINISHED') {
@@ -1116,7 +1267,10 @@ export const useProjectStore = defineStore('project', () => {
         }
       }
       syncApplyCtx();
-      applyResult(applyCtx, applyAgUiEvent(applyCtx, event, { ignoreUser: true }));
+      applyResult(applyCtx, applyAgUiEvent(applyCtx, event, {
+        ignoreUser: true,
+        resolveAttachmentUrl: resolveAgUiAttachmentUrl,
+      }));
     }
   };
 
@@ -1690,10 +1844,278 @@ export const useProjectStore = defineStore('project', () => {
   const stopRun = async () => {
     if (!canStop.value) return;
     stopping.value = true;
+    // 准备运行环境期间排进本地队列的消息不再补发给即将被取消的一轮，直接放回草稿。
+    if (!flushingPendingPrompts && pendingPrompts.value.length) {
+      const items = pendingPrompts.value;
+      pendingPrompts.value = [];
+      restorePromptsToDraft(items);
+    }
     if (runId.value) {
       await requestStop(runId.value);
     } else if (projectId.value && conversationNumber.value != null) {
       pendingStop = { projectId: projectId.value, number: conversationNumber.value };
+    }
+  };
+
+  const refreshQueue = async () => {
+    if (!conversationNumber.value || !runId.value) return;
+    const queue = serverQueuedPrompts.value;
+    const state = await getConversation(projectId.value, conversationNumber.value, { globalError: false })
+      .catch(() => null);
+    if (state && state.run_id === runId.value && queue === serverQueuedPrompts.value) {
+      applyQueue(state.queued_prompts ?? []);
+    }
+  };
+
+  const stopBeforeResend = async (project: string, number: number, id: string, token: number) => {
+    // 停止只返回 202，等旧轮释放工作区并完成回写后才能发送。
+    await stopConversationRun(project, number, id);
+    const deadline = Date.now() + 15000;
+    while (token === enterToken) {
+      const state = await getConversation(project, number, { globalError: false });
+      if (token !== enterToken) return;
+      if (state.run_id && state.run_id !== id) throw new Error('当前会话已开始新一轮，请确认后重发');
+      if (!state.running && !state.replication_pending) {
+        // 停止回执比 SSE 先到时，按完整历史收尾，避免旧回调覆盖新轮。
+        if (isLiveStreamActive() || status.value !== 'idle') await bindConversation(state);
+        return;
+      }
+      if (Date.now() >= deadline) throw new Error('上一轮尚未停止，请稍后重试');
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  };
+
+  const replaceRunningPrompt = async (
+    project: string,
+    number: number,
+    id: string,
+    content: string,
+    attachments: ChatAttachment[],
+    modelId: string | undefined,
+    token: number,
+  ): Promise<void> => {
+    const queuedAttachments = toQueuedPromptAttachments(attachments);
+    const restore = () => {
+      if (token === enterToken) {
+        draft.value = [draft.value, content].filter(Boolean).join('\n');
+        appendRestoredAttachments(queuedAttachments);
+      }
+    };
+    changingPrompt.value = true;
+    try {
+      await stopBeforeResend(project, number, id, token);
+      if (token !== enterToken) return;
+      changingPrompt.value = false;
+      void sendMessage(content, attachments, modelId, { onRejected: restore });
+    } catch (error) {
+      if (token !== enterToken) return;
+      restore();
+      stopping.value = false;
+      Message({ theme: 'warning', message: error instanceof Error ? error.message : '操作失败，请确认后重试' });
+      await refreshQueue();
+    } finally {
+      if (token === enterToken) changingPrompt.value = false;
+    }
+  };
+
+  const formatPromptErrorMessage = (error: unknown) => {
+    if (isApiError(error, ApiErrorCode.PROMPT_QUEUE_FULL)) return '队列已满，请先删除部分消息';
+    if (isApiError(error, ApiErrorCode.MODEL_IMAGE_INPUT_UNSUPPORTED)) return '当前模型不支持图片输入';
+    return error instanceof Error ? error.message : '操作失败，请确认后重试';
+  };
+
+  const flushPendingPrompts = async (): Promise<void> => {
+    if (flushingPendingPrompts || !pendingPrompts.value.length) return;
+    const id = runId.value;
+    const number = conversationNumber.value;
+    const project = projectId.value;
+    if (!id || number === null || !project || stopping.value || pendingStop) return;
+
+    const token = enterToken;
+    flushingPendingPrompts = true;
+    changingPrompt.value = true;
+    try {
+      while (pendingPrompts.value.length) {
+        if (token !== enterToken) return;
+        if (runId.value !== id || status.value === 'idle' || stopping.value || runEndedWithError.value) {
+          const remaining = pendingPrompts.value;
+          pendingPrompts.value = [];
+          restorePromptsToDraft(remaining);
+          break;
+        }
+        const next = pendingPrompts.value[0];
+        try {
+          const attachmentIds = (next.attachments ?? []).map(item => item.id);
+          const payload: PromptCommand = attachmentIds.length
+            ? { content: next.content, priority: next.priority, attachment_ids: attachmentIds }
+            : { content: next.content, priority: next.priority };
+          const items = await changeConversationPrompt(project, number, id, payload);
+          if (token !== enterToken) return;
+          pendingPrompts.value = pendingPrompts.value.filter(item => item.id !== next.id);
+          if (runId.value !== id || status.value === 'idle' || runEndedWithError.value) {
+            const remaining = pendingPrompts.value;
+            pendingPrompts.value = [];
+            const undelivered = items.filter(item => !applyCtx.byId.has(item.id));
+            restorePromptsToDraft([...undelivered, ...remaining]);
+            break;
+          }
+          applyQueue(items);
+        } catch (error) {
+          if (token !== enterToken) return;
+          const remaining = pendingPrompts.value;
+          pendingPrompts.value = [];
+          restorePromptsToDraft(remaining);
+          Message({ theme: 'warning', message: formatPromptErrorMessage(error) });
+          await refreshQueue();
+          break;
+        }
+      }
+    } finally {
+      flushingPendingPrompts = false;
+      if (token === enterToken) changingPrompt.value = false;
+    }
+  };
+
+  type PromptSubmitCommand =
+    | PromptCommand
+    | { content: string; priority: PromptPriority | typeof REPLACE_PROMPT; attachments?: ChatAttachment[] };
+
+  const changePrompt = async (command: PromptSubmitCommand) => {
+    const number = conversationNumber.value;
+    if (!canPrompt.value || number === null) return;
+    const project = projectId.value;
+    const id = runId.value;
+    const submittedAttachments = 'attachments' in command && command.attachments ? command.attachments : [];
+    const queuedAttachments = toQueuedPromptAttachments(submittedAttachments);
+    const attachmentIds = 'attachment_ids' in command && command.attachment_ids?.length
+      ? command.attachment_ids
+      : queuedAttachments.map(item => item.id);
+
+    // 还没拿到 run ID（正在准备运行环境或等待后台发出首条消息）时，先在本地维护队列，拿到 run ID 后按序补发。
+    if (!id) {
+      if ('action' in command) {
+        const index = pendingPrompts.value.findIndex(item => item.id === command.id);
+        if (index < 0) return false;
+        if (command.action === PromptEditAction.REMOVE) {
+          pendingPrompts.value = pendingPrompts.value.filter(item => item.id !== command.id);
+          return true;
+        }
+        pendingPrompts.value = pendingPrompts.value.map(item => (
+          item.id === command.id ? { ...item, priority: PromptPriority.ASAP } : item
+        ));
+        return true;
+      }
+
+      if (command.priority === REPLACE_PROMPT) {
+        draft.value = '';
+        if (pendingPrompts.value.length) {
+          const items = pendingPrompts.value;
+          pendingPrompts.value = [];
+          restorePromptsToDraft(items);
+        }
+        stopping.value = true;
+        pendingStop = {
+          projectId: project,
+          number,
+          replace: {
+            content: command.content,
+            attachments: submittedAttachments,
+            modelId: modelCatalogStore.requestModelId,
+          },
+        };
+        return true;
+      }
+
+      if (queuedPrompts.value.length >= MAX_QUEUED_PROMPTS) {
+        Message({ theme: 'warning', message: '队列已满，请先删除部分消息' });
+        return false;
+      }
+      draft.value = '';
+      pendingPromptSeq += 1;
+      pendingPrompts.value = [
+        ...pendingPrompts.value,
+        {
+          id: `${PENDING_PROMPT_PREFIX}${pendingPromptSeq}`,
+          content: command.content,
+          priority: command.priority,
+          ...(queuedAttachments.length ? { attachments: queuedAttachments } : {}),
+        },
+      ];
+      return true;
+    }
+
+    const token = enterToken;
+    if ('priority' in command && command.priority === REPLACE_PROMPT) {
+      draft.value = '';
+      await replaceRunningPrompt(
+        project,
+        number,
+        id,
+        command.content,
+        submittedAttachments,
+        modelCatalogStore.requestModelId,
+        token,
+      );
+      return;
+    }
+
+    const restore = () => {
+      if (token === enterToken && 'content' in command) {
+        draft.value = [draft.value, command.content].filter(Boolean).join('\n');
+        appendRestoredAttachments(queuedAttachments);
+      }
+    };
+
+    changingPrompt.value = true;
+    const prevQueue = serverQueuedPrompts.value;
+    let optimisticId: string | null = null;
+    const wireCommand: PromptCommand = 'content' in command
+      ? (attachmentIds.length
+        ? { content: command.content, priority: command.priority, attachment_ids: attachmentIds }
+        : { content: command.content, priority: command.priority })
+      : command;
+    if ('content' in command) {
+      draft.value = '';
+      pendingPromptSeq += 1;
+      optimisticId = `optimistic-${pendingPromptSeq}`;
+      optimisticPrompts.value = [
+        ...optimisticPrompts.value,
+        {
+          id: optimisticId,
+          content: command.content,
+          priority: command.priority,
+          ...(queuedAttachments.length ? { attachments: queuedAttachments } : {}),
+        },
+      ];
+    } else if (command.action === PromptEditAction.PROMOTE) {
+      // 提优操作先乐观切换为 asap，让消息立刻从队列移到对话区。
+      serverQueuedPrompts.value = serverQueuedPrompts.value.map(item => (
+        item.id === command.id ? { ...item, priority: PromptPriority.ASAP } : item
+      ));
+    }
+    try {
+      const items = await changeConversationPrompt(project, number, id, wireCommand);
+      if (token !== enterToken || runId.value !== id) return;
+      if (optimisticId) {
+        optimisticPrompts.value = optimisticPrompts.value.filter(item => item.id !== optimisticId);
+      }
+      applyQueue(items);
+      return true;
+    } catch (error) {
+      if (token !== enterToken) return;
+      if (optimisticId) {
+        optimisticPrompts.value = optimisticPrompts.value.filter(item => item.id !== optimisticId);
+      } else if (runId.value === id) {
+        serverQueuedPrompts.value = prevQueue;
+      }
+      restore();
+      Message({ theme: 'warning', message: formatPromptErrorMessage(error) });
+      await refreshQueue();
+    } finally {
+      if (optimisticId) {
+        optimisticPrompts.value = optimisticPrompts.value.filter(item => item.id !== optimisticId);
+      }
+      if (token === enterToken) changingPrompt.value = false;
     }
   };
 
@@ -1731,6 +2153,9 @@ export const useProjectStore = defineStore('project', () => {
     failedRunMayHaveChangedWorkspace.value = false;
     status.value = 'thinking';
     runId.value = null;
+    serverQueuedPrompts.value = [];
+    pendingPrompts.value = [];
+    optimisticPrompts.value = [];
     awaitingRunStart.value = true;
 
     // 本轮开始输出或已经失败后就不再提示：迟到的状态查询不能把提示又盖回去。
@@ -2053,6 +2478,13 @@ export const useProjectStore = defineStore('project', () => {
     uiEventSeq,
     running,
     runId,
+    canPrompt,
+    changingPrompt,
+    draft,
+    restoredDraftAttachments,
+    consumeRestoredDraftAttachments,
+    queuedPrompts,
+    changePrompt,
     pendingQuestions,
     hasPendingQuestions,
     stopping,

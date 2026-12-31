@@ -15,64 +15,112 @@
 # We undertake not to change the open source license (MIT license) applicable
 # to the current version of the project delivered to anyone in the future.
 
-from dataclasses import dataclass, field
-from typing import List, Optional
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
+from django_dynamic_fixture import G
 
-from paas_wl.bk_app.agent_sandbox.image_cache import ImageCacheStatus
-from paasng.platform.agent_sandbox.image_build.image_cache import pre_pull_sandbox_image
+from paas_wl.bk_app.agent_sandbox.image_cache import KUBEFLEDGED_NAMESPACE
+from paas_wl.bk_app.agent_sandbox.image_credential import IMAGE_CREDENTIAL_NAME
+from paas_wl.infras.cluster.constants import ClusterAllocationPolicyCondType, ClusterAllocationPolicyType, ClusterUsage
+from paas_wl.infras.cluster.entities import AllocationPolicy, AllocationPrecedencePolicy
+from paas_wl.infras.cluster.models import Cluster, ClusterAllocationPolicy
+from paasng.platform.agent_sandbox.image_build import image_cache
+from paasng.platform.agent_sandbox.image_build.exceptions import ImagePrePullError
 from paasng.platform.agent_sandbox.models import ImageBuildRecord
+from tests.utils.cluster import CLUSTER_NAME_FOR_TESTING
 
 pytestmark = pytest.mark.django_db(databases=["default", "workloads"])
 
 
-@dataclass
-class StubImageCache:
-    """Stub ImageCache for testing without real K8s cluster."""
+def _set_cluster_policy(build: ImageBuildRecord, ordinary: str | None, isolated: str | None) -> None:
+    """只为指定用途配置集群，另设 E2B 集群以验证它不会收到预拉取任务。"""
+    targets = {
+        ClusterUsage.AGENT_SANDBOX: ordinary,
+        ClusterUsage.AGENT_SANDBOX_ISOLATED: isolated,
+        ClusterUsage.AGENT_SANDBOX_E2B: "e2b",
+    }
+    for name in set(targets.values()) - {None}:
+        G(Cluster, name=name, tenant_id=build.tenant_id)
 
-    name: str
-    client: mock.MagicMock
-    images: List[str] = field(default_factory=list)
-    image_pull_secrets: List[str] = field(default_factory=list)
-    status: Optional[ImageCacheStatus] = None
-
-    _upsert_called: bool = False
-    _delete_called: bool = False
-
-    def upsert(self):
-        """Mark upsert was called."""
-        self._upsert_called = True
-
-    def delete(self):
-        """Mark delete was called."""
-        self._delete_called = True
-
-    def get(self) -> Optional["StubImageCache"]:
-        """Return self with succeeded status for _wait_for_image_cache."""
-        self.status = ImageCacheStatus(status="Succeeded")
-        return self
+    policy = ClusterAllocationPolicy.objects.get(tenant_id=build.tenant_id)
+    policy.type = ClusterAllocationPolicyType.RULE_BASED
+    policy.allocation_precedence_policies = [
+        AllocationPrecedencePolicy(
+            matcher={ClusterAllocationPolicyCondType.USAGE_IS: usage.value},
+            policy=AllocationPolicy(env_specific=False, clusters=[name, CLUSTER_NAME_FOR_TESTING]),
+        )
+        for usage, name in targets.items()
+        if name
+    ]
+    policy.save()
 
 
-def test_pre_pull_sandbox_image(build: ImageBuildRecord):
-    """Test successful image pre-pull flow."""
-    stub_image_cache = StubImageCache(
-        name=f"pre-pull-{build.uuid.hex}",
-        client=mock.MagicMock(),
+@pytest.mark.parametrize(
+    ("ordinary", "isolated", "expected"),
+    [
+        ("pod", "cube", ["pod", "cube"]),
+        ("shared", "shared", ["shared"]),
+        ("pod", None, ["pod"]),
+        (None, "cube", ["cube"]),
+        (None, None, []),
+    ],
+)
+def test_pre_pull_sandbox_image(build, ordinary, isolated, expected):
+    """每种用途只选默认集群，按集群去重，未配置的用途跳过。"""
+    _set_cluster_policy(build, ordinary, isolated)
+    with mock.patch.object(image_cache.pre_pull_image_on_cluster, "delay") as dispatch:
+        image_cache.pre_pull_sandbox_image(str(build.uuid), timeout=30)
+
+    assert dispatch.call_count == len(expected)
+    dispatch.assert_has_calls(
+        [mock.call(name, build.output_image, f"pre-pull-{build.uuid.hex}", 30) for name in expected], any_order=True
     )
 
+
+def test_dispatch_failure_does_not_skip_other_cluster(build):
+    _set_cluster_policy(build, "pod", "cube")
+    with mock.patch.object(
+        image_cache.pre_pull_image_on_cluster, "delay", side_effect=[RuntimeError, None]
+    ) as dispatch:
+        image_cache.pre_pull_sandbox_image(str(build.uuid))
+
+    assert {call.args[0] for call in dispatch.call_args_list} == {"pod", "cube"}
+
+
+def test_pre_pull_image_on_cluster(build):
+    """在指定集群创建临时 ImageCache，成功后只删除该资源。"""
+    cache_name = f"pre-pull-{build.uuid.hex}"
     with (
-        mock.patch("paasng.platform.agent_sandbox.image_build.image_cache.ensure_image_credential"),
-        mock.patch(
-            "paasng.platform.agent_sandbox.image_build.image_cache.ImageCache",
-            return_value=stub_image_cache,
-        ),
+        mock.patch.object(image_cache, "get_client_by_cluster_name") as get_client,
+        mock.patch.object(image_cache, "ensure_image_credential") as ensure_credential,
+        mock.patch("paas_wl.bk_app.agent_sandbox.image_cache.crd.ImageCache") as cache_resource,
         mock.patch("time.sleep"),
     ):
-        pre_pull_sandbox_image(str(build.uuid))
+        resource = cache_resource.return_value
+        resource.get.return_value = SimpleNamespace(spec=None, status=SimpleNamespace(status="Succeeded"))
+        image_cache.pre_pull_image_on_cluster("cube", build.output_image, cache_name, timeout=30)
 
-    assert stub_image_cache._upsert_called is True
-    assert stub_image_cache._delete_called is True
-    assert stub_image_cache.status is not None
-    assert stub_image_cache.status.status == "Succeeded"
+    get_client.assert_called_once_with("cube")
+    client = get_client.return_value.__enter__.return_value
+    ensure_credential.assert_called_once_with(client=client, namespace=KUBEFLEDGED_NAMESPACE)
+    assert cache_resource.call_args.args[0] is client
+    assert resource.create_or_update.call_args.kwargs["body"]["spec"] == {
+        "cacheSpec": [{"images": [build.output_image]}],
+        "imagePullSecrets": [{"name": IMAGE_CREDENTIAL_NAME}],
+    }
+    resource.get.assert_called_once_with(name=cache_name, namespace=KUBEFLEDGED_NAMESPACE)
+    resource.delete.assert_called_once_with(name=cache_name, namespace=KUBEFLEDGED_NAMESPACE)
+
+
+def test_pre_pull_timeout_cleans_up_image_cache(build):
+    with (
+        mock.patch.object(image_cache, "get_client_by_cluster_name"),
+        mock.patch.object(image_cache, "ensure_image_credential"),
+        mock.patch.object(image_cache, "ImageCache") as cache,
+        pytest.raises(ImagePrePullError, match="pull exceeded"),
+    ):
+        image_cache.pre_pull_image_on_cluster("cube", build.output_image, f"pre-pull-{build.uuid.hex}", timeout=0)
+
+    cache.return_value.delete.assert_called_once_with()

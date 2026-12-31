@@ -23,5 +23,7 @@
 """
 
 from .e2b.tasks import reconcile_e2b_sandboxes_task
+from .image_build.image_cache import pre_pull_image_on_cluster, pre_pull_sandbox_image
+from .image_build.tasks import run_image_build
 
-__all__ = ["reconcile_e2b_sandboxes_task"]
+__all__ = ["pre_pull_image_on_cluster", "pre_pull_sandbox_image", "reconcile_e2b_sandboxes_task", "run_image_build"]
